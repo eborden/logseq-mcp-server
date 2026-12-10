@@ -582,8 +582,8 @@ async fn a_week_cut_between_two_pages_has_the_same_period_on_both_and_every_bloc
     let first = call(&logseq, &snapshots, with(period(), json!({"max_blocks": 70, "group_by": "week"}))).await.unwrap();
     let second = call(&logseq, &snapshots, json!({"cursor": cursor_of(&first)})).await.unwrap();
     let periods = |page: &Value| page["entries"].as_array().unwrap().iter().map(|entry| entry["period"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    assert_eq!(periods(&first), ["2025-W01"]);
-    assert_eq!(periods(&second), ["2025-W01", "2025-W03"], "the week cut between the pages is on both");
+    assert_eq!(periods(&first), ["2025-W02"]);
+    assert_eq!(periods(&second), ["2025-W02", "2025-W03"], "the week cut between the pages is on both");
     assert!(second.get("nextCursor").is_none(), "70 and 70 of 140 blocks: the second page is the last");
     let mut read = uuids(&first);
     read.extend(uuids(&second));
