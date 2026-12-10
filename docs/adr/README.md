@@ -55,7 +55,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0036-pypi-wheels-from-the-release-binaries](0036-pypi-wheels-from-the-release-binaries.md) | Publish the release binaries to PyPI as platform wheels built from the GitHub Release | accepted |
 | [0037-tool-taxonomy-get-find-explore-check](0037-tool-taxonomy-get-find-explore-check.md) | Name tools by four types (get, find, explore, check) with one parameter vocabulary, in a v2.0.0 hard cut | accepted |
 | [0038-one-forward-only-cursor-for-paging](0038-one-forward-only-cursor-for-paging.md) | Page every cut result with one forward-only opaque cursor | accepted |
-| [0039-check-links-reads-before-and-after-from-files](0039-check-links-reads-before-and-after-from-files.md) | Let check_links read its before and after texts from files in an allow-listed directory | proposed |
+| [0039-check-links-reads-before-and-after-from-files](0039-check-links-reads-before-and-after-from-files.md) | Let check_links read its before and after texts from files in allow-listed directories | accepted |
 
 ## File naming rule
 
