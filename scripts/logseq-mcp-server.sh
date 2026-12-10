@@ -141,6 +141,7 @@ cache=$cache_root/$NAME/$version
 # A symlink is followed (`-O`, `ls -L`), so what is judged is the directory it points at.
 check_cache_dirs() {
   for dir in "$cache_root/$NAME" "$cache"; do
+    # shellcheck disable=SC3067 # `test -O` (owned by the effective uid) is in dash, busybox ash and macOS sh; it is the ownership check
     if [ -d "$dir" ] && [ ! -O "$dir" ]; then
       die "the cache directory $dir is not owned by you, so it is not trusted. Set XDG_CACHE_HOME to a directory of your own."
     fi
@@ -158,6 +159,7 @@ EOF
 }
 check_cache_dirs
 
+# shellcheck disable=SC3067 # `test -O` (owned by the effective uid) is in dash, busybox ash and macOS sh; it is the ownership check
 if [ -f "$cache/$asset" ] && [ -x "$cache/$asset" ] && [ -O "$cache/$asset" ]; then
   exec "$cache/$asset" "$@"
 fi
