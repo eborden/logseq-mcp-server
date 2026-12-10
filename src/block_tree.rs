@@ -122,10 +122,14 @@ fn reference_id(block: &Map<String, Value>, key: &str) -> Option<i64> {
 ///
 /// Mirrors the Editor API's output: camelCase keys, a `children` array on every block (empty for a
 /// leaf) and a 1-based `level`, after the keys the pull gave (`children` first, since it is made
-/// with the node, then `level`). Siblings are in the order of the `:block/left` chain. A block whose
-/// parent is not among `blocks` and is not a page in `page_ids` is treated as a root, so it is not
-/// lost, under the page its `page` names, else its parent; a block with neither is dropped (#661). A block in a parent cycle is made a root of its page.
+/// with the node, then `level`). Siblings are in the order of the `:block/left` chain.
 ///
+/// A block whose parent is not among `blocks` and is not a page in `page_ids` is a root, so it is not lost: under
+/// the page its `page` names, else its parent. A block in a parent cycle is made a root too, of its page, else of
+/// its parent id: one cycle edge is cut, so that block's `level` and parent change and the blocks that hang off the
+/// cycle stay under it (#661 part a).
+///
+/// Still dropped (#661 part b): a block with neither `page` nor `parent`, with its subtree.
 /// Every page in `page_ids` has an entry, `[]` for a page with no blocks. A block whose own `id`
 /// is missing counts as id 0; every block the pull gives has one.
 pub fn build_block_trees(blocks: Vec<Map<String, Value>>, page_ids: &[i64]) -> HashMap<i64, Vec<Value>> {
@@ -172,8 +176,10 @@ pub fn build_block_trees_ordered(blocks: Vec<Map<String, Value>>, page_ids: &[i6
         }
     }
 
-    // A parent cycle has no top, so no root reaches it (#661). Walk what the roots reach, then make the first block
-    // of each unreached group a root of its page, taking it out of its parent's children so the cycle breaks there.
+    // A parent cycle has no top, so no root reaches it (#661). Walk what the roots reach. For each block still
+    // unreached, walk up its parents to the block where the walk repeats: that one is on the cycle (a block that only
+    // hangs off the cycle, a tail, is not rooted). Make it a root of its page, else of its parent id as the root
+    // branch above does, and take it out of its parent's children so the cycle breaks there. Nothing is dropped.
     let mut reached = vec![false; nodes.len()];
     let mark = |start: usize, reached: &mut Vec<bool>, children_of: &HashMap<i64, Vec<usize>>| {
         let mut stack = vec![start];
@@ -187,20 +193,35 @@ pub fn build_block_trees_ordered(blocks: Vec<Map<String, Value>>, page_ids: &[i6
     for root in roots_of.values().flatten() {
         mark(*root, &mut reached, &children_of);
     }
+    let mut index_of: HashMap<i64, usize> = HashMap::new();
+    for (i, &id) in ids.iter().enumerate().rev() {
+        index_of.insert(id, i);
+    }
     for i in 0..nodes.len() {
         if reached[i] {
             continue;
         }
-        let node = nodes[i].as_ref().expect("no node is taken yet");
-        let Some(page_id) = reference_id(node, "page") else { continue };
-        if let Some(siblings) = reference_id(node, "parent").and_then(|parent| children_of.get_mut(&parent)) {
-            siblings.retain(|&sibling| sibling != i);
+        let mut seen = vec![false; nodes.len()];
+        let mut on_cycle = i;
+        while !std::mem::replace(&mut seen[on_cycle], true) {
+            let node = nodes[on_cycle].as_ref().expect("no node is taken yet");
+            match reference_id(node, "parent").and_then(|parent| index_of.get(&parent)) {
+                Some(&parent) => on_cycle = parent,
+                None => break,
+            }
+        }
+        let node = nodes[on_cycle].as_ref().expect("no node is taken yet");
+        let parent_id = reference_id(node, "parent");
+        // a block on a cycle has a parent, so the fallback always names a page key
+        let Some(page_id) = reference_id(node, "page").or(parent_id) else { continue };
+        if let Some(siblings) = parent_id.and_then(|parent| children_of.get_mut(&parent)) {
+            siblings.retain(|&sibling| sibling != on_cycle);
         }
         if !roots_of.contains_key(&page_id) {
             page_order.push(page_id);
         }
-        roots_of.entry(page_id).or_default().push(i);
-        mark(i, &mut reached, &children_of);
+        roots_of.entry(page_id).or_default().push(on_cycle);
+        mark(on_cycle, &mut reached, &children_of);
     }
 
     // `attach`: each node is in exactly one sibling list, so each is taken once
@@ -478,5 +499,35 @@ mod tests {
         assert_eq!(trees[&10][0]["id"], 2);
         assert_eq!(trees[&10][0]["children"][0]["id"], 3);
         assert_eq!(trees[&10][0]["children"][0]["children"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_tail_hanging_off_a_cycle_stays_under_its_parent_whatever_the_row_order() {
+        // 9 hangs off the cycle 2 <-> 3 (9's parent is 2), so it is never a root. The cycle breaks at the first of
+        // its blocks that the rows reach: 2 when 9 or 2 comes first, 3 when 3 does.
+        let ids = |blocks: &[Value]| blocks.iter().map(|b| b["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        for rows in [vec![block(9, 10, 2, 2), block(2, 10, 3, 3), block(3, 10, 2, 2)], vec![block(2, 10, 3, 3), block(3, 10, 2, 2), block(9, 10, 2, 2)]] {
+            let trees = build_block_trees(flat(rows), &[10]);
+            assert_eq!(ids(&trees[&10]), [2]);
+            assert_eq!(ids(trees[&10][0]["children"].as_array().unwrap()), [3, 9]);
+            assert_eq!(trees[&10][0]["children"][1]["level"], 2);
+        }
+        let trees = build_block_trees(flat(vec![block(3, 10, 2, 2), block(2, 10, 3, 3), block(9, 10, 2, 2)]), &[10]);
+        assert_eq!(ids(&trees[&10]), [3]);
+        let two = &trees[&10][0]["children"][0];
+        assert_eq!(two["id"], 2);
+        assert_eq!(ids(two["children"].as_array().unwrap()), [9]);
+        assert_eq!(two["children"][0]["level"], 3);
+    }
+
+    #[test]
+    fn a_cycle_of_blocks_with_no_page_is_rooted_under_its_parent_id_not_dropped() {
+        let pageless = |id: i64, parent: i64| json!({"id": id, "uuid": format!("u{id}"), "parent": {"id": parent}});
+        let trees = build_block_trees(flat(vec![pageless(2, 3), pageless(3, 2)]), &[10]);
+        // the key is the parent id, as for a root with no page; the page asked for stays empty
+        assert_eq!(trees[&10], Vec::<Value>::new());
+        assert_eq!(trees[&3].len(), 1);
+        assert_eq!(trees[&3][0]["id"], 2);
+        assert_eq!(trees[&3][0]["children"][0]["id"], 3);
     }
 }
