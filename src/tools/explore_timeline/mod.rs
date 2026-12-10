@@ -485,9 +485,9 @@ async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period
     let range = period.map(|Period { start, end }| (start, end)).or(span);
     let date_range = range.map(|(start, end)| object_of(vec![("start", Value::from(start)), ("end", Value::from(end))]));
 
-    // The same list `totals.blocks` counts (#659): nested blocks included when `include_content` is true, top-level ones only otherwise
-    let keys = keys_of(&entries, args.include_content);
-    let total_blocks = keys.len();
+    // Every block found, nested ones included, with the outline too (#659): the entries hold the whole tree whatever
+    // `include_content` says, so the outline and the full result of one call carry the same `summary`
+    let total_blocks: usize = entries.iter().map(|entry| count_blocks(&entry.blocks)).sum();
     let mut summary = Map::new();
     summary.insert("totalDays".to_owned(), Value::from(day_count(&entries)));
     summary.insert("totalBlocks".to_owned(), Value::from(total_blocks));
@@ -502,6 +502,7 @@ async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period
         Vec::new()
     };
     let top_concept = top.first().map(|concept| concept.name.clone());
+    let keys = keys_of(&entries, args.include_content);
     Ok(Timeline { entries, keys, warnings, answered, date_range, summary: Value::Object(summary), top_concept })
 }
 
