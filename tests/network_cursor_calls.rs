@@ -426,6 +426,36 @@ async fn a_rule_that_left_pages_out_keeps_truncated_and_offers_its_raise_while_h
     assert_eq!((last["hasMore"].clone(), last["truncated"].clone(), warning_codes(&last)), (json!(false), json!(true), vec!["network_truncated".to_owned()]));
 }
 
+/// The root links an admitted page (1000, 5 blocks) and the pages 1001 and 1002 (1 block each), `max_fanout` 1: the first
+/// page is kept at depth 1 and the other two are cut. `second_depth` is what page 1000 links.
+async fn dropped_message(second_depth: Vec<Link>) -> (Vec<i64>, String) {
+    let world: World = Arc::new(Mutex::new(HashMap::from([
+        (ROOT, vec![link(1000, "Page A", 5), link(1001, "Page B", 1), link(1002, "Page C", 1)]),
+        (1000, second_depth),
+    ])));
+    let logseq = logseq_holding(&world).await;
+    let body = call(&logseq, &snapshots(), json!({"page": "Project Atlas", "max_depth": 2, "max_nodes": 100, "max_fanout": 1})).await.unwrap();
+    assert_eq!((body["truncated"].clone(), warning_codes(&body)), (json!(true), vec!["network_truncated".to_owned()]));
+    (ids(&body), body["warnings"][0]["message"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn a_page_cut_at_two_depths_is_counted_once_in_the_dropped_pages() {
+    // depth 2: page A links B, C and a new page D (5 blocks): D is kept, B and C are cut again
+    let (nodes, message) = dropped_message(vec![link(1001, "Page B", 1), link(1002, "Page C", 1), link(1003, "Page D", 5)]).await;
+    assert_eq!(nodes.len(), 3, "the root, page A and page D: {nodes:?}");
+    assert!(message.starts_with("The walk holds 3 pages; at least 2 more connected pages were dropped."), "{message}");
+}
+
+#[tokio::test]
+async fn a_page_cut_at_one_depth_and_admitted_at_the_next_is_not_counted_as_dropped() {
+    // depth 2: page A links B, which has room now and is kept; C stays out
+    let (nodes, message) = dropped_message(vec![link(1001, "Page B", 1)]).await;
+    assert_eq!(nodes.len(), 3, "the root, page A and page B: {nodes:?}");
+    assert!(nodes.contains(&1001) && !nodes.contains(&1002), "{nodes:?}");
+    assert!(message.starts_with("The walk holds 3 pages; at least 1 more connected pages were dropped."), "{message}");
+}
+
 #[tokio::test]
 async fn a_hub_reached_by_expand_journals_is_read_to_the_end_and_truncated_stays_true() {
     // the root links a journal that links 60 pages: with expand_journals it is walked through, and the fanout of 15 leaves 45 out
