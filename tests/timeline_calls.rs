@@ -91,9 +91,15 @@ async fn the_summary_counts_nested_blocks_as_the_totals_do() {
     assert_eq!(result["entries"][0]["blocks"].as_array().unwrap().len(), 1);
     assert_eq!(result["summary"]["totalBlocks"], 2);
     // without the content the blocks are the top-level ones alone, and so is the summary
-    let logseq = mock_logseq(answers).await;
+    let logseq = mock_logseq(answers.clone()).await;
     let found = explore_timeline(&client(&logseq), &Args { include_content: false, ..range(20250101, 20250107) }, TODAY).await.unwrap();
     assert_eq!(result_of(&found.json)["summary"]["totalBlocks"], 1);
+    // a cut result carries `totals`, which counts the same list as the summary does, whatever the cut
+    let logseq = mock_logseq(answers).await;
+    let found = explore_timeline(&client(&logseq), &Args { max_blocks: 1, ..range(20250101, 20250107) }, TODAY).await.unwrap();
+    let result = result_of(&found.json);
+    assert_eq!(result["totals"]["blocks"], 2);
+    assert_eq!(result["summary"]["totalBlocks"], result["totals"]["blocks"]);
 }
 
 #[tokio::test]
