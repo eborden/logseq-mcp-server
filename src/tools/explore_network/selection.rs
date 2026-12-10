@@ -86,11 +86,12 @@ pub fn select_candidates(candidates: &HashMap<i64, Candidate>, frontier: &[i64],
     }
 }
 
-/// How many of this depth's candidates the selection left out that no earlier depth left out too. A page cut at
-/// one depth stays outside the network and can be offered again at the next, and counts once (#666).
-pub fn newly_dropped(candidates: &HashMap<i64, Candidate>, selection: &Selection, already_dropped: &mut HashSet<i64>) -> usize {
+/// Record the ids of this depth's candidates the selection left out. A page cut at one depth stays outside the network
+/// and can be offered again at the next, where it may be admitted: the set is kept for the whole walk, and the caller
+/// counts what is still outside the network at its end (#666).
+pub fn record_cut(candidates: &HashMap<i64, Candidate>, selection: &Selection, cut: &mut HashSet<i64>) {
     let admitted: HashSet<i64> = selection.admitted.iter().map(|c| c.id).collect();
-    candidates.keys().filter(|id| !admitted.contains(id)).filter(|id| already_dropped.insert(**id)).count()
+    cut.extend(candidates.keys().filter(|id| !admitted.contains(id)));
 }
 
 #[cfg(test)]
@@ -145,15 +146,15 @@ mod tests {
     }
 
     #[test]
-    fn a_page_cut_at_two_depths_is_counted_once() {
-        let mut seen = HashSet::new();
+    fn a_page_cut_at_two_depths_is_recorded_once() {
+        let mut cut = HashSet::new();
         let first = pool(vec![candidate(10, false, &[(1, 3)]), candidate(11, false, &[(1, 1)])]);
-        let selection = select_candidates(&first, &[1], 1, 10);
-        assert_eq!(newly_dropped(&first, &selection, &mut seen), 1);
+        record_cut(&first, &select_candidates(&first, &[1], 1, 10), &mut cut);
+        assert_eq!(cut, HashSet::from([11]));
         // page 11 is offered again at the next depth and cut again, beside a new page 12
         let second = pool(vec![candidate(11, false, &[(2, 1)]), candidate(12, false, &[(2, 1)]), candidate(13, false, &[(2, 5)])]);
-        let selection = select_candidates(&second, &[2], 1, 10);
-        assert_eq!(newly_dropped(&second, &selection, &mut seen), 1);
+        record_cut(&second, &select_candidates(&second, &[2], 1, 10), &mut cut);
+        assert_eq!(cut, HashSet::from([11, 12]));
     }
 
     #[test]

@@ -75,7 +75,7 @@ use crate::tools::explore_context::resolved_from;
 use self::graph::{Edge, Links, Node, Nodes, build_edges, relabel_depths};
 use self::pages::{Resume, Token, View, stored_arguments};
 use self::queries::{Extras, connected_pages, connected_pages_grouped};
-use self::selection::{Candidate, newly_dropped, select_candidates};
+use self::selection::{Candidate, record_cut, select_candidates};
 use self::warning::{HubPage, TruncationFacts, hub_pages_not_expanded, network_truncated_warning};
 use self::wire::{Link, connected_rows, connected_rows_with_snippets};
 
@@ -370,11 +370,12 @@ pub async fn explore_network(client: &LogseqClient, page: &str, max_depth: u64, 
     let expand_journals = options.expand_journals;
     let with_snippets = options.with_snippets;
     let mut truncated = false;
-    let mut dropped = 0usize;
-    // A page cut at one depth can come back as a candidate at the next: `dropped` counts it once (#666)
-    let mut dropped_ids: HashSet<i64> = HashSet::new();
+    // The pages a depth cut. A page cut at one depth can come back as a candidate at the next and be admitted there, so
+    // `dropped` is what of this set is still outside the network at the end of the walk, each page once (#666)
+    let mut cut_ids: HashSet<i64> = HashSet::new();
     // Which rule dropped them (#132): `max_fanout` leaves a page's extra neighbours out, the walk's limit
-    // leaves out what the walk can't hold.
+    // leaves out what the walk can't hold. These two sum per depth, not per page: a page cut at two depths is in
+    // both depths' counts, so their sum can exceed `dropped`, which counts each page once.
     let mut dropped_by_fanout = 0usize;
     let mut dropped_by_budget = 0usize;
     // The first level that dropped a page: lowering max_depth below it is what narrows the walk (#132)
@@ -484,7 +485,7 @@ pub async fn explore_network(client: &LogseqClient, page: &str, max_depth: u64, 
         if selection.admitted.len() < candidates.len() {
             truncated = true;
             first_drop_depth.get_or_insert(depth);
-            dropped += newly_dropped(&candidates, &selection, &mut dropped_ids);
+            record_cut(&candidates, &selection, &mut cut_ids);
             dropped_by_fanout += selection.dropped_by_fanout;
             dropped_by_budget += selection.dropped_by_budget;
         }
@@ -514,6 +515,7 @@ pub async fn explore_network(client: &LogseqClient, page: &str, max_depth: u64, 
     relabel_depths(&mut nodes, root_id, &links);
     let edges = build_edges(&nodes, &links);
     let kept = nodes.len();
+    let dropped = cut_ids.iter().filter(|id| !nodes.contains(**id)).count();
     // Alongside `truncated`, which stays as is. `dropped` counts only the pages seen at the depths
     // that were walked, so it is a lower bound.
     let mut warnings = alias_set_warnings(&[&alias_set]);
