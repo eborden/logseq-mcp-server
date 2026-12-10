@@ -485,7 +485,7 @@ async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period
     let range = period.map(|Period { start, end }| (start, end)).or(span);
     let date_range = range.map(|(start, end)| object_of(vec![("start", Value::from(start)), ("end", Value::from(end))]));
 
-    // The same list `totals.blocks` counts (#659): nested blocks included when the content is
+    // The same list `totals.blocks` counts (#659): nested blocks included when `include_content` is true, top-level ones only otherwise
     let keys = keys_of(&entries, args.include_content);
     let total_blocks = keys.len();
     let mut summary = Map::new();
