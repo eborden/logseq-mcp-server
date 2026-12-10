@@ -96,8 +96,9 @@ describe('alias-aware link following against the fixture graph', () => {
     const ids = (r: typeof byName.result) => new Set(r.entries.flatMap(t => t.blocks.map(b => b.id)));
     expect(sameSet(ids(byName.result), ids(byAlias.result))).toBe(true);
     expect(ids(byName.result).size).toBe(22);
-    // 12 on journal days, 10 with no day
-    expect(byName.result.summary).toMatchObject({ totalBlocks: 22 });
+    // 12 on journal days, 10 with no day. The summary counts nested blocks too (#659): the 3 under the page's own
+    // "Goals" block make 25, though only the 22 top-level blocks are listed per entry
+    expect(byName.result.summary).toMatchObject({ totalBlocks: 25 });
     expect(byName.result.entries.filter(t => t.date === null).flatMap(t => t.blocks)).toHaveLength(10);
     expect(byName.result.resolvedAliases).toEqual(ALIAS_GROUP);
     expect(byName.calls <= 5 && byAlias.calls <= 5).toBe(true);
