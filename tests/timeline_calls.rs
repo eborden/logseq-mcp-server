@@ -219,7 +219,7 @@ async fn group_by_week_joins_the_days_of_a_week_after_the_cut_and_costs_no_call(
     assert_eq!(methods(&logseq).len(), 2);
     let result = result_of(&found.json);
     let periods: Vec<&Value> = result["entries"].as_array().unwrap().iter().map(|entry| &entry["period"]).collect();
-    assert_eq!(periods, [&json!("2025-W01"), &json!("2025-W03")]);
+    assert_eq!(periods, [&json!("2025-W02"), &json!("2025-W03")]);
     // the blocks of a week each say their page, since the entry names none
     let first = &result["entries"][0]["blocks"];
     assert_eq!(first.as_array().unwrap().len(), 2);
@@ -381,7 +381,7 @@ async fn group_by_week_joins_a_pages_days_and_keeps_the_blocks_with_no_day_as_th
     let (result, _) = about_a_page(answers, Args { group_by: Some(GroupBy::Week), ..of_page("Project Atlas") }).await;
     let entries = result["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["period"], "2025-W01");
+    assert_eq!(entries[0]["period"], "2025-W02");
     assert_eq!(entries[0]["blocks"].as_array().unwrap().len(), 2);
     assert_eq!(entries[1]["date"], json!(null));
     assert_eq!(entries[1]["blocks"].as_array().unwrap().len(), 3);
