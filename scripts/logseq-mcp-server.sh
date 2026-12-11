@@ -16,6 +16,9 @@
 #                                (an https://, http:// or file:// base, no trailing slash). The checks still run.
 #   XDG_CACHE_HOME               the cache's parent. Default: ~/Library/Caches on macOS, ~/.cache elsewhere.
 #   HTTPS_PROXY, ALL_PROXY, NO_PROXY ... read by curl as usual.
+#   LOGSEQ_MCP_FILE_DIRS         extra directories the server may read text files from, a path list (`:` separated).
+#                                Read by the server itself: this script `exec`s it, so the variable passes through.
+#                                ADR-0039.
 #
 # Release files, for version V and target T: logseq-mcp-server-V-T, SHA256SUMS, LICENSE, THIRD-PARTY-NOTICES.txt.
 
