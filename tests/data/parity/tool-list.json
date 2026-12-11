@@ -26,7 +26,7 @@
           ]
         },
         "before_path": {
-          "description": "Absolute path of a .md, .org or .txt file in the temp or graph directory, on the server's machine",
+          "description": "Absolute path (at most 4096 characters) of a .md, .org or .txt file in the temp or graph directory, on the server's machine",
           "anyOf": [
             {
               "type": "string"
@@ -49,7 +49,7 @@
           ]
         },
         "after_path": {
-          "description": "Path of the file that holds after, as before_path",
+          "description": "Path (at most 4096 characters) of the file that holds after, as before_path",
           "anyOf": [
             {
               "type": "string"
