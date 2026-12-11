@@ -82,7 +82,10 @@ Either way, **keep a copy of the pre-edit file** so the gate in step 8 has the t
 ```bash
 D=$(mktemp -d "${TMPDIR:-/tmp}/link-gate.XXXXXX")
 cp <file> "$D/before.md"
+echo "$D"
 ```
+
+Note the printed directory: each shell call starts fresh, so `$D` is gone by step 8 and the gate call uses the path you noted.
 
 `mktemp -d` makes a private scratch directory under your temp directory and works the same on macOS and Linux. Don't hard-code `/tmp`: on macOS the temp directory is `/var/folders/.../T`, and the server refuses `/tmp` there by default. Don't ask `mktemp` for a `.md` suffix (`link.XXXXXX.md`): on macOS it doesn't randomise that and gives every call the same name. Name the file inside the directory instead. The gate reads only `.md`, `.org` and `.txt` files, which is why the copy is called `before.md`.
 
