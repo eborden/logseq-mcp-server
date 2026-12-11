@@ -495,6 +495,25 @@ async fn the_graphs_logseq_directory_is_refused_in_any_case() {
     assert_eq!(read(&w, &deeper.display().to_string()).await.unwrap(), "deeper");
 }
 
+/// Current behaviour, documented and not endorsed (a reviewer's note on #773, for the maintainer). Point 10 judges
+/// every rule "against that same directory", so the graph's `logseq/` folder is protected only as the graph
+/// directory's own entry. Where the graph directory is also reachable through the temp directory or a configured
+/// one (nested under it, or listed in `LOGSEQ_MCP_FILE_DIRS`), the file passes against that other directory and is
+/// read. The configuration is the maintainer's, so this fits the ADR; a change would be a decision for a new ADR.
+#[tokio::test]
+async fn current_behaviour_the_graphs_logseq_folder_is_readable_through_another_allowed_directory() {
+    let w = World::new();
+    // the graph directory nested under the temp directory
+    let nested = w.write("tmp/my-graph/logseq/custom.md", "NESTED-SETTINGS");
+    assert_eq!(read_with(&w.reader(), "before_path", &nested.display().to_string(), Some(w.path("tmp/my-graph"))).await.unwrap(), "NESTED-SETTINGS");
+    // the graph directory listed as a configured directory too
+    let listed = w.write("graph/logseq/custom.md", "LISTED-SETTINGS");
+    let reader = FileTextReader { configured: vec![w.path("graph")], ..w.reader() };
+    assert_eq!(read_with(&reader, "before_path", &listed.display().to_string(), w.graph()).await.unwrap(), "LISTED-SETTINGS");
+    // the same file is refused where the graph directory is its only way in
+    assert_not_allowed(&w, &listed, &["LISTED-SETTINGS"]).await;
+}
+
 #[tokio::test]
 async fn a_directory_whose_name_only_starts_like_an_allowed_one_is_not_under_it() {
     let w = World::new();

@@ -489,7 +489,9 @@ fn judge(plan: &Plan, dirs: &[AllowedDir]) -> Result<AllowedFile, FileTextError>
     Ok(AllowedFile { path: resolved, identity })
 }
 
-/// The name rules of point 10 against one allowed directory.
+/// The name rules of point 10 against one allowed directory. Each directory is judged alone (`any` at the caller), so
+/// the graph's `logseq/` exclusion holds only for the graph's own entry: a graph directory that is also under the
+/// temp directory or a configured one is open through that one (pinned by a test, current behaviour, not endorsed).
 fn rules_allow(dir: &AllowedDir, resolved: &Path) -> bool {
     let Ok(below) = resolved.strip_prefix(&dir.root) else { return false };
     if below.as_os_str().is_empty() {
