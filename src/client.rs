@@ -107,6 +107,11 @@ impl LogseqClient {
         }
     }
 
+    /// The timeout of one call, which a file read in a tool shares (ADR-0039, point 16).
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms)
+    }
+
     /// Call a LogSeq API method, e.g. `logseq.Editor.getBlock`. The response is returned as
     /// LogSeq sent it (it isn't wrapped); checking its shape is the caller's job.
     pub async fn call_api(&self, method: &str, args: &[Value]) -> Result<Value, LogseqError> {

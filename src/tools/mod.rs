@@ -9,6 +9,7 @@ use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::errors::ToolError;
 use crate::snapshots::Snapshots;
+use check_links::FileTextReader;
 
 pub mod check_links;
 pub mod explore_context;
@@ -44,10 +45,11 @@ pub async fn call(
     tips_enabled: bool,
     clock: Clock,
     snapshots: &Snapshots,
+    files: &FileTextReader,
     arguments: Option<JsonObject>,
 ) -> Option<Result<CallToolResult, ToolError>> {
     match name {
-        check_links::NAME => Some(check_links::call(client, tips_enabled, arguments).await),
+        check_links::NAME => Some(check_links::call(client, files, tips_enabled, arguments).await),
         explore_context::NAME => Some(explore_context::call(client, tips_enabled, snapshots, arguments).await),
         explore_network::NAME => Some(explore_network::call(client, tips_enabled, snapshots, arguments).await),
         explore_timeline::NAME => Some(explore_timeline::call(client, tips_enabled, clock, snapshots, arguments).await),

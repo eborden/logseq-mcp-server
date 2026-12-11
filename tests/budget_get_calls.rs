@@ -9,6 +9,9 @@ mod common;
 use common::{args_of, client, methods, mock_logseq, uuid};
 use logseq_mcp_server::budget::{BUDGET_CHARS, size};
 use logseq_mcp_server::snapshots::Snapshots;
+use std::time::Duration;
+
+use logseq_mcp_server::tools::check_links::FileTextReader;
 use logseq_mcp_server::tools::{check_links, explore_context, find_pages, get_block, get_page};
 use serde_json::{Value, json};
 
@@ -137,7 +140,7 @@ async fn a_pass_over_five_hundred_links_is_cut_in_the_refs_that_resolved_and_not
     let after = format!("{after} [[no such page]]");
     let before = format!("{before} no such page");
     let logseq = mock_logseq(vec![json!(rows)]).await;
-    let result = check_links::call(&client(&logseq), true, arguments(json!({"before": before, "after": after}))).await.unwrap();
+    let result = check_links::call(&client(&logseq), &FileTextReader::new(Vec::new(), Duration::from_secs(5)), true, arguments(json!({"before": before, "after": after}))).await.unwrap();
     assert_eq!(methods(&logseq), [DATALOG], "the cut reads no more than the check does");
     let text = text_of(&result, 0);
     assert!(size(&text) <= BUDGET_CHARS, "{}", size(&text));
@@ -161,7 +164,7 @@ async fn a_pass_under_the_budget_is_unchanged() {
     let rows: Vec<Value> = names.iter().enumerate().map(|(n, name)| json!([{"id": n as i64 + 1, "name": name.to_lowercase(), "original-name": name, "file": {"id": 9000 + n as i64}}, "name", name.to_lowercase()])).collect();
     let after = names.iter().map(|name| format!("[[{name}]]")).collect::<Vec<_>>().join(" ");
     let logseq = mock_logseq(vec![json!(rows)]).await;
-    let result = check_links::call(&client(&logseq), true, arguments(json!({"before": names.join(" "), "after": after}))).await.unwrap();
+    let result = check_links::call(&client(&logseq), &FileTextReader::new(Vec::new(), Duration::from_secs(5)), true, arguments(json!({"before": names.join(" "), "after": after}))).await.unwrap();
     let value: Value = serde_json::from_str(&text_of(&result, 0)).unwrap();
     assert_eq!(value["warnings"], json!([]));
     assert_eq!(value["refs"]["resolved"].as_array().unwrap().len(), 30);
