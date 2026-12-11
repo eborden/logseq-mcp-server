@@ -7,12 +7,17 @@
 /**
  * Budget for `JSON.stringify(tools)`, in characters. The recorded list serializes to 15,150 across 10 tools (v2.0.0, #499), but that
  * is not what a client receives: the Rust server spells its schemas its own way (`format: "uint32"` on every count and
- * so on, which the by-meaning comparison drops, ADR-0031), and its live list serializes to 15,507. So the real payload
- * has about 2,293 characters of headroom under this budget (about 15% of the live size), not the 2,650 the recorded list leaves.
+ * so on, which the by-meaning comparison drops, ADR-0031), and its live list serializes to 16,697 across 10 tools
+ * (measured on `e34708af`, a debug build, `tools/list` read over stdio, `JSON.stringify(tools).length`). So the real
+ * payload has about 1,100 characters of headroom under this budget (about 6.6% of the live size), not the 2,650 the
+ * recorded list leaves.
+ *
+ * These figures drift with every `tools/list` change: they are re-measured, not maintained. The check that holds the
+ * live size to the budget is `tests/rust-guards/tool-list-live.test.ts`. Re-measure before relying on the headroom.
  *
  * The history of the number is in the version of `src/tool-list.test.ts` at commit `35fa2dd3`: it was set when the list
  * was about 16,000 characters and raised once to 19,700 for the #61 caps. It was lowered to 17,800 at v2.0.0 (#499), when the
- * 16 v1 tools became 10 and the cursor was added, with the live list at 15,507 (ADR-0016).
+ * 16 v1 tools became 10 and the cursor was added, with the live list at 15,507 (the size at v2.0.0, not the size now; ADR-0016).
  *
  * To raise it deliberately: change this constant in the PR that grows the tool list, and say in the PR
  * description why the extra tokens are worth paying for every session.
