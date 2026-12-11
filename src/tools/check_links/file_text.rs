@@ -1,6 +1,6 @@
-//! Reading a text from a file the caller names (ADR-0039, part 1 of 3, #768). Not called from `check_links` yet:
-//! part 2 wires it and adds the `before_path` and `after_path` parameters. The unit makes no LogSeq call. The caller
-//! gives it the graph directory LogSeq reported (`logseq.App.getCurrentGraph`) as an `Option<PathBuf>`.
+//! Reading a text from a file the caller names (ADR-0039, #768, wired into `check_links` by #769). The unit makes no
+//! LogSeq call. The caller takes the permit of step 2 ([`FileTextReader::try_permit`]), then gives the unit the graph
+//! directory LogSeq reported (`logseq.App.getCurrentGraph`) as an `Option<PathBuf>`.
 //!
 //! **This is the tool's only security boundary** (ADR-0039, point 12): within the allow-list the tool is a read
 //! primitive, because a verdict quotes the text. So what a path may open is decided in one place, in the order of
@@ -27,8 +27,6 @@
 //! Unix only: the handle check needs `libc` and `MetadataExt` (ADR-0035 leaves Windows for its own PR). Elsewhere
 //! every file is refused, so the feature is off and the crate still builds.
 //!
-//! Dead code is allowed in this module until part 2 calls it (#768).
-#![allow(dead_code)]
 
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
@@ -224,6 +222,8 @@ impl Permits {
         Some(Permit { free: Arc::clone(&self.free) })
     }
 
+    /// How many permits are free. Only the tests look.
+    #[cfg(test)]
     pub fn available(&self) -> usize {
         self.free.load(Ordering::Acquire)
     }
@@ -251,6 +251,8 @@ pub struct FileTextReader {
 
 /// A place a test can stop the task at (the seam of ADR-0039, point 15 and 16's tests). Production passes
 /// [`no_seam`].
+// The fields are read by the tests' seam only
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Seam<'a> {
     /// Step 5 begins for the path at this position
     Resolving(usize),
@@ -339,6 +341,18 @@ impl FileTextReader {
         Plan { path, graph_applies, dirs }
     }
 
+    /// Step 2: one permit for the whole call, taken before any filesystem call and before the caller asks LogSeq for
+    /// the graph directory, so that "busy" is the same answer for every path and costs no LogSeq call (point 14).
+    pub fn try_permit(&self) -> Result<Permit, FileTextError> {
+        self.permits.try_acquire().ok_or(FileTextError::Busy)
+    }
+
+    /// The same reader with its own pool of `count` permits in place of the process's, so a test can hold them all.
+    pub fn with_permits(mut self, count: usize) -> FileTextReader {
+        self.permits = Permits::new(count);
+        self
+    }
+
     /// Steps 2 to 8 for every path of one call: the texts in the order of `paths`, or the first failure. One
     /// permit and one blocking task serve the call, however many paths it has. `graph_dir` is what LogSeq
     /// reported when [`needs_graph_dir`](Self::needs_graph_dir) was true, else `None`, and only a path that
@@ -357,7 +371,26 @@ impl FileTextReader {
             return Ok(Vec::new());
         }
         // Step 2, before the first filesystem call, so the answer depends on nothing about the paths
-        let permit = self.permits.try_acquire().ok_or(FileTextError::Busy)?;
+        let permit = self.try_permit()?;
+        self.read_texts_permitted_with(permit, paths, graph_dir, seam).await
+    }
+
+    /// Steps 3 onward for a caller that took the permit of step 2 itself with [`try_permit`](Self::try_permit), so
+    /// that it could ask LogSeq for the graph directory between the two. The permit moves into the blocking task.
+    pub async fn read_texts_permitted(&self, permit: Permit, paths: Vec<FilePath>, graph_dir: Option<PathBuf>) -> Result<Vec<String>, FileTextError> {
+        self.read_texts_permitted_with(permit, paths, graph_dir, no_seam).await
+    }
+
+    async fn read_texts_permitted_with(
+        &self,
+        permit: Permit,
+        paths: Vec<FilePath>,
+        graph_dir: Option<PathBuf>,
+        seam: impl Fn(Seam<'_>) + Send + 'static,
+    ) -> Result<Vec<String>, FileTextError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
         let plans: Arc<Vec<Plan>> = Arc::new(paths.into_iter().map(|path| self.plan(path, graph_dir.as_deref())).collect());
         let progress = Arc::new(AtomicUsize::new(encode_progress(0, Phase::Judging)));
         let job = {
