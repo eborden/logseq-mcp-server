@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::time::Duration;
 
 use logseq_mcp_server::client::LogseqClient;
 use logseq_mcp_server::config::load_config;
@@ -6,16 +7,31 @@ use logseq_mcp_server::env::Env;
 use logseq_mcp_server::server::LogseqServer;
 use rmcp::ServiceExt;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    match run().await {
+/// How long the process waits for blocking tasks once the server has stopped (ADR-0039, point 16).
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// The runtime is built here and not by `#[tokio::main]`, because dropping a runtime waits, without a limit, for
+/// every `spawn_blocking` task, and a file read stuck on a dead mount is one (ADR-0039, point 16). `shutdown_timeout`
+/// gives such a task `SHUTDOWN_GRACE` and then lets the process exit with it. The server still stops when the client
+/// closes stdin: `tests/exit_on_stdin_eof.rs`.
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("Failed to start server: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = match runtime.block_on(run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Display, not Debug: the messages are written to be read and never hold the token.
             eprintln!("Failed to start server: {error}");
             ExitCode::FAILURE
         }
-    }
+    };
+    runtime.shutdown_timeout(SHUTDOWN_GRACE);
+    code
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,7 +41,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // LOGSEQ_MCP_TIPS wins over the config file's `tips`; a bad value was rejected above
     let tips_enabled = env.tips.tips_enabled(config.tips);
 
-    let server = LogseqServer::new(LogseqClient::new(&config), tips_enabled).with_clock(env.clock);
+    let server = LogseqServer::new(LogseqClient::new(&config), tips_enabled).with_clock(env.clock).with_file_dirs(&env.file_dirs);
     let running = server.serve(rmcp::transport::stdio()).await?;
     eprintln!("LogSeq MCP server running on stdio");
     running.waiting().await?;
