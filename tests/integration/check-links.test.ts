@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { InvalidParameterError } from './helpers/errors.js';
 import { checkLinks, checkLinksFrom } from './helpers/tools.js';
@@ -137,7 +137,16 @@ describe('check_links on the fixture graph (#146)', () => {
 /**
  * before_path and after_path (ADR-0039) against the fixture graph. The files are written by the test under the OS
  * temp directory (the one allowed directory the test controls: the server inherits its TMPDIR) and hold made-up text.
+ *
+ * Where things are matters, because a path lexically under the temp directory costs no `getCurrentGraph` call and a
+ * path outside it does (ADR-0039, point 9). Two tests depend on it: the refusal reads `README.md` of the checkout,
+ * which is outside the allow-list only while the checkout is not under the OS temp directory, so `beforeAll` fails loud
+ * (no skip) when it is; and the graph-directory test (the instance's graph copy, `.logseq-instance/graph/`) counts
+ * the graph call only when the copy is not under the temp directory, and counts none when it is, so it holds either way.
  */
+const lexicallyUnderTemp = (path: string): boolean =>
+  path.startsWith(tmpdir().replace(/[\\/]+$/, '') + sep) && !path.split(/[\\/]/).some(part => part === '.' || part === '..');
+
 describe('check_links reads its texts from files (ADR-0039)', () => {
   let client: LogseqClient;
   let dir: string;
@@ -145,6 +154,12 @@ describe('check_links reads its texts from files (ADR-0039)', () => {
 
   beforeAll(async () => {
     ({ client } = await connectFixture());
+    if (lexicallyUnderTemp(join(process.cwd(), 'README.md'))) {
+      throw new Error(
+        `The checkout (${process.cwd()}) is under the OS temp directory (${tmpdir()}), so its README.md is an allowed file and ` +
+          'the refusal test has nothing outside the allow-list to read. Run the integration tests from a checkout outside it.'
+      );
+    }
     dir = await mkdtemp(join(tmpdir(), 'lsmcp-check-links-it-'));
     const original = client.callAPI.bind(client);
     client.callAPI = (async (method: string, args?: any[]) => {
@@ -213,11 +228,13 @@ describe('check_links reads its texts from files (ADR-0039)', () => {
     const inline_calls = calls.length;
     const byFile = await checkLinksFrom(client, { before: text.replace(/\[\[|\]\]/g, ''), after_path: path });
     expect(byFile).toEqual(inline);
-    // the inline run made the query; the run with a path outside the temp directory adds the one graph question
+    // the inline run made the query; a path outside the temp directory adds the one graph question, and a graph copy
+    // that is itself under the temp directory (a lexically allowed path) adds none
+    const asked = lexicallyUnderTemp(path) ? 0 : 1;
     const made = calls.slice(inline_calls);
-    expect(made.filter(method => method === 'logseq.App.getCurrentGraph')).toHaveLength(1);
+    expect(made.filter(method => method === 'logseq.App.getCurrentGraph')).toHaveLength(asked);
     expect(made.filter(method => method === 'logseq.DB.datascriptQuery')).toHaveLength(1);
-    expect(made.length).toBe(2);
+    expect(made.length).toBe(1 + asked);
     expect(calls.slice(before_calls, inline_calls).filter(method => method === 'logseq.App.getCurrentGraph')).toHaveLength(0);
   });
 
