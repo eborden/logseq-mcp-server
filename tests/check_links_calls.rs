@@ -327,7 +327,9 @@ async fn no_graph_open_is_an_error_and_never_a_refusal() {
     let outside = Scratch::new(false);
     let logseq = mock_logseq(vec![Value::Null]).await;
     let error = run(&logseq, &reader(), json!({"before_path": outside.file("note.md", "plain"), "after": ""})).await.unwrap_err();
-    assert_eq!(error, "Failed to retrieve graph information");
+    assert!(error.starts_with("Failed to retrieve graph information. A path that is not under the temp or a configured directory"), "{error}");
+    assert!(error.contains("so LogSeq must have a graph open"), "{error}");
+    assert!(!error.contains(NOT_ALLOWED), "{error}");
 }
 
 #[tokio::test]
