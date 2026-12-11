@@ -517,8 +517,6 @@ fn a_changed_bound_type_enum_value_required_field_or_description_fails_with_its_
         ("bound", with_schema(&tools, "logseq_check_links", |s| s["properties"]["after"]["anyOf"][0]["maxLength"] = json!(50001)), "logseq_check_links.inputSchema.properties.after.maxLength: expected 50000, got 50001"),
         ("type", with_schema(&tools, "logseq_explore_context", |s| s["properties"]["max_blocks"]["type"] = json!("number")), "logseq_explore_context.inputSchema.properties.max_blocks.type: expected \"integer\", got \"number\""),
         ("enum value", with_schema(&tools, "logseq_get_block", |s| s["properties"]["format"]["enum"] = json!(["json", "md"])), "logseq_get_block.inputSchema.properties.format.enum[1]: expected \"markdown\", got \"md\""),
-        // no recorded tool has a `required` list since ADR-0039: add one, and the comparison says the list is not there
-        ("required field", with_schema(&tools, "logseq_get_block", |s| s["required"] = json!(["uuid"])), "logseq_get_block.inputSchema.required: expected nothing, got [\"uuid\"]"),
         ("parameter description", with_schema(&tools, "logseq_explore_context", |s| {
             let text = s["properties"]["max_blocks"]["description"].as_str().unwrap().to_owned();
             s["properties"]["max_blocks"]["description"] = json!(format!("{text}!"));
@@ -532,6 +530,21 @@ fn a_changed_bound_type_enum_value_required_field_or_description_fails_with_its_
         assert_eq!(failures.len(), 1, "{what}: {failures:?}");
         assert!(failures[0].contains(line), "{what}: {failures:?}");
     }
+    // A `required` list is held in both directions. No recorded tool has one since ADR-0039, so the reference gets one:
+    // dropped by the server (the loosening of BR-0004, the one that matters), changed, or added by the server
+    let with_required = with_schema(&tools, "logseq_get_block", |s| s["required"] = json!(["uuid"]));
+    assert_eq!(
+        compare_tool_lists(&with_required, &tools),
+        vec!["logseq_get_block.inputSchema.required: expected [\"uuid\"], got nothing".to_owned()],
+        "required dropped"
+    );
+    let other_required = with_schema(&tools, "logseq_get_block", |s| s["required"] = json!(["uuid", "format"]));
+    assert_eq!(compare_tool_lists(&with_required, &other_required).len(), 1, "required changed");
+    assert_eq!(
+        compare_tool_lists(&tools, &with_required),
+        vec!["logseq_get_block.inputSchema.required: expected nothing, got [\"uuid\"]".to_owned()],
+        "required added"
+    );
     // Enum values are compared in order: the same values swapped is a difference
     let swapped = with_schema(&tools, "logseq_get_block", |s| s["properties"]["format"]["enum"] = json!(["markdown", "json"]));
     assert_eq!(
