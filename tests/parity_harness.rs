@@ -656,7 +656,7 @@ fn a_run_fails_loud_on_a_perturbed_answer_a_call_with_no_recorded_answer_and_a_c
     // A reference in which one bound and one enum value differ from what the server lists
     let mut tools = load_tool_list();
     let edit = |tools: &mut Vec<Value>, name: &str, change: &dyn Fn(&mut Value)| change(&mut tools.iter_mut().find(|t| t["name"] == name).unwrap()["inputSchema"]);
-    edit(&mut tools, "logseq_check_links", &|s| s["properties"]["before"]["maxLength"] = json!(40000));
+    edit(&mut tools, "logseq_check_links", &|s| s["properties"]["before"]["anyOf"][0]["maxLength"] = json!(40000));
     edit(&mut tools, "logseq_get_block", &|s| s["properties"]["format"]["enum"] = json!(["json", "html"]));
 
     let with_calls: Vec<Case> = outline.iter().filter(|c| !c.steps.is_empty()).cloned().collect();
