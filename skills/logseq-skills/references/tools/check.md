@@ -23,7 +23,7 @@ Check a `[[link]]` pass. `ok` is true only if `after` strips back to `before`, b
 
 **The verdict quotes the file.** `prose.firstDifference`, `refsPreserved.removed`, `refs.unresolved` and `refs.ambiguous` quote the text, so with a path they come from that file. Point `before_path` and `after_path` only at the note you are checking and its pre-edit copy, never at another file.
 
-**A refused path** comes back as an invalid-parameter error that names your path, says it is not a file the tool may read (the same words for a path outside the directories, a file of the wrong kind and one that doesn't exist) and lists the allowed directories. Retry with a file under one of them. If none works (your file tools sit in a sandbox the server isn't in, or both machines have a `/tmp` and you can't tell which one the server reads), pass the text inline with `before` and `after`. Two other answers: "file reads are busy" (call again) and "too large" or "not valid UTF-8" (the file is over 50,000 characters or isn't UTF-8: gate the edited blocks, as under **Use when**).
+**A refused path** comes back as an invalid-parameter error that names your path, says it is not a file the tool may read (the same words for a path outside the directories, a file of the wrong kind and one that doesn't exist) and lists the allowed directories. Retry once with a scratch file under the temp directory it names (or a `LOGSEQ_MCP_FILE_DIRS` directory), and never put scratch files in the graph directory, which holds the user's notes. If none works (your file tools sit in a sandbox the server isn't in, or both machines have a `/tmp` and you can't tell which one the server reads), pass the text inline with `before` and `after`. Two other answers: "file reads are busy" (call again) and "too large" or "not valid UTF-8" (the file is over 50,000 characters or isn't UTF-8: gate the edited blocks, as under **Use when**).
 
 **Returns:**
 
@@ -36,7 +36,7 @@ Check a `[[link]]` pass. `ok` is true only if `after` strips back to `before`, b
 | `refsPreserved` | `{ ok, removed }`. Every ref in `before` is still a ref in `after`, as many times |
 | `hasMore`, `warnings`, `totals` | `totals` holds `refsBefore`, `refsAfter` and `terms`. A `refs_unchecked` warning means LogSeq gave no answer, so no ref was checked: call again once, and if it comes back, say the refs couldn't be checked and don't report the pass as done |
 
-**Cost:** inline, 0 or 1 LogSeq call (none when `after` has no `[[term]]`), however many terms. With a path, 0 to 2: the same call, plus one to learn the graph directory when a path isn't spelled under the temp directory, however many paths and terms. About 100 to 500 tokens. Only `refs.resolved` is ever cut for size, last terms first; the failures never are (`results-and-limits.md`).
+**Cost:** inline, 0 or 1 LogSeq call (none when `after` has no `[[term]]`), however many terms. With a path, 0 to 2: the same call, plus one to learn the graph directory when a path isn't spelled under the temp or a configured directory, however many paths and terms. About 100 to 500 tokens. Only `refs.resolved` is ever cut for size, last terms first; the failures never are (`results-and-limits.md`).
 
 **Use when:** a linking pass has been applied and is about to be reported done (`skills/concept-linking.md`, step 8). For a long page, gate only the edited blocks, with `before` and `after` cut at the same block boundaries (a path that holds more than 50,000 characters is refused).
 
