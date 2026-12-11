@@ -101,7 +101,10 @@ export const ALLOWED_PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     'resolve_refs',
     'cursor',
   ],
-  logseq_check_links: ['before', 'after'],
+  // ADR-0039 adds the `_path` twin of each text, `before_path` and `after_path`: a path to a file holding the same text,
+  // exactly one of each pair (the handler's rule, not the schema's). ADR-0037 can't carry a pointer to it, so this comment
+  // does. Any other tool taking a `_path` parameter needs a new ADR (ADR-0039, point 19).
+  logseq_check_links: ['before', 'before_path', 'after', 'after_path'],
 };
 
 /**

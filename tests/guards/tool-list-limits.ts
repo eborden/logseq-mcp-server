@@ -5,12 +5,12 @@
  */
 
 /**
- * Budget for `JSON.stringify(tools)`, in characters. The recorded list serializes to 15,150 across 10 tools (v2.0.0, #499), but that
+ * Budget for `JSON.stringify(tools)`, in characters. The recorded list serializes to 15,604 across 10 tools (ADR-0039, #769), but that
  * is not what a client receives: the Rust server spells its schemas its own way (`format: "uint32"` on every count and
- * so on, which the by-meaning comparison drops, ADR-0031), and its live list serializes to 16,697 across 10 tools
- * (measured on `e34708af`, a debug build, `tools/list` read over stdio, `JSON.stringify(tools).length`). So the real
- * payload has about 1,100 characters of headroom under this budget (about 6.6% of the live size), not the 2,650 the
- * recorded list leaves.
+ * so on, which the by-meaning comparison drops, ADR-0031), and its live list serializes to 17,094 across 10 tools
+ * (measured on the head of #769, a debug build, `tools/list` read over stdio, `JSON.stringify(tools).length`). So the real
+ * payload has about 700 characters of headroom under this budget (about 4% of the live size), not the 2,200 the
+ * recorded list leaves. `before_path` and `after_path` (ADR-0039) added about 400 to the live list.
  *
  * These figures drift with every `tools/list` change: they are re-measured, not maintained. The check that holds the
  * live size to the budget is `tests/rust-guards/tool-list-live.test.ts`. Re-measure before relying on the headroom.
