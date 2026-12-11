@@ -54,7 +54,7 @@ Use this skill when:
 - The link / ask / skip decision table, and what counts as corroboration for a partial name
 - Anti-patterns: rewording to force a match, fragmenting a proper noun, expanding abbreviations, linking adjectival mentions
 - **ALWAYS read this alongside `skills/concept-linking.md`**
-- **Non-negotiable constraint:** a linking pass adds brackets and changes nothing else, capitalisation included. A lone candidate page is not evidence of identity; an uncorroborated partial name goes into the batched question rather than being linked or silently dropped. Identity and bracketability are separate questions, and settling the first does not settle the second: a short form sitting inside a page title cannot be bracketed at all, and a page title sitting inside a longer proper noun (`[[Kofi]] Mensah`) must not be, because it fragments the name past what the gate can see. Both want an `alias::` on the target page with the owner's consent, never an expansion of the prose. Validate with `logseq_check_links` (`before` and `after`) before reporting done, and never remove a ref the note already had to make it pass.
+- **Non-negotiable constraint:** a linking pass adds brackets and changes nothing else, capitalisation included. A lone candidate page is not evidence of identity; an uncorroborated partial name goes into the batched question rather than being linked or silently dropped. Identity and bracketability are separate questions, and settling the first does not settle the second: a short form sitting inside a page title cannot be bracketed at all, and a page title sitting inside a longer proper noun (`[[Kofi]] Mensah`) must not be, because it fragments the name past what the gate can see. Both want an `alias::` on the target page with the owner's consent, never an expansion of the prose. Validate with `logseq_check_links` (`before_path` and `after_path`, or `before` and `after` inline) before reporting done, and never remove a ref the note already had to make it pass.
 
 **`references/summary-compression.md`** - Compression philosophy shared by all summary granularities
 - Salience filtering, emotional markers, the hard word budget, merge-vs-drop
@@ -75,7 +75,7 @@ Use this skill when:
 
 ### Gates
 
-**`logseq_check_links`** (arguments `before` and `after`) - Mandatory validation gate for any linking pass (a server tool, not a script)
+**`logseq_check_links`** (each text inline as `before` and `after`, or from a `.md`, `.org` or `.txt` file as `before_path` and `after_path`; exactly one of each pair) - Mandatory validation gate for any linking pass (a server tool, not a script)
 - Checks that stripping all `[[ ]]` from before and after leaves them identical, so the pass only added brackets
 - Checks bracket balance, that every ref resolves to exactly one page or alias (resolved in the graph, file-less pages included), and that every ref in before is still in after
 - Proves an edit was safe, never that the classification was right; a pass that links nothing passes every check
