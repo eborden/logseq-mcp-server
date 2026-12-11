@@ -7,13 +7,16 @@ use logseq_mcp_server::env::Env;
 use logseq_mcp_server::server::LogseqServer;
 use rmcp::ServiceExt;
 
-/// How long the process waits for blocking tasks once the server has stopped (ADR-0039, point 16).
+/// How long the process waits for blocking tasks once the server has stopped (decided in #769, from the review of #773).
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The runtime is built here and not by `#[tokio::main]`, because dropping a runtime waits, without a limit, for
-/// every `spawn_blocking` task, and a file read stuck on a dead mount is one (ADR-0039, point 16). `shutdown_timeout`
-/// gives such a task `SHUTDOWN_GRACE` and then lets the process exit with it. The server still stops when the client
-/// closes stdin: `tests/exit_on_stdin_eof.rs`.
+/// every `spawn_blocking` task, and a file read stuck on a dead mount is one (the permit of ADR-0039, point 16, bounds
+/// how many such threads there are, not whether the process can exit). `shutdown_timeout` gives such a task
+/// `SHUTDOWN_GRACE` and then lets the process exit with it. This is not a decision of the ADR: it was taken in #769, as
+/// the answer to the open question of the review of #773, and is described in `docs/tool-behaviour.md`. A really stuck
+/// read is not reproduced by a test. `tests/exit_on_stdin_eof.rs` only pins that the server still stops when the
+/// client closes stdin.
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,

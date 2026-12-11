@@ -1,8 +1,12 @@
-//! The server stops when the client closes stdin, and within a bounded time (ADR-0039, point 16). `main` builds its
-//! runtime by hand and calls `shutdown_timeout`, because dropping a Tokio runtime waits without a limit for every
-//! `spawn_blocking` task, and a file read stuck on a dead mount is one. A stuck read is not reproduced here (it needs
-//! a hung mount): this pins what the hand-built runtime must not break, the exit on end of input, and that the exit
-//! is quick. The config names a LogSeq that is never called.
+//! The server stops when the client closes stdin, and within a bounded time. `main` builds its runtime by hand and calls
+//! `shutdown_timeout` (decided in #769, from the review of #773, and described in `docs/tool-behaviour.md`; ADR-0039
+//! does not decide it), because dropping a Tokio runtime waits without a limit for every `spawn_blocking` task, and a
+//! file read stuck on a dead mount is one.
+//!
+//! **What this pins, and what it does not.** It pins non-regression: the server still exits at the end of its input,
+//! with and without the handshake, within 10 seconds. It would pass on the old `#[tokio::main]` runtime too, so it does
+//! not hold the `shutdown_timeout` fix. A stuck read is not reproduced (it needs a hung mount), and nothing here
+//! shows the process exiting with one. The config names a LogSeq that is never called.
 
 use std::fs;
 use std::io::Write;
