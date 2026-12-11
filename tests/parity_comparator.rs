@@ -514,10 +514,11 @@ fn numbers_are_compared_by_value() {
 fn a_changed_bound_type_enum_value_required_field_or_description_fails_with_its_path_and_both_values() {
     let tools = load_tool_list();
     let changed: Vec<(&str, Vec<Value>, &str)> = vec![
-        ("bound", with_schema(&tools, "logseq_check_links", |s| s["properties"]["after"]["maxLength"] = json!(50001)), "logseq_check_links.inputSchema.properties.after.maxLength: expected 50000, got 50001"),
+        ("bound", with_schema(&tools, "logseq_check_links", |s| s["properties"]["after"]["anyOf"][0]["maxLength"] = json!(50001)), "logseq_check_links.inputSchema.properties.after.maxLength: expected 50000, got 50001"),
         ("type", with_schema(&tools, "logseq_explore_context", |s| s["properties"]["max_blocks"]["type"] = json!("number")), "logseq_explore_context.inputSchema.properties.max_blocks.type: expected \"integer\", got \"number\""),
         ("enum value", with_schema(&tools, "logseq_get_block", |s| s["properties"]["format"]["enum"] = json!(["json", "md"])), "logseq_get_block.inputSchema.properties.format.enum[1]: expected \"markdown\", got \"md\""),
-        ("required field", with_schema(&tools, "logseq_check_links", |s| s["required"] = json!([])), "logseq_check_links.inputSchema.required: expected [\"after\",\"before\"], got []"),
+        // no recorded tool has a `required` list since ADR-0039: add one, and the comparison says the list is not there
+        ("required field", with_schema(&tools, "logseq_get_block", |s| s["required"] = json!(["uuid"])), "logseq_get_block.inputSchema.required: expected nothing, got [\"uuid\"]"),
         ("parameter description", with_schema(&tools, "logseq_explore_context", |s| {
             let text = s["properties"]["max_blocks"]["description"].as_str().unwrap().to_owned();
             s["properties"]["max_blocks"]["description"] = json!(format!("{text}!"));
@@ -541,7 +542,7 @@ fn a_changed_bound_type_enum_value_required_field_or_description_fails_with_its_
         ]
     );
     // A change is still caught when the schema is in the quirky form
-    let bound = quirky(&with_schema(&tools, "logseq_check_links", |s| s["properties"]["after"]["maxLength"] = json!(1)));
+    let bound = quirky(&with_schema(&tools, "logseq_check_links", |s| s["properties"]["after"]["anyOf"][0]["maxLength"] = json!(1)));
     let failures = compare_tool_lists(&tools, &bound);
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("after.maxLength: expected 50000, got 1"), "{failures:?}");
@@ -607,10 +608,12 @@ fn a_property_named_format_and_a_null_on_a_required_property_still_count() {
         assert_eq!(failures.len(), 1, "{name}: {failures:?}");
         assert!(failures[0].starts_with(&format!("{name}.inputSchema.properties.format.description: expected \"")) && failures[0].ends_with(", got \"other\""), "{name}: {failures:?}");
     }
-    let nullable = with_schema(&tools, "logseq_check_links", |s| s["properties"]["after"]["type"] = json!(["string", "null"]));
+    // no recorded tool has a `required` list since ADR-0039: make one
+    let required = with_schema(&tools, "logseq_explore_context", |s| s["required"] = json!(["page"]));
+    let nullable = with_schema(&required, "logseq_explore_context", |s| s["properties"]["page"]["type"] = json!(["string", "null"]));
     assert_eq!(
-        compare_tool_lists(&tools, &nullable),
-        vec!["logseq_check_links.inputSchema.properties.after.type: expected \"string\", got [\"string\",\"null\"]".to_owned()]
+        compare_tool_lists(&required, &nullable),
+        vec!["logseq_explore_context.inputSchema.properties.page.type: expected \"string\", got [\"string\",\"null\"]".to_owned()]
     );
 }
 
