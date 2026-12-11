@@ -2,8 +2,9 @@
 //! crate reads an environment variable or the home directory (`tests/env_reads.rs` checks it),
 //! so every setting the server takes from its environment is listed here and parsed here.
 //!
-//! The config path (`LOGSEQ_MCP_CONFIG`) and the tips switch (`LOGSEQ_MCP_TIPS`) follow the rules
-//! set out on `config_path` and `tips` below.
+//! The config path (`LOGSEQ_MCP_CONFIG`), the tips switch (`LOGSEQ_MCP_TIPS`) and the extra directories a
+//! tool may read files from (`LOGSEQ_MCP_FILE_DIRS`) follow the rules set out on `config_path`, `tips` and
+//! `file_dirs` below.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,11 @@ pub const TIPS_ENV: &str = "LOGSEQ_MCP_TIPS";
 /// parity job runs the debug binary.
 pub const NOW_ENV: &str = "LOGSEQ_MCP_NOW";
 
+/// Environment variable naming extra directories a tool may read files from (ADR-0039, point 7): a path
+/// list in the platform's separator. It only adds to the temp and graph directories, and a bad entry never
+/// stops the server from starting.
+pub const FILE_DIRS_ENV: &str = "LOGSEQ_MCP_FILE_DIRS";
+
 const TIPS_ON_VALUES: [&str; 4] = ["1", "true", "on", "yes"];
 const TIPS_OFF_VALUES: [&str; 4] = ["0", "false", "off", "no"];
 
@@ -35,6 +41,19 @@ pub struct Env {
     pub config_path: ConfigPath,
     pub tips: TipsOverride,
     pub clock: Clock,
+    pub file_dirs: FileDirs,
+}
+
+/// The directories `LOGSEQ_MCP_FILE_DIRS` names, as written and each absolute. They are not checked
+/// against the filesystem here: whether one exists is judged on every call that reads a file
+/// (ADR-0039, point 7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileDirs(Vec<PathBuf>);
+
+impl FileDirs {
+    pub fn as_slice(&self) -> &[PathBuf] {
+        &self.0
+    }
 }
 
 /// The config file's path. Absolute by construction: the MCP client picks the server's working
@@ -72,7 +91,7 @@ impl TipsOverride {
 impl Env {
     /// Read the process environment. The one place in the crate that does.
     pub fn from_process() -> Result<Env, ConfigError> {
-        let vars: HashMap<String, String> = [CONFIG_PATH_ENV, TIPS_ENV, NOW_ENV]
+        let vars: HashMap<String, String> = [CONFIG_PATH_ENV, TIPS_ENV, NOW_ENV, FILE_DIRS_ENV]
             .into_iter()
             .filter_map(|key| std::env::var_os(key).map(|value| (key.to_owned(), value.to_string_lossy().into_owned())))
             .collect();
@@ -81,13 +100,17 @@ impl Env {
     }
 
     /// Parse the variables in `vars` with `home` as the home directory. The config path is
-    /// checked before tips, so a bad path is reported first.
+    /// checked before tips, so a bad path is reported first. A bad `LOGSEQ_MCP_FILE_DIRS` entry is
+    /// no error: it is dropped with one line on stderr (ADR-0004: stdout is the MCP channel).
     pub fn from_vars(vars: &HashMap<String, String>, home: Option<&Path>) -> Result<Env, ConfigError> {
-        Ok(Env {
-            config_path: config_path(vars.get(CONFIG_PATH_ENV).map(String::as_str), home)?,
-            tips: tips(vars.get(TIPS_ENV).map(String::as_str))?,
-            clock: clock(vars.get(NOW_ENV).map(String::as_str))?,
-        })
+        let config_path = config_path(vars.get(CONFIG_PATH_ENV).map(String::as_str), home)?;
+        let tips = tips(vars.get(TIPS_ENV).map(String::as_str))?;
+        let clock = clock(vars.get(NOW_ENV).map(String::as_str))?;
+        let (file_dirs, dropped) = file_dirs(vars.get(FILE_DIRS_ENV).map(String::as_str));
+        for line in dropped {
+            eprintln!("{line}");
+        }
+        Ok(Env { config_path, tips, clock, file_dirs })
     }
 }
 
@@ -156,6 +179,34 @@ fn clock(raw: Option<&str>) -> Result<Clock, ConfigError> {
             problem: format!("must be a whole number of milliseconds since 1970-01-01 UTC (got \"{}\")", raw.unwrap_or_default()),
         }),
     }
+}
+
+/// `LOGSEQ_MCP_FILE_DIRS`: a path list split with `std::env::split_paths`, each entry kept as written (no
+/// trimming: a directory name may hold spaces). It never fails. An empty entry or one that is not an
+/// absolute path is dropped, and the second value holds one stderr line for each. An entry that does
+/// not exist is kept: a scratch directory is often made after the server starts. An unset or empty
+/// variable is no entries and no line.
+///
+/// The value is read lossily (`to_string_lossy` in [`Env::from_process`]), so an entry that is not valid
+/// UTF-8 names a directory that does not exist and adds nothing.
+fn file_dirs(raw: Option<&str>) -> (FileDirs, Vec<String>) {
+    let raw = raw.unwrap_or_default();
+    if raw.is_empty() {
+        return (FileDirs::default(), Vec::new());
+    }
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for entry in std::env::split_paths(raw) {
+        if entry.as_os_str().is_empty() {
+            dropped.push(format!("{FILE_DIRS_ENV}: ignoring an empty entry"));
+        } else if !entry.is_absolute() {
+            // {:?} keeps a stray newline in an entry on this one line
+            dropped.push(format!("{FILE_DIRS_ENV}: ignoring {:?}, which is not an absolute path", entry.display().to_string()));
+        } else {
+            kept.push(entry);
+        }
+    }
+    (FileDirs(kept), dropped)
 }
 
 #[cfg(test)]
@@ -284,5 +335,39 @@ mod tests {
         assert!(!TipsOverride::Unset.tips_enabled(Some(false)));
         assert!(TipsOverride::On.tips_enabled(Some(false)));
         assert!(!TipsOverride::Off.tips_enabled(Some(true)));
+    }
+
+    #[test]
+    fn file_dirs_are_unset_or_split_in_the_platform_separator() {
+        assert_eq!(env(&[], home()).unwrap().file_dirs, FileDirs::default());
+        assert_eq!(env(&[(FILE_DIRS_ENV, "")], home()).unwrap().file_dirs, FileDirs::default());
+        let value = std::env::join_paths(["/srv/jobs", "/home/alice/scratch dir/", "/not/made/yet"]).unwrap();
+        let env = env(&[(FILE_DIRS_ENV, value.to_str().unwrap())], home()).unwrap();
+        assert_eq!(
+            env.file_dirs.as_slice(),
+            [PathBuf::from("/srv/jobs"), PathBuf::from("/home/alice/scratch dir/"), PathBuf::from("/not/made/yet")]
+        );
+    }
+
+    #[test]
+    fn a_bad_file_dirs_entry_is_dropped_with_one_line_each_and_never_an_error() {
+        let (dirs, dropped) = file_dirs(Some("/srv/jobs::relative/dir:~/notes:/srv/other:"));
+        assert_eq!(dirs.as_slice(), [PathBuf::from("/srv/jobs"), PathBuf::from("/srv/other")]);
+        assert_eq!(
+            dropped,
+            [
+                "LOGSEQ_MCP_FILE_DIRS: ignoring an empty entry",
+                "LOGSEQ_MCP_FILE_DIRS: ignoring \"relative/dir\", which is not an absolute path",
+                "LOGSEQ_MCP_FILE_DIRS: ignoring \"~/notes\", which is not an absolute path",
+                "LOGSEQ_MCP_FILE_DIRS: ignoring an empty entry",
+            ]
+        );
+        assert!(dropped.iter().all(|line| !line.contains('\n')));
+        // the whole call still succeeds
+        assert!(env(&[(FILE_DIRS_ENV, "relative/dir"), (CONFIG_PATH_ENV, "/tmp/c.json")], None).unwrap().file_dirs.as_slice().is_empty());
+        // a newline inside an entry stays on one line
+        let (_, dropped) = file_dirs(Some("rel\native"));
+        assert_eq!(dropped.len(), 1);
+        assert!(!dropped[0].contains('\n'), "{dropped:?}");
     }
 }
