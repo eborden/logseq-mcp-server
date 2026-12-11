@@ -14,6 +14,7 @@
 //!
 //! [`call`] cuts the one list that can pass the character budget, the refs that resolved (#507); see `fit_to_budget`.
 
+mod file_text;
 mod text;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};

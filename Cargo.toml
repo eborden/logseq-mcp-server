@@ -13,8 +13,9 @@ description = "Read-only MCP server that lets Claude search and read a LogSeq gr
 # The official MCP SDK. No macros (the tools are listed by hand, see src/server.rs) and only
 # the stdio transport.
 rmcp = { version = "3.5.1", default-features = false, features = ["server", "transport-io"] }
-# The async runtime rmcp is built on. Current-thread only: one stdio client at a time.
-tokio = { version = "1.47", default-features = false, features = ["rt", "macros"] }
+# The async runtime rmcp is built on. Current-thread only: one stdio client at a time. `time` is for the timeout
+# around a file read (`src/tools/check_links/file_text.rs`, ADR-0039 point 16); reqwest and hyper already turn it on.
+tokio = { version = "1.47", default-features = false, features = ["rt", "macros", "time"] }
 # HTTP to LogSeq's API. No TLS (the API is plain HTTP on localhost) and no default features.
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 # JSON in and out. Already in rmcp's tree. preserve_order keeps object keys in insertion order:
