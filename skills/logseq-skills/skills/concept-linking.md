@@ -80,12 +80,10 @@ The LogSeq MCP server is commonly read-only, exposing query tools with no write 
 Either way, **keep a copy of the pre-edit file** so the gate in step 8 has the text from before the edit:
 
 ```bash
-D=$(mktemp -d "${TMPDIR:-/tmp}/link-gate.XXXXXX")
-cp <file> "$D/before.md"
-echo "$D"
+D=$(mktemp -d "${TMPDIR:-/tmp}/link-gate.XXXXXX") && [ -n "$D" ] && cp "<file>" "$D/before.md" && echo "$D"
 ```
 
-Note the printed directory: each shell call starts fresh, so `$D` is gone by step 8 and the gate call uses the path you noted.
+The `&&` chain stops at the first failure, so nothing is copied to a path built from an empty `$D`, and `"<file>"` stays quoted for a page name with a space. **Write down the printed directory:** each shell call starts fresh, so `$D` is gone by step 8, which uses the printed path literally (`<D>` below).
 
 `mktemp -d` makes a private scratch directory under your temp directory and works the same on macOS and Linux. Don't hard-code `/tmp`: on macOS the temp directory is `/var/folders/.../T`, and the server refuses `/tmp` there by default. Don't ask `mktemp` for a `.md` suffix (`link.XXXXXX.md`): on macOS it doesn't randomise that and gives every call the same name. Name the file inside the directory instead. The gate reads only `.md`, `.org` and `.txt` files, which is why the copy is called `before.md`.
 
@@ -135,17 +133,26 @@ Make the edits, then pass the pre-edit copy and the edited file to the gate by p
 logseq_check_links(before_path="<D>/before.md", after_path="<D>/after.md")
 ```
 
-`<D>` is the directory step 4 printed. The edited note is `after_path` itself when it sits under the graph directory (step 3 found it) and is a `.md`, `.org` or `.txt` file; otherwise copy it first with `cp <file> "$D/after.md"`. The gate reads the edited file as it is on disk, so save the edits first. Each text is capped at 50,000 characters. For a long page, gate only the edited blocks, cutting both at the same block boundaries, in files or inline.
+`<D>` is the directory step 4 printed, written out in full. The edited note is `after_path` itself when it sits under the graph directory (step 3 found it) and is a `.md`, `.org` or `.txt` file; otherwise copy it first: `D="<D>"; [ -d "$D" ] && cp "<file>" "$D/after.md"`. The gate reads the edited file as it is on disk, so make sure the edits are on disk first. If you edited through a write tool, LogSeq writes the file after a delay and the gate can read the unedited text, which equals `before` and passes with `ok: true`: read the file back and confirm the brackets are in it before gating, or gate inline with the text you wrote. Each text is capped at 50,000 characters. For a long page, gate only the edited blocks, cutting both at the same block boundaries, in files or inline.
 
 **The verdict quotes the file.** Point the gate only at the note you are checking and its pre-edit copy, never at another file: a failing check shows a stretch of the text it read.
 
-**If a path is refused,** the error names the allowed directories (your temp directory may differ from the server's, or your file tools may sit in a sandbox the server isn't in). Retry once with the copy under a directory it names, and if that fails too, pass the same two texts inline, the form that needs no file:
+**If a path is refused, read the reason in the error** (`references/tools/check.md` has them all):
 
-```
-logseq_check_links(before="<text of the pre-edit copy>", after="<text of <file>>")
-```
+- **"not a file the tool may read":** your temp directory may differ from the server's, or your file tools may sit in a sandbox the server isn't in. Retry once with the copy under the temp directory the error names (or a `LOGSEQ_MCP_FILE_DIRS` directory it names), made the same way as in step 4 with that directory in place of `${TMPDIR:-/tmp}`. Never make a scratch folder inside the graph directory, which holds the user's notes. If that fails too, pass the same two texts inline, the form that needs no file:
 
-Either way, remove the scratch directory when the pass is done: `rm -r "$D"`.
+  ```
+  logseq_check_links(before="<text of the pre-edit copy>", after="<text of <file>>")
+  ```
+
+- **"too large" or "not valid UTF-8":** the text itself is the problem, a retry fails the same way and inline has the same 50,000-character cap. Gate the edited blocks instead, cut at the same block boundaries in both texts.
+- **"file reads are busy":** not a refusal. Call again.
+
+When the pass is done, remove each scratch directory you made (the one from step 4 and at most one from a retry), by its literal path and only if it is one of yours:
+
+```bash
+D="<D>"; case "$D" in */link-gate.??????) rm -r "$D" ;; esac
+```
 
 `ok` must be true, which takes all four checks (one exception follows):
 
