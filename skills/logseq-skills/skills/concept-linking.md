@@ -139,7 +139,7 @@ logseq_check_links(before_path="<D>/before.md", after_path="<D>/after.md")
 
 **If a path is refused, read the reason in the error** (`references/tools/check.md` has them all):
 
-- **"not a file the tool may read":** your temp directory may differ from the server's, or your file tools may sit in a sandbox the server isn't in. Retry once with the copy under the temp directory the error names (or a `LOGSEQ_MCP_FILE_DIRS` directory it names), made the same way as in step 4 with that directory in place of `${TMPDIR:-/tmp}`. Never make a scratch folder inside the graph directory, which holds the user's notes. If that fails too, pass the same two texts inline, the form that needs no file:
+- **"not a file the tool may read":** your temp directory may differ from the server's, or your file tools may sit in a sandbox the server isn't in. Retry once with the copy under the temp directory the error names (or a `LOGSEQ_MCP_FILE_DIRS` directory it names), made the same way as in step 4 with that directory in place of `${TMPDIR:-/tmp}`, copying `before.md` over from the first scratch directory (after the edit it is the only source of the pre-edit text). Never make a scratch folder inside the graph directory, which holds the user's notes. If that fails too, pass the same two texts inline, the form that needs no file:
 
   ```
   logseq_check_links(before="<text of the pre-edit copy>", after="<text of <file>>")
@@ -148,7 +148,7 @@ logseq_check_links(before_path="<D>/before.md", after_path="<D>/after.md")
 - **"too large" or "not valid UTF-8":** the text itself is the problem, a retry fails the same way and inline has the same 50,000-character cap. Gate the edited blocks instead, cut at the same block boundaries in both texts.
 - **"file reads are busy":** not a refusal. Call again.
 
-When the pass is done, remove each scratch directory you made (the one from step 4 and at most one from a retry), by its literal path and only if it is one of yours:
+When the pass is done, remove each scratch directory you made (the one from step 4, even if its path was refused, and at most one from a retry), by its literal path and only if it is one of yours:
 
 ```bash
 D="<D>"; case "$D" in */link-gate.??????) rm -r "$D" ;; esac
