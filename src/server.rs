@@ -16,12 +16,14 @@ use serde_json::Value;
 
 use crate::client::LogseqClient;
 use crate::dates::Clock;
+use crate::env::FileDirs;
 use crate::instructions::SERVER_INSTRUCTIONS;
 use crate::prompts;
 use crate::resources;
 use crate::snapshots::Snapshots;
 use crate::tool::{error_result, into_result};
 use crate::tools;
+use crate::tools::check_links::FileTextReader;
 
 /// How long a client may keep the lists the process never changes (`tools/list`, `prompts/list`, `resources/list`):
 /// an hour. They are fixed at build time, so only a restart changes them (SEP-2549, #589).
@@ -58,6 +60,8 @@ pub struct LogseqServer {
     clock: Clock,
     /// The lists the cursor tools kept for their later pages (ADR-0038): one owner, shared by every clone of the server
     snapshots: Arc<Snapshots>,
+    /// What `logseq_check_links` may read a text from (ADR-0039): the temp directory, the graph's and `LOGSEQ_MCP_FILE_DIRS`
+    files: FileTextReader,
 }
 
 impl LogseqServer {
@@ -65,7 +69,15 @@ impl LogseqServer {
         // The start time is half of every snapshot key, so it is the system's, never a fixed clock's: a restarted
         // server must not hand out a key a client still holds
         let started = Clock::System.now_ms().max(0) as u64;
-        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)) }
+        let files = FileTextReader::new(Vec::new(), client.timeout());
+        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files }
+    }
+
+    /// The same server reading files from the directories `LOGSEQ_MCP_FILE_DIRS` names, besides the temp and graph
+    /// directories (ADR-0039, point 7).
+    pub fn with_file_dirs(mut self, dirs: &FileDirs) -> Self {
+        self.files = FileTextReader::new(dirs.as_slice().to_vec(), self.client.timeout());
+        self
     }
 
     /// The same server reading "now" from `clock`.
@@ -75,7 +87,7 @@ impl LogseqServer {
     }
 
     async fn dispatch(&self, request: CallToolRequestParams) -> CallToolResult {
-        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, request.arguments).await {
+        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, &self.files, request.arguments).await {
             Some(outcome) => into_result(outcome),
             None => error_result(&format!("Unknown tool: {}", request.name)),
         }

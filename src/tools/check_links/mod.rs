@@ -12,10 +12,18 @@
 //! (`:in $ [?n ...]`), and none when it has no terms. Never one call per term. Checks 1, 2 and 4 read
 //! only the texts (`text.rs`). Read-only: it reads page names, never writes. The tool has no tips.
 //!
+//! Each text is given inline (`before`, `after`) or as a file (`before_path`, `after_path`, ADR-0039): exactly one of
+//! each pair. A file's text goes through the same four checks and gives the same result. A path adds at most one call,
+//! `logseq.App.getCurrentGraph`, and only when a path is not lexically under the temp or a configured directory
+//! (`file_text.rs`, point 9). The order of checks is ADR-0039's point 14: the pair rule and the path's syntax, the
+//! permit, the graph call, then the file reads.
+//!
 //! [`call`] cuts the one list that can pass the character budget, the refs that resolved (#507); see `fit_to_budget`.
 
 mod file_text;
 mod text;
+
+pub use self::file_text::{FileTextError, FileTextReader, Permit};
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
 use schemars::JsonSchema;
@@ -28,9 +36,11 @@ use crate::client::LogseqClient;
 use crate::errors::{InvalidParameter, MatchedBy, ToolError};
 use crate::meta::ResultWarning;
 use crate::resolve::{Resolution, link_key, resolve_link_targets};
+use crate::tools::get_graph::get_graph;
 use crate::tool::{input_schema, read_only_annotations, result_value, success_result};
 use crate::truncation::{SizeCut, size_truncation_warning};
 
+use self::file_text::FilePath;
 use self::text::{BracketCheck, ProseCheck, RefsPreservedCheck, check_brackets, check_prose, check_refs_preserved, key_counts, key_of, link_counts};
 
 pub const NAME: &str = "logseq_check_links";
@@ -46,20 +56,120 @@ pub const MAX_TEXT_CHARS: usize = 50_000;
 /// Most distinct `[[terms]]` one call resolves. More is rejected before any LogSeq call.
 pub const MAX_LINK_TERMS: usize = 500;
 
-/// The tool's arguments, as `tools/list` shows them. Both texts are required and capped at
-/// [`MAX_TEXT_CHARS`], so the input stays bounded (ADR-0011). An empty string is a text, not a
-/// missing one. The cap on distinct terms is checked by [`check_links`], before any LogSeq call.
+/// The tool's arguments, as `tools/list` shows them. Each text is given by exactly one of two parameters, the text
+/// itself or the path of a file that holds it (ADR-0039, points 1 and 2). The schema says all four are optional
+/// and the pair rule is [`Texts::choose`]'s, the way `page` and `uuid` are optional beside `cursor`. Each text is
+/// capped at [`MAX_TEXT_CHARS`] and so is a file's, so the input stays bounded (ADR-0011). An empty string is a
+/// text, not a missing one. The cap on distinct terms is checked by [`check_links`], before any LogSeq call.
 ///
 /// Units: the cap counts code points, which is what the advertised JSON Schema `maxLength` counts
-/// too, so a client that validates against the schema and the server agree on every text.
+/// too, so a client that validates against the schema and the server agree on every text. A path has no
+/// `maxLength` here: its 4,096-character limit is checked by the file-read unit, which refuses it in the words
+/// of every other refusal and echoes at most 200 characters of it.
 #[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq)]
 pub struct Args {
-    /// Text before linking
+    /// Text before linking. Exactly one of before / before_path
     #[schemars(length(max = 50000))]
-    pub before: String,
-    /// before plus [[links]], at most 500 distinct terms
+    pub before: Option<String>,
+    /// Absolute path of a .md, .org or .txt file in the temp or graph directory, on the server's machine
+    pub before_path: Option<String>,
+    /// before plus [[links]], at most 500 distinct terms. Exactly one of after / after_path
     #[schemars(length(max = 50000))]
-    pub after: String,
+    pub after: Option<String>,
+    /// Path of the file that holds after, as before_path
+    pub after_path: Option<String>,
+}
+
+/// Where one text comes from, once the pair rule and the path's syntax have passed.
+enum Source {
+    Inline(String),
+    Path(FilePath),
+}
+
+/// The two texts' sources.
+struct Texts {
+    before: Source,
+    after: Source,
+}
+
+impl Texts {
+    /// ADR-0039, point 14, step 1: the pair rule for `before` and then for `after`, then each path's syntax. Nothing
+    /// here reads a file or calls LogSeq. `null` counts as absent, so it is the same as a parameter left out.
+    fn choose(args: Args, files: &FileTextReader) -> Result<Texts, ToolError> {
+        let before = pair("before", "before_path", args.before, args.before_path)?;
+        let after = pair("after", "after_path", args.after, args.after_path)?;
+        Ok(Texts { before: before.parse(files, "before_path")?, after: after.parse(files, "after_path")? })
+    }
+
+    /// The two texts: the file reads of ADR-0039's steps 2 to 8 when a path is given, none when both are inline.
+    ///
+    /// The permit comes first, so "busy" costs no LogSeq call and is the same for every path. The graph directory is
+    /// asked of LogSeq once, only when some path is not lexically under the temp or a configured directory, and
+    /// before any filesystem call. A failure of either, or of a read, ends the call (BR-0003).
+    async fn read(self, client: &LogseqClient, files: &FileTextReader) -> Result<(String, String), ToolError> {
+        let paths: Vec<FilePath> = [&self.before, &self.after]
+            .into_iter()
+            .filter_map(|source| match source {
+                Source::Path(path) => Some(path.clone()),
+                Source::Inline(_) => None,
+            })
+            .collect();
+        let mut read = if paths.is_empty() {
+            Vec::new()
+        } else {
+            let permit = files.try_permit()?;
+            let graph_dir = if files.needs_graph_dir(&paths) { graph_directory(client).await? } else { None };
+            files.read_texts_permitted(permit, paths, graph_dir).await?
+        }
+        .into_iter();
+        let mut text_of = |source: Source| match source {
+            Source::Inline(text) => text,
+            // one text was read for each path, in this order
+            Source::Path(_) => read.next().expect("a text for each path"),
+        };
+        let before = text_of(self.before);
+        let after = text_of(self.after);
+        Ok((before, after))
+    }
+}
+
+/// The text's one source: `inline` or `path`, and not both and not neither (ADR-0039, point 1). The error is for the
+/// first parameter of the pair.
+fn pair(inline_name: &'static str, path_name: &'static str, inline: Option<String>, path: Option<String>) -> Result<Chosen, InvalidParameter> {
+    match (inline, path) {
+        (Some(text), None) => Ok(Chosen::Inline(text)),
+        (None, Some(path)) => Ok(Chosen::Path(path)),
+        (inline, path) => Err(InvalidParameter {
+            param: inline_name.to_owned(),
+            value: if inline.is_none() && path.is_none() { "none given".to_owned() } else { format!("{inline_name} and {path_name}") },
+            expected: format!("exactly one of {inline_name} and {path_name}"),
+            example: Some(format!("{inline_name}: \"...\"")),
+        }),
+    }
+}
+
+/// A text's source before a path's syntax is checked.
+enum Chosen {
+    Inline(String),
+    Path(String),
+}
+
+impl Chosen {
+    fn parse(self, files: &FileTextReader, path_name: &'static str) -> Result<Source, ToolError> {
+        Ok(match self {
+            Chosen::Inline(text) => Source::Inline(text),
+            Chosen::Path(raw) => Source::Path(files.parse(path_name, &raw)?),
+        })
+    }
+}
+
+/// The directory of the graph LogSeq reports as current (ADR-0039, point 9), or `None` when its answer names no
+/// absolute directory: a graph with no `path`, or one that is not absolute, adds nothing and is no error. LogSeq not
+/// answering is an error, and so is `null` (no graph is open, as for `logseq_get_graph`, BR-0011): neither is read as
+/// "no graph directory", which would turn into a refusal that says nothing about the path.
+async fn graph_directory(client: &LogseqClient) -> Result<Option<std::path::PathBuf>, ToolError> {
+    let graph = get_graph(client).await?;
+    Ok(graph.get("path").and_then(Value::as_str).map(std::path::PathBuf::from).filter(|path| path.is_absolute()))
 }
 
 /// The tool as `tools/list` shows it.
@@ -69,10 +179,11 @@ pub fn definition() -> Tool {
         .with_annotations(read_only_annotations("Check Links"))
 }
 
-/// A call: arguments read, then the checks.
-pub async fn call(client: &LogseqClient, _tips_enabled: bool, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+/// A call: arguments read, the texts read from where they are given, then the checks.
+pub async fn call(client: &LogseqClient, files: &FileTextReader, _tips_enabled: bool, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
     let args = parse_args::<Args>(arguments.as_ref())?;
-    let result = fit_to_budget(check_links(client, &args.before, &args.after).await?);
+    let (before, after) = Texts::choose(args, files)?.read(client, files).await?;
+    let result = fit_to_budget(check_links(client, &before, &after).await?);
     Ok(success_result(vec![ContentBlock::text(result.to_string())]))
 }
 
@@ -359,17 +470,80 @@ mod tests {
         parse_args::<Args>(value.as_object())
     }
 
+    fn text(value: &str) -> Option<String> {
+        Some(value.to_owned())
+    }
+
+    fn only(before: Option<String>, before_path: Option<String>, after: Option<String>, after_path: Option<String>) -> Args {
+        Args { before, before_path, after, after_path }
+    }
+
     #[test]
-    fn both_texts_are_required_and_before_is_read_first() {
-        assert_eq!(read(json!({"before": "", "after": ""})).unwrap(), Args { before: String::new(), after: String::new() });
+    fn each_text_is_taken_inline_or_as_a_path_and_an_empty_text_is_a_text() {
+        assert_eq!(read(json!({"before": "", "after": ""})).unwrap(), only(text(""), None, text(""), None));
+        assert_eq!(read(json!({"before_path": "/x.md", "after_path": "/y.md"})).unwrap(), only(None, text("/x.md"), None, text("/y.md")));
+        // one of each kind
+        assert_eq!(read(json!({"before_path": "/x.md", "after": "a"})).unwrap(), only(None, text("/x.md"), text("a"), None));
+        assert_eq!(read(json!({"before": "a", "after_path": "/y.md"})).unwrap(), only(text("a"), None, None, text("/y.md")));
+    }
+
+    /// The pair rule is the handler's: the arguments parse whichever of the pair is missing (ADR-0039, points 1 and 2),
+    /// and [`pair`] says what is wrong with them.
+    fn choose(value: Value) -> Result<(), String> {
+        let files = FileTextReader::new(Vec::new(), std::time::Duration::from_secs(1));
+        let args = read(value).map_err(|error| error.to_string())?;
+        Texts::choose(args, &files).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    const NEITHER_BEFORE: &str = "Invalid parameter 'before': none given\n\nExpected: exactly one of before and before_path\nExample: before: \"...\"";
+    const NEITHER_AFTER: &str = "Invalid parameter 'after': none given\n\nExpected: exactly one of after and after_path\nExample: after: \"...\"";
+
+    #[test]
+    fn neither_both_and_null_of_a_pair_are_refused_for_its_first_parameter_and_before_is_read_first() {
+        // neither: `null` counts as absent, as a parameter left out does
+        assert_eq!(choose(json!({"after": "x"})).unwrap_err(), NEITHER_BEFORE);
+        assert_eq!(choose(json!({"before": null, "before_path": null, "after": "x"})).unwrap_err(), NEITHER_BEFORE);
+        assert_eq!(choose(json!({"before": "a"})).unwrap_err(), NEITHER_AFTER);
+        assert_eq!(choose(json!({"before": "a", "after": null, "after_path": null})).unwrap_err(), NEITHER_AFTER);
+        // both
         assert_eq!(
-            read(json!({"after": 1})).unwrap_err().to_string(),
-            "Invalid parameter 'before': missing\n\nExpected: a string (required)\nExample: before: \"...\""
+            choose(json!({"before": "a", "before_path": "/x.md", "after": "a"})).unwrap_err(),
+            "Invalid parameter 'before': before and before_path\n\nExpected: exactly one of before and before_path\nExample: before: \"...\""
         );
         assert_eq!(
-            read(json!({"before": "a", "after": null})).unwrap_err().to_string(),
-            "Invalid parameter 'after': missing\n\nExpected: a string (required)\nExample: after: \"...\""
+            choose(json!({"before": "a", "after": "a", "after_path": "/y.md"})).unwrap_err(),
+            "Invalid parameter 'after': after and after_path\n\nExpected: exactly one of after and after_path\nExample: after: \"...\""
         );
+        // `before` is read first, however the rest is wrong: a pair of neither, then the two pairs in order
+        assert_eq!(choose(json!({})).unwrap_err(), NEITHER_BEFORE);
+        assert_eq!(choose(json!({"before": "a", "before_path": "/x.md"})).unwrap_err().lines().next().unwrap(), "Invalid parameter 'before': before and before_path");
+        // a wrong kind of value is the arguments' error, before the pair rule, in the order of the parameters
+        assert_eq!(
+            choose(json!({"before": 5, "before_path": "/x.md", "after": 6})).unwrap_err(),
+            "Invalid parameter 'before': 5\n\nExpected: a string, not a number\nExample: before: \"...\""
+        );
+        assert_eq!(
+            choose(json!({"after": 1})).unwrap_err(),
+            "Invalid parameter 'after': 1\n\nExpected: a string, not a number\nExample: after: \"...\""
+        );
+        // a pair that holds one of each is fine, and so is a pair of files that do not exist yet: only the syntax is judged here
+        assert!(choose(json!({"before": "", "after": ""})).is_ok());
+        assert!(choose(json!({"before_path": "/no/such/dir/a.md", "after": "x"})).is_ok());
+    }
+
+    #[test]
+    fn a_path_that_is_not_absolute_is_refused_before_anything_is_read_and_names_the_path_it_was_given() {
+        let error = choose(json!({"before_path": "notes/a.md", "after": "x"})).unwrap_err();
+        assert!(error.starts_with("Invalid parameter 'before_path': \"notes/a.md\" (not an absolute path of at most 4096 characters, without NUL or ~)"), "{error}");
+        let error = choose(json!({"before": "x", "after_path": "~/a.md"})).unwrap_err();
+        assert!(error.starts_with("Invalid parameter 'after_path': \"~/a.md\" (not an absolute path"), "{error}");
+        // the pair rule comes before the syntax: both given is the pair's error, whatever the path is
+        assert!(choose(json!({"before": "x", "before_path": "relative", "after": "x"})).unwrap_err().starts_with("Invalid parameter 'before': before and before_path"));
+        // a long path is refused by the file unit, which cuts what it echoes
+        let long = format!("/{}", "a".repeat(5000));
+        let error = choose(json!({"before_path": long, "after": "x"})).unwrap_err();
+        assert!(error.starts_with("Invalid parameter 'before_path': \"/aaaa"), "{error}");
+        assert!(error.len() < 1500, "{}", error.len());
     }
 
     #[test]
@@ -392,21 +566,25 @@ mod tests {
     #[test]
     fn every_argument_takes_what_it_says_and_nothing_else() {
         use crate::args::testing::{Takes, sweep};
-        sweep::<Args>(json!({"after": "x"}), "before", Takes::Text, true);
-        sweep::<Args>(json!({"before": "x"}), "after", Takes::Text, true);
+        // every one of the four is optional: the pair rule, not the schema, asks for one of each pair
+        sweep::<Args>(json!({"after": "x"}), "before", Takes::Text, false);
+        sweep::<Args>(json!({"before": "x"}), "after", Takes::Text, false);
+        sweep::<Args>(json!({"after": "x"}), "before_path", Takes::Text, false);
+        sweep::<Args>(json!({"before": "x"}), "after_path", Takes::Text, false);
     }
 
     #[test]
     fn the_check_links_schema_means_what_the_pinned_one_means() {
         use crate::tool::testing::{meaning, schema_of};
-        // `inputSchema` of logseq_check_links in the ADR-0016 snapshot
+        // `inputSchema` of logseq_check_links as recorded (ADR-0039): four optional parameters, no `required`, no `oneOf`
         let pinned = json!({
             "type": "object",
             "properties": {
-                "before": {"type": "string", "maxLength": 50000, "description": "Text before linking"},
-                "after": {"type": "string", "maxLength": 50000, "description": "before plus [[links]], at most 500 distinct terms"},
+                "before": {"anyOf": [{"type": "string", "maxLength": 50000}, {"type": "null"}], "description": "Text before linking. Exactly one of before / before_path"},
+                "before_path": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Absolute path of a .md, .org or .txt file in the temp or graph directory, on the server's machine"},
+                "after": {"anyOf": [{"type": "string", "maxLength": 50000}, {"type": "null"}], "description": "before plus [[links]], at most 500 distinct terms. Exactly one of after / after_path"},
+                "after_path": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Path of the file that holds after, as before_path"},
             },
-            "required": ["before", "after"],
         });
         assert_eq!(meaning(&schema_of::<Args>()), meaning(&pinned));
     }
