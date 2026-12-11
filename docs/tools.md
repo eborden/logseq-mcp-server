@@ -30,7 +30,7 @@ The server has 10 tools in four kinds, named in the tool names: `get`, `find`, `
 
 | Tool | Purpose |
 |------|---------|
-| `check_links` | Check a `[[link]]` pass on a note: prose unchanged, brackets balanced, no ref dropped, every ref names a page or alias |
+| `check_links` | Check a `[[link]]` pass on a note: prose unchanged, brackets balanced, no ref dropped, every ref names a page or alias. Each text is inline (`before`, `after`) or a file (`before_path`, `after_path`, a `.md`, `.org` or `.txt` file in the temp or graph directory, or one named in `LOGSEQ_MCP_FILE_DIRS`): exactly one of each pair |
 
 ## Long results
 
