@@ -305,3 +305,11 @@ export async function findPagesNext(client: LogseqClient, cursor: string, others
 export async function checkLinks(client: LogseqClient, before: string, after: string): Promise<Json> {
   return (await callTool(client, 'logseq_check_links', { before, after })).value;
 }
+
+/** `logseq_check_links` with each text given as the caller likes: inline, or as the path of a file (ADR-0039). */
+export async function checkLinksFrom(
+  client: LogseqClient,
+  texts: { before?: string; before_path?: string; after?: string; after_path?: string }
+): Promise<Json> {
+  return (await callTool(client, 'logseq_check_links', texts)).value;
+}
