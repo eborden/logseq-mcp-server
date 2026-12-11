@@ -1,6 +1,10 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { LogseqClient } from '../../scripts/lib/logseq-api.js';
-import { checkLinks } from './helpers/tools.js';
+import { InvalidParameterError } from './helpers/errors.js';
+import { checkLinks, checkLinksFrom } from './helpers/tools.js';
 import { connectFixture } from './helpers/fixture-client.js';
 
 /**
@@ -127,5 +131,122 @@ describe('check_links on the fixture graph (#146)', () => {
 
     expect(result.ok).toBe(true);
     expect(used).toBe(0);
+  });
+});
+
+/**
+ * before_path and after_path (ADR-0039) against the fixture graph. The files are written by the test under the OS
+ * temp directory (the one allowed directory the test controls: the server inherits its TMPDIR) and hold made-up text.
+ */
+describe('check_links reads its texts from files (ADR-0039)', () => {
+  let client: LogseqClient;
+  let dir: string;
+  const calls: string[] = [];
+
+  beforeAll(async () => {
+    ({ client } = await connectFixture());
+    dir = await mkdtemp(join(tmpdir(), 'lsmcp-check-links-it-'));
+    const original = client.callAPI.bind(client);
+    client.callAPI = (async (method: string, args?: any[]) => {
+      calls.push(method);
+      return original(method, args);
+    }) as typeof client.callAPI;
+  });
+
+  afterAll(async () => {
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  const write = async (name: string, text: string): Promise<string> => {
+    const path = join(dir, name);
+    await writeFile(path, text);
+    return path;
+  };
+
+  it('gives the verdict of the same text inline, for CRLF, no trailing newline, an empty file and multi-byte text', async () => {
+    const texts: Array<[string, string, string]> = [
+      ['crlf', 'ALICE met Bob\r\nabout atlas\r\n', '[[ALICE]] met [[Bob]]\r\nabout [[atlas]]\r\n'],
+      ['no trailing newline', 'Alice reviewed atlas.', '[[Alice]] reviewed [[atlas]].'],
+      ['unresolved and ambiguous refs', 'the roadmap and zz probe 769', 'the [[roadmap]] and [[zz probe 769]]'],
+      ['an empty file', '', ''],
+      ['multi-byte', 'caf\u00e9 \u{1F680} Alice \u4f60\u597d', 'caf\u00e9 \u{1F680} [[Alice]] \u4f60\u597d'],
+      ['prose that changed', 'Alice met Bob', 'Alice met [[Bob]] later'],
+    ];
+    for (const [name, before, after] of texts) {
+      const inline = await checkLinks(client, before, after);
+      const byFile = await checkLinksFrom(client, {
+        before_path: await write(`${name}-before.md`, before),
+        after_path: await write(`${name}-after.txt`, after),
+      });
+      expect(byFile, name).toEqual(inline);
+    }
+  });
+
+  it('takes one text of each kind, and counts the calls of a path as the ADR says', async () => {
+    const before = await write('one-of-each.md', 'Alice reviewed atlas.');
+    const before_calls = calls.length;
+    const result = await checkLinksFrom(client, { before_path: before, after: '[[Alice]] reviewed [[atlas]].' });
+    expect(result.ok).toBe(true);
+    // under the temp directory: the one query, and no question to LogSeq about the graph directory
+    expect(calls.slice(before_calls)).toEqual(['logseq.DB.datascriptQuery']);
+  });
+
+  it('refuses both and neither of a pair before it reads a file or calls LogSeq', async () => {
+    const path = await write('pair.md', 'x');
+    const before_calls = calls.length;
+    await expect(checkLinksFrom(client, { before: 'x', before_path: path, after: 'x' })).rejects.toThrow(
+      "Invalid parameter 'before': before and before_path\n\nExpected: exactly one of before and before_path"
+    );
+    await expect(checkLinksFrom(client, { after: 'x' })).rejects.toBeInstanceOf(InvalidParameterError);
+    await expect(checkLinksFrom(client, { before: 'x' })).rejects.toThrow("Invalid parameter 'after': none given");
+    expect(calls.length).toBe(before_calls);
+  });
+
+  it('reads a file of the graph directory, asking LogSeq for it once', async () => {
+    const graph = (await client.callAPI<{ path: string }>('logseq.App.getCurrentGraph')).path;
+    const before_calls = calls.length;
+    // Alice.md is a page of the fixture graph; the text is the same inline
+    const path = join(graph, 'pages', 'Alice.md');
+    const { readFile } = await import('node:fs/promises');
+    const text = await readFile(path, 'utf8');
+    const inline = await checkLinks(client, text.replace(/\[\[|\]\]/g, ''), text);
+    const inline_calls = calls.length;
+    const byFile = await checkLinksFrom(client, { before: text.replace(/\[\[|\]\]/g, ''), after_path: path });
+    expect(byFile).toEqual(inline);
+    // the inline run made the query; the run with a path outside the temp directory adds the one graph question
+    const made = calls.slice(inline_calls);
+    expect(made.filter(method => method === 'logseq.App.getCurrentGraph')).toHaveLength(1);
+    expect(made.filter(method => method === 'logseq.DB.datascriptQuery')).toHaveLength(1);
+    expect(made.length).toBe(2);
+    expect(calls.slice(before_calls, inline_calls).filter(method => method === 'logseq.App.getCurrentGraph')).toHaveLength(0);
+  });
+
+  it('refuses a path outside the allowed directories with the one reason, and no file contents', async () => {
+    // a real .md file of this repository: outside the temp directory and the graph's copy
+    const outside = join(process.cwd(), 'README.md');
+    const error = await checkLinksFrom(client, { before_path: outside, after: '' }).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(InvalidParameterError);
+    const message = (error as Error).message;
+    expect(message).toContain("Invalid parameter 'before_path'");
+    expect(message).toContain('(not a file the tool may read)');
+    expect(message).toContain('an absolute path to a .md, .org or .txt file under one of:');
+    expect(message).toContain(tmpdir().replace(/\/$/, ''));
+    // it names the path as given and the directories as configured, and says nothing of the file
+    const { readFile } = await import('node:fs/promises');
+    const firstLine = (await readFile(outside, 'utf8')).split('\n').find(line => line.trim().length > 20) ?? '';
+    expect(firstLine.length).toBeGreaterThan(0);
+    expect(message).not.toContain(firstLine);
+    // a path that does not exist is the same answer
+    const missing = await checkLinksFrom(client, { before_path: join(process.cwd(), 'no-such-note-769.md'), after: '' }).catch(
+      (thrown: unknown) => thrown
+    );
+    expect((missing as Error).message).toContain('(not a file the tool may read)');
+  });
+
+  it('refuses a file of the wrong type or too large, naming the path as given', async () => {
+    const json = await write('data.json', '{"a": 1}');
+    await expect(checkLinksFrom(client, { before_path: json, after: '' })).rejects.toThrow('(not a file the tool may read)');
+    const big = await write('big.md', 'x'.repeat(50_001));
+    await expect(checkLinksFrom(client, { before_path: big, after: '' })).rejects.toThrow('too large, more than 50000 characters');
   });
 });
