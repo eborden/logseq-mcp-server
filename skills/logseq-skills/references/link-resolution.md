@@ -148,9 +148,9 @@ Before reporting a linking pass complete, call:
 {"before": "<text before the edit>", "after": "<text after it>"}
 ```
 
-It checks that stripping every `[[` and `]]` from both texts leaves them identical, that brackets are balanced and unnested, that every ref resolves to exactly one page or alias, and that every ref in `before` is still in `after`. It resolves refs in the graph itself, file-less pages included.
+It checks that stripping every `[[` and `]]` from both texts leaves them identical, that brackets are balanced and unnested, that every ref resolves to exactly one page or alias, and that every ref in `before` is still in `after`. It resolves refs in the graph itself, file-less pages included. Each text may instead be a file, `before_path` and `after_path` in place of `before` and `after` (`skills/concept-linking.md`, step 8, and `tools/check.md` say how to make and name the files), which keeps the note out of your context.
 
-The first check is the load-bearing one. It proves mechanically that the pass added brackets and changed nothing else, capitalisation included, which is what distinguishes bracketing the text as written from substituting a page's spelling for the note's. Keep a copy of the file from before the edit so the gate has the before text.
+The first check is the load-bearing one. It proves mechanically that the pass added brackets and changed nothing else, capitalisation included, which is what distinguishes bracketing the text as written from substituting a page's spelling for the note's. Keep a copy of the file from before the edit so the gate has the before text (a scratch file made with `mktemp -d`, never a hard-coded `/tmp`).
 
 The last check closes the gap the first leaves: stripping brackets from both sides means un-bracketing a ref the note already had changes nothing the first check can see. Never remove a pre-existing ref to make the gate pass. An unresolved ref the note already had is a lookup problem: confirm it with `logseq_find_pages` and `text`, leave it, and report it.
 

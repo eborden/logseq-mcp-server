@@ -35,7 +35,7 @@ Each list pages in its own unit. Every call below keeps the other arguments the 
 | `logseq_explore_timeline` | `max_blocks` (200, 1000), nested blocks counted | the `start_date` the warning names | oldest day first, except `last_n` with no `page`, which is newest first; with a `page`, blocks on non-journal pages come last |
 | `logseq_get_page` with `detail` `outline` | 200 top-level blocks | `cursor` (the `nextCursor` of the result, passed alone) | page order |
 | `logseq_get_page` with `detail` `full`, `logseq_get_block` with `include_children` | none, only the budget | `cursor` (the `nextCursor` of the result, passed alone) | document order, nested blocks counted |
-| `logseq_check_links` | 500 distinct terms in `after` | nothing: check the text in parts | `refs.resolved` only, by term |
+| `logseq_check_links` | 500 distinct terms in `after` (or the file `after_path`) | nothing: check the text in parts | `refs.resolved` only, by term |
 
 A larger value than a maximum is clamped, not rejected, and the warning says so. At a maximum there is no `howToFetchAll`, unless the tool pages (`cursor`, a date), in which case `hasMore` stays true.
 
