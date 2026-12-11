@@ -80,10 +80,13 @@ The LogSeq MCP server is commonly read-only, exposing query tools with no write 
 Either way, **keep a copy of the pre-edit file** so the gate in step 8 has the text from before the edit:
 
 ```bash
-cp <file> /tmp/link-baseline-$(basename <file>)
+D=$(mktemp -d "${TMPDIR:-/tmp}/link-gate.XXXXXX")
+cp <file> "$D/before.md"
 ```
 
-With no shell, keep the file's text as you read it in step 3 instead. The copy is the default because it survives a long session.
+`mktemp -d` makes a private scratch directory under your temp directory and works the same on macOS and Linux. Don't hard-code `/tmp`: on macOS the temp directory is `/var/folders/.../T`, and the server refuses `/tmp` there by default. Don't ask `mktemp` for a `.md` suffix (`link.XXXXXX.md`): on macOS it doesn't randomise that and gives every call the same name. Name the file inside the directory instead. The gate reads only `.md`, `.org` and `.txt` files, which is why the copy is called `before.md`.
+
+With no shell, keep the file's text as you read it in step 3 instead and gate inline (step 8). The copy is the default because it survives a long session, and a path keeps the note out of your context.
 
 ### Step 5: Classify Every Candidate
 
@@ -123,11 +126,23 @@ Then show the proposed edits as a diff and wait for confirmation before writing.
 
 ### Step 8: Apply, Then Run the Gate
 
-Make the edits, then pass the whole pre-edit copy and the whole edited file to the gate. Each text is capped at 50,000 characters, and both count against your context. For a long page, gate only the edited blocks, cutting `before` and `after` at the same block boundaries:
+Make the edits, then pass the pre-edit copy and the edited file to the gate by path, so neither text goes through your context:
 
 ```
-logseq_check_links(before="<text of /tmp/link-baseline-<name>>", after="<text of <file>>")
+logseq_check_links(before_path="<D>/before.md", after_path="<D>/after.md")
 ```
+
+`<D>` is the directory step 4 printed. The edited note is `after_path` itself when it sits under the graph directory (step 3 found it) and is a `.md`, `.org` or `.txt` file; otherwise copy it first with `cp <file> "$D/after.md"`. The gate reads the edited file as it is on disk, so save the edits first. Each text is capped at 50,000 characters. For a long page, gate only the edited blocks, cutting both at the same block boundaries, in files or inline.
+
+**The verdict quotes the file.** Point the gate only at the note you are checking and its pre-edit copy, never at another file: a failing check shows a stretch of the text it read.
+
+**If a path is refused,** the error names the allowed directories (your temp directory may differ from the server's, or your file tools may sit in a sandbox the server isn't in). Retry once with the copy under a directory it names, and if that fails too, pass the same two texts inline, the form that needs no file:
+
+```
+logseq_check_links(before="<text of the pre-edit copy>", after="<text of <file>>")
+```
+
+Either way, remove the scratch directory when the pass is done: `rm -r "$D"`.
 
 `ok` must be true, which takes all four checks (one exception follows):
 
