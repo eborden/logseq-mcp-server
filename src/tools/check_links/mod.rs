@@ -64,19 +64,20 @@ pub const MAX_LINK_TERMS: usize = 500;
 ///
 /// Units: the cap counts code points, which is what the advertised JSON Schema `maxLength` counts
 /// too, so a client that validates against the schema and the server agree on every text. A path has no
-/// `maxLength` here: its 4,096-character limit is checked by the file-read unit, which refuses it in the words
-/// of every other refusal and echoes at most 200 characters of it.
+/// `maxLength` here: `parse_args` would echo a whole over-long path in its error. Its description says "at most 4096
+/// characters", and the file-read unit enforces it, refusing in the words of every other refusal and echoing at most
+/// 200 characters of the path.
 #[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq)]
 pub struct Args {
     /// Text before linking. Exactly one of before / before_path
     #[schemars(length(max = 50000))]
     pub before: Option<String>,
-    /// Absolute path of a .md, .org or .txt file in the temp or graph directory, on the server's machine
+    /// Absolute path (at most 4096 characters) of a .md, .org or .txt file in the temp or graph directory, on the server's machine
     pub before_path: Option<String>,
     /// before plus [[links]], at most 500 distinct terms. Exactly one of after / after_path
     #[schemars(length(max = 50000))]
     pub after: Option<String>,
-    /// Path of the file that holds after, as before_path
+    /// Path (at most 4096 characters) of the file that holds after, as before_path
     pub after_path: Option<String>,
 }
 
@@ -168,7 +169,17 @@ impl Chosen {
 /// answering is an error, and so is `null` (no graph is open, as for `logseq_get_graph`, BR-0011): neither is read as
 /// "no graph directory", which would turn into a refusal that says nothing about the path.
 async fn graph_directory(client: &LogseqClient) -> Result<Option<std::path::PathBuf>, ToolError> {
-    let graph = get_graph(client).await?;
+    let graph = match get_graph(client).await {
+        // `get_graph` fails with its own text when LogSeq answers `null`. Say why the graph was asked for: the caller
+        // only gave a path. Every other error (LogSeq not running, a bad answer) reaches the caller as it is.
+        Err(ToolError::Failed(message)) => {
+            return Err(ToolError::Failed(format!(
+                "{message}. A path that is not under the temp or a configured directory is judged against the current graph's directory, \
+                 so LogSeq must have a graph open. Open one, put the file in the temp directory, or pass the text inline (before, after)."
+            )));
+        }
+        other => other?,
+    };
     Ok(graph.get("path").and_then(Value::as_str).map(std::path::PathBuf::from).filter(|path| path.is_absolute()))
 }
 
@@ -581,9 +592,9 @@ mod tests {
             "type": "object",
             "properties": {
                 "before": {"anyOf": [{"type": "string", "maxLength": 50000}, {"type": "null"}], "description": "Text before linking. Exactly one of before / before_path"},
-                "before_path": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Absolute path of a .md, .org or .txt file in the temp or graph directory, on the server's machine"},
+                "before_path": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Absolute path (at most 4096 characters) of a .md, .org or .txt file in the temp or graph directory, on the server's machine"},
                 "after": {"anyOf": [{"type": "string", "maxLength": 50000}, {"type": "null"}], "description": "before plus [[links]], at most 500 distinct terms. Exactly one of after / after_path"},
-                "after_path": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Path of the file that holds after, as before_path"},
+                "after_path": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Path (at most 4096 characters) of the file that holds after, as before_path"},
             },
         });
         assert_eq!(meaning(&schema_of::<Args>()), meaning(&pinned));
