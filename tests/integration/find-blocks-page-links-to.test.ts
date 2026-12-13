@@ -9,9 +9,12 @@ import { connectFixture } from './helpers/fixture-client.js';
  *
  * `Alice` and `Bob` link each other; 13 blocks on 10 pages link `Bob`; `archive` has no links at
  * all. Read-only.
+ *
+ * This file was `semantic-search.test.ts`, a historical name: it never touched semantic search. The `query` parameter, the index and
+ * its fallbacks are tested in `semantic-query.test.ts` (#813).
  */
 
-describe('Semantic Search Integration Tests', () => {
+describe('find_blocks with page and links_to', () => {
   let client: LogseqClient;
 
   beforeAll(async () => {
