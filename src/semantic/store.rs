@@ -37,6 +37,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
@@ -197,18 +198,23 @@ impl FileId {
     }
 }
 
-/// Run `work` on the blocking pool, and give up on it after `timeout`: SQLite is told to stop what it is doing
-/// (a scan or a write, which is rolled back), and the caller gets [`StoreError::Timeout`].
+/// Run `work` on the blocking pool, and give up on it after `timeout`: the caller gets [`StoreError::Timeout`], SQLite is told to
+/// stop what it is doing (a scan or a write, which is rolled back), and work that has not started by then never starts. A call
+/// that is only queued, because the pool is busy, would otherwise run to its end after nobody is waiting for it, and SQLite
+/// forgets an interrupt that arrives before a statement has begun.
 pub(crate) async fn within<T: Send + 'static>(
     timeout: Duration,
     interrupt: Arc<InterruptHandle>,
     work: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, StoreError> {
-    let task = tokio::task::spawn_blocking(work);
+    let given_up = Arc::new(AtomicBool::new(false));
+    let seen_by_work = Arc::clone(&given_up);
+    let task = tokio::task::spawn_blocking(move || if seen_by_work.load(Ordering::SeqCst) { Err(StoreError::Timeout) } else { work() });
     match tokio::time::timeout(timeout, task).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(StoreError::Internal("a semantic index call panicked")),
         Err(_) => {
+            given_up.store(true, Ordering::SeqCst);
             interrupt.interrupt();
             Err(StoreError::Timeout)
         }
@@ -218,22 +224,48 @@ pub(crate) async fn within<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+
+    /// A statement that never ends by itself.
+    const FOR_EVER: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
 
     #[tokio::test]
     async fn a_call_over_its_time_is_given_up_on_and_sqlite_is_told_to_stop() {
         let connection = Connection::open_in_memory().unwrap();
         let interrupt = Arc::new(connection.get_interrupt_handle());
-        let (finished, wait) = std::sync::mpsc::channel();
-        // A query that never ends by itself.
-        let result = within(Duration::from_millis(30), interrupt, move || {
-            let outcome = connection.query_row("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c", [], |row| row.get::<_, i64>(0));
-            finished.send(outcome.is_err()).unwrap();
+        let (started, has_started) = mpsc::channel();
+        let (finished, has_finished) = mpsc::channel();
+        let result = within(Duration::from_millis(500), interrupt, move || {
+            started.send(()).unwrap();
+            finished.send(connection.query_row(FOR_EVER, [], |row| row.get::<_, i64>(0)).is_err()).unwrap();
             Ok(())
         })
         .await;
         assert_eq!(result, Err(StoreError::Timeout));
-        // The blocking thread stopped: the interrupt made the statement fail, so the thread was not left spinning.
-        assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(true));
+        // If the pool was too slow to start the call in half a second, the call was never run, which is the other path (below).
+        if has_started.try_recv().is_ok() {
+            assert_eq!(has_finished.recv_timeout(Duration::from_secs(10)), Ok(true), "the interrupt made the statement fail, so the thread did not keep spinning");
+        }
+    }
+
+    #[test]
+    fn a_call_that_was_only_queued_when_it_timed_out_never_runs() {
+        // One blocking thread, busy for longer than the timeout: the second call is queued behind it.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let result = runtime.block_on(async {
+            let _busy = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(400)));
+            let connection = Connection::open_in_memory().unwrap();
+            let seen = Arc::clone(&ran);
+            within(Duration::from_millis(50), Arc::new(connection.get_interrupt_handle()), move || {
+                seen.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+        });
+        assert_eq!(result, Err(StoreError::Timeout));
+        runtime.shutdown_timeout(Duration::from_secs(5));
+        assert!(!ran.load(Ordering::SeqCst), "work that nobody is waiting for must not start");
     }
 
     #[tokio::test]
