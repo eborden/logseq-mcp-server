@@ -20,6 +20,7 @@ use crate::env::FileDirs;
 use crate::instructions::SERVER_INSTRUCTIONS;
 use crate::prompts;
 use crate::resources;
+use crate::semantic::status::StatusCell;
 use crate::snapshots::Snapshots;
 use crate::tool::{error_result, into_result};
 use crate::tools;
@@ -62,6 +63,8 @@ pub struct LogseqServer {
     snapshots: Arc<Snapshots>,
     /// What `logseq_check_links` may read a text from (ADR-0039): the temp directory, the graph's and `LOGSEQ_MCP_FILE_DIRS`
     files: FileTextReader,
+    /// What the background reconciler reports about the semantic index (#788), when semantic search is configured. No tool reads it yet (#789).
+    semantic: Option<Arc<StatusCell>>,
 }
 
 impl LogseqServer {
@@ -70,7 +73,7 @@ impl LogseqServer {
         // server must not hand out a key a client still holds
         let started = Clock::System.now_ms().max(0) as u64;
         let files = FileTextReader::new(Vec::new(), client.timeout());
-        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files }
+        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files, semantic: None }
     }
 
     /// The same server reading files from the directories `LOGSEQ_MCP_FILE_DIRS` names, besides the temp and graph
@@ -78,6 +81,17 @@ impl LogseqServer {
     pub fn with_file_dirs(mut self, dirs: &FileDirs) -> Self {
         self.files = FileTextReader::new(dirs.as_slice().to_vec(), self.client.timeout());
         self
+    }
+
+    /// The same server, told where the semantic index's status is kept (#788). Only set when semantic search is configured.
+    pub fn with_semantic_status(mut self, status: Arc<StatusCell>) -> Self {
+        self.semantic = Some(status);
+        self
+    }
+
+    /// The reconciler's status: `None` when semantic search is not configured. The search path (#789) reads coverage and the last-reconciled time from it.
+    pub fn semantic_status(&self) -> Option<&Arc<StatusCell>> {
+        self.semantic.as_ref()
     }
 
     /// The same server reading "now" from `clock`.
