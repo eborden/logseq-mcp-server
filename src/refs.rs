@@ -353,6 +353,10 @@ pub fn tags(text: &str) -> Vec<&str> {
         let name = text[start..start + len].trim_end_matches(is_trailing);
         if !name.is_empty() {
             found.push(name);
+        }
+        // A run of punctuation trimmed to nothing is no tag but still ends here, so `#?#b` finds `b`.
+        // A bare `#` (len 0) is no run, and `##b` stays as it was.
+        if len > 0 {
             tag_end = Some(start + len);
         }
         // The run stops before the `#` or space that ended it, so a `#` there starts the next tag
@@ -613,6 +617,10 @@ mod tests {
         // it still ends a tag at the next `#`, which starts one
         assert_eq!(tags("#a.#b #c,#d"), ["a", "b", "c", "d"]);
         assert_eq!(tags("#a..#b"), ["a", "b"]);
+        // also after a run that is trimmed to nothing, which is no tag but still ends there
+        assert_eq!(tags("#?#b"), ["b"]);
+        assert_eq!(tags("#...#b"), ["b"]);
+        assert_eq!(tags("#?#b #.#c"), ["b", "c"]);
         // a bracketed tag is unchanged
         assert_eq!(tags("#[[x y]]. #[[z]],"), ["x y", "z"]);
     }
