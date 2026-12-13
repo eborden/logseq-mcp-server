@@ -95,6 +95,12 @@ pub fn page_link(page: &Value) -> String {
     format!("[[{}]]", page_title(page, None))
 }
 
+/// The lines of a block's text. A line ends at `\n`, and the `\r` before it, when LogSeq stored `\r\n`, is part of the
+/// ending and not of the line (#667).
+fn lines_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line))
+}
+
 /// One block as a bullet: `content`, with its continuation lines and `resolvedContent` indented under it.
 /// Compact, it is the first-line snippet and the block's `((uuid))` on one line.
 fn bullet_text(block: &Map<String, Value>, depth: usize, options: &OutlineOptions) -> String {
@@ -114,7 +120,7 @@ fn bullet_text(block: &Map<String, Value>, depth: usize, options: &OutlineOption
     let handle = handle.join(" ");
     let content = block.get("content").and_then(Value::as_str).unwrap_or("");
     let mut lines = Vec::new();
-    for (i, line) in content.split('\n').enumerate() {
+    for (i, line) in lines_of(content).enumerate() {
         lines.push(match (i, handle.is_empty()) {
             // The handle goes on the first line, so it stays with the bullet however long the block is
             (0, true) => format!("{indent}- {line}"),
@@ -124,7 +130,7 @@ fn bullet_text(block: &Map<String, Value>, depth: usize, options: &OutlineOption
     }
     // `content` is never changed; the resolved text is shown beside it, not in place of it
     if let Some(resolved) = block.get("resolvedContent").and_then(Value::as_str).filter(|resolved| *resolved != content) {
-        for (i, line) in resolved.split('\n').enumerate() {
+        for (i, line) in lines_of(resolved).enumerate() {
             lines.push(if i == 0 { format!("{indent}  [resolved] {line}") } else { format!("{indent}    {line}") });
         }
     }
@@ -711,10 +717,11 @@ mod tests {
     }
 
     #[test]
-    fn a_blocks_content_with_windows_line_endings_leaves_a_carriage_return_on_each_line_667() {
-        // Known bug (#667): `split('\n')` keeps the `\r` of a CRLF line, in the content and in the resolved text
+    fn a_blocks_content_with_windows_line_endings_leaves_no_carriage_return_on_its_lines_667() {
+        // `\r\n` ends a line, in the content and in the resolved text; a lone `\r` inside a line is kept
         let lines = outline(json!([{"content": "one\r\ntwo\r\nthree", "resolvedContent": "uno\r\ndos", "children": [{"content": "a\r\nb"}]}]));
-        assert_eq!(lines, ["- one\r\n  two\r\n  three\n  [resolved] uno\r\n    dos", "\t- a\r\n\t  b"]);
+        assert_eq!(lines, ["- one\n  two\n  three\n  [resolved] uno\n    dos", "\t- a\n\t  b"]);
+        assert_eq!(outline(json!([{"content": "a\rb\r\n\r\nc"}])), ["- a\rb\n  \n  c"]);
     }
 
     #[test]
