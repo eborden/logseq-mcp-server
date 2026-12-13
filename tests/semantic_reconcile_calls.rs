@@ -718,8 +718,10 @@ async fn two_stored_pages_with_one_name_are_not_told_apart_and_the_page_is_writt
     let world = World::new().await;
     let (first, second) = {
         let mut graph = world.graph.lock().unwrap();
+        // The same file time, so that whichever of the two stored pages a wrong pick took would match the listed page's recorded signal, and the page would be
+        // moved: the test then fails whatever the order the stored pages come out in.
         let first = graph.add_page("Twin Page", Some("2025-01-01T00:00:00.000Z"), &[paragraph("alpha")]);
-        let second = graph.add_page("Twin Page", Some("2025-01-02T00:00:00.000Z"), &[paragraph("bravo")]);
+        let second = graph.add_page("Twin Page", Some("2025-01-01T00:00:00.000Z"), &[paragraph("bravo")]);
         (first, second)
     };
     world.boot().await.unwrap();
