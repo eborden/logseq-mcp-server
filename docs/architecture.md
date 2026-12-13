@@ -21,6 +21,7 @@ The crate is at the repo root. Unit tests sit beside the code (`#[cfg(test)]`); 
 |---|---|
 | `src/env.rs` | The environment, read once at startup into `Env`: `config_path` (`LOGSEQ_MCP_CONFIG` or `~/.logseq-mcp/config.json`, absolute by type), `tips` (`LOGSEQ_MCP_TIPS`) and `clock` (`LOGSEQ_MCP_NOW`, a fixed instant in milliseconds for the parity test; unset is the system clock; a release build ignores it). Nothing else reads a variable (`tests/env_reads.rs`) |
 | `src/config.rs` | The config file, parsed once. Its errors never show a file value (ADR-0003) |
+| `src/semantic/` | Optional semantic search (plan #781). `config.rs`: the opt-in `semantic` section of the config file as `Option<SemanticConfig>` (parsed by `config.rs`, so an invalid section stops startup, naming the field). `embedder.rs`: the `Embedder` trait (embed documents, embed a query, report an identity), its `EmbedError` (transient, rate-limited, permanent) and `FakeEmbedder`, the deterministic embedder tests use. No network code and no tool uses it yet |
 | `src/client.rs` | `call_api` and `execute_datalog_query`: bearer token, a timeout per call, and an error type for each way a call fails |
 | `src/edn.rs` | What goes into a query, typed by meaning so an invalid value can't be built: `PageName` (lowercase on construction), `JournalDay` (a real `YYYYMMDD` date), `PageId` (positive `:db/id`), `BlockUuid` (strict, lowercase). `DatalogInput` binds them to `:in` as compact JSON text, which LogSeq reads as EDN (ADR-0013); `ground_ids` and `ground_uuids` write the embedded `ground` literals |
 | `src/server.rs` | rmcp `ServerHandler`: `initialize` (the name, `serverInfo.version` from `Cargo.toml` and the `instructions`), `tools/list`, `tools/call`, and the prompt and resource requests. For a client on protocol 2026-07-28 it adds `ttlMs` and `cacheScope` to the list results (one hour, public) and to `resources/read` (0, private); older clients get them unchanged. It only wires: each tool is in `src/tools/`, what they share is in `src/tool.rs` |
@@ -61,6 +62,7 @@ src/                               - The server: one crate (docs/architecture.md
 ├── client.rs                  - LogseqClient: call_api and execute_datalog_query, timeout per call, LogseqError
 ├── edn.rs                     - Typed query values (PageName, PageId, JournalDay, BlockUuid), DatalogInput, Query, ground_ids / ground_uuids
 ├── config.rs, env.rs          - The config file and the environment, each parsed once at startup
+├── semantic/                  - Opt-in semantic search: its config section, the `Embedder` trait and a fake (#781)
 ├── tool.rs, args.rs, params.rs - What every tool shares: read-only hints, schema generated from the argument type, the one argument parse (`parse_args`), parameter aliases
 ├── wire.rs, entity.rs         - LogSeq's answers parsed at the boundary (ResponseError), and a page or block in either key spelling
 ├── errors.rs, meta.rs, truncation.rs, tips.rs, slim.rs - ToolError, ResultMeta, the warnings a cap carries, next-step tips, slim output
