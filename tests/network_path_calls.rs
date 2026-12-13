@@ -58,7 +58,7 @@ async fn mock_logseq(answer: impl Fn(&Value) -> Value + Send + 'static) -> MockL
 }
 
 fn client(logseq: &MockLogseq) -> LogseqClient {
-    LogseqClient::new(&Config { api_url: logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(5000), tips: None })
+    LogseqClient::new(&Config { api_url: logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(5000), tips: None, semantic: None })
 }
 
 fn page(id: i64, name: &str, alias: &[i64]) -> Value {
@@ -391,7 +391,7 @@ async fn a_failed_connection_is_the_error_even_when_the_other_page_is_not_found_
     // Port 1 is privileged and never bound, so the connection is refused; a port freed by dropping a listener
     // could be handed to another test's mock in this binary (#450).
     let dead = "http://127.0.0.1:1".to_owned();
-    let client = LogseqClient::new(&Config { api_url: dead, auth_token: "t".into(), timeout_ms: Some(2000), tips: None });
+    let client = LogseqClient::new(&Config { api_url: dead, auth_token: "t".into(), timeout_ms: Some(2000), tips: None, semantic: None });
 
     let error = explore_path(&client, "Atlas", "Bob", 2, 2).await.unwrap_err();
 

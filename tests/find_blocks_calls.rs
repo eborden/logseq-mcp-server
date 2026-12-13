@@ -66,7 +66,7 @@ async fn mock_logseq(answer: impl Fn(&Value) -> Value + Send + 'static) -> MockL
 }
 
 fn client(logseq: &MockLogseq) -> LogseqClient {
-    LogseqClient::new(&Config { api_url: logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(5000), tips: None })
+    LogseqClient::new(&Config { api_url: logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(5000), tips: None, semantic: None })
 }
 
 fn arguments(value: Value) -> Option<rmcp::model::JsonObject> {

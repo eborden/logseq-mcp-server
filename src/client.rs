@@ -255,7 +255,7 @@ mod tests {
     }
 
     fn client(api_url: &str, timeout_ms: Option<u64>) -> LogseqClient {
-        LogseqClient::new(&Config { api_url: api_url.into(), auth_token: TOKEN.into(), timeout_ms, tips: None })
+        LogseqClient::new(&Config { api_url: api_url.into(), auth_token: TOKEN.into(), timeout_ms, tips: None, semantic: None })
     }
 
     fn ok(body: &str) -> Option<String> {
