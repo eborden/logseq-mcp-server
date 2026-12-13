@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use logseq_mcp_server::edn::BlockUuid;
 use logseq_mcp_server::semantic::chunker::{Block, ChunkOptions, Page};
 use logseq_mcp_server::semantic::embedder::FakeEmbedder;
+use logseq_mcp_server::semantic::fusion::RRF_K;
 use serde_json::json;
 
 use crate::cache::CachedEmbedder;
@@ -59,10 +60,10 @@ fn fusion_puts_what_both_lists_rank_first_and_keeps_what_only_one_has() {
     let vector = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
     let words = vec!["c".to_owned(), "d".to_owned(), "a".to_owned()];
     // a: 1/61 + 1/63, c: 1/63 + 1/61 (a tie, broken by the first list's order), then b (1/62) and d (1/62; b was seen first)
-    assert_eq!(fuse(&[vector, words], 60.0), ["a", "c", "b", "d"]);
-    assert!(fuse(&[], 60.0).is_empty());
+    assert_eq!(fuse(&[vector, words], RRF_K), ["a", "c", "b", "d"]);
+    assert!(fuse(&[], RRF_K).is_empty());
     // a list given twice counts twice
-    assert_eq!(fuse(&[vec!["x".into(), "y".into()], vec!["x".into(), "y".into()], vec!["y".into()]], 60.0), ["y", "x"]);
+    assert_eq!(fuse(&[vec!["x".into(), "y".into()], vec!["x".into(), "y".into()], vec!["y".into()]], RRF_K), ["y", "x"]);
 }
 
 #[test]
@@ -180,12 +181,15 @@ async fn the_sweeps_copy_of_the_shipped_ranking_lists_what_rank_blocks_lists() {
     let graph = GraphId::parse("graph agree").unwrap();
     let manifest = Manifest { embedder: embedder.identity(), chunker_version: CHUNKER_VERSION, graph: graph.clone() };
     let (writer, _) = IndexWriter::open(&path, &manifest, &WriterOptions::default()).unwrap();
+    // The fake embedder is a bag of words, so a short chunk that shares two words with a query is nearer than a long one that shares three: the long
+    // chunk (1) holds every word of the first query and is not the nearest, which the words must change.
     let texts = [
         "the importer crashes on large files",
-        "ticket KX-4417 closed after a long review of the importer and the files",
+        "closed after a long review of the importer retry logic and the files, the garden tomatoes and the watering rota (ticket KX-4417)",
         "buy oat milk and fresh bread",
         "importer retry logic for failed files",
-        "garden tomatoes need watering every morning",
+        "it crashes when the importer reads files",
+        "importer files importer files importer files garden garden garden garden garden garden tomatoes tomatoes tomatoes",
     ];
     let mut chunks = Vec::new();
     for (n, text) in texts.iter().enumerate() {
@@ -201,21 +205,29 @@ async fn the_sweeps_copy_of_the_shipped_ranking_lists_what_rank_blocks_lists() {
         s.state = State::Idle;
         s.pages_total = Some(1);
         s.pages_indexed = 1;
-        s.chunks = 5;
+        s.chunks = 6;
         s.last_pass = Some(PassEnd::Finished);
     }));
     let search = SemanticSearch::with_embedder(status, embedder.clone());
     let reader = IndexReader::open(&path, &manifest, std::time::Duration::from_secs(5)).unwrap();
-    // a code and some words (the words decide), and a question (the vectors alone)
-    for query in ["importer files KX-4417", "KX-4417", "why does the importer crash on large files"] {
+    // (query, whether the words must change the order the vectors give): a code and words, where only a long chunk holds all of them; words
+    // that are in four chunks, whose order the words list sets; and a question no chunk holds every word of
+    for (query, words_change_it) in [("importer files KX-4417", true), ("importer files", true), ("why does the importer crash on large files", false)] {
         let vector = embedder.embed_query(query).await.unwrap();
         let keys: Vec<String> = reader.top_k(&vector, 200, None).unwrap().hits.iter().map(|hit| format!("{}|{}", hit.block.as_str(), hit.hash.as_str())).collect();
+        let by_meaning: Vec<String> = keys.iter().map(|key| key.split('|').next().unwrap().to_owned()).collect();
         let copy = crate::sweep::shipped_ranking(&reader, &keys, query).unwrap();
         let mut seen = std::collections::HashSet::new();
         let copy_blocks: Vec<String> = copy.iter().map(|key| key.split('|').next().unwrap().to_owned()).filter(|block| seen.insert(block.clone())).collect();
         let shipped = search.prepare(query).await.unwrap().rank_blocks(None).await.unwrap();
         let shipped_blocks: Vec<String> = shipped.order.iter().map(|block| block.as_str().to_owned()).collect();
         assert_eq!(copy_blocks, shipped_blocks, "{query}");
+        // the precondition that makes the test bite: the words move something, or (for the question) they do not
+        if words_change_it {
+            assert_ne!(shipped_blocks, by_meaning, "{query}: the vectors alone already give this order, so the test would pass without the words");
+        } else {
+            assert_eq!(shipped_blocks, by_meaning, "{query}");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
