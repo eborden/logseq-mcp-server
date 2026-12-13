@@ -58,7 +58,7 @@ Date: 2026-12-13
 
 ## Mechanical enforcement
 
-- none-yet: #786 (a guard that the index path is never under the repository or the graph directory, added by the store sub-issue, reading the config's actual index path and not a constant; the same issue holds the single-writer lease test, the manifest rebuild test for a changed model, dimension or graph, and the test for a writer whose file is deleted)
+- test: `tests/semantic_store.rs` (#786: the guard that the index path of the actual config (`Env::from_process`, then `default_index_path`) is never under the repository, and that `IndexPath` refuses a repository or graph path however it is spelled; the single-writer lease tests; the manifest rebuild test for a changed model, digest, dimension, prefix, chunker version or graph; and the tests for a writer whose file or directory is deleted)
 - none-yet: #789 (a test that the tool list is identical with and without semantic configuration, and that `query` falls back with a warning and never returns an empty result or an error for a search that can still run, added by the `find_blocks` sub-issue)
 - none-yet: #788 (the reconciler's bounded reads of the graph and its handling of a dead embedder; the stdout guard `tests/no_stdout.rs` already covers "boot never writes to stdout", and #788 extends what it covers to the boot path)
 - none-yet: #786 and #789 (a type that makes "a tool call never writes the index" unrepresentable: the store opens a read handle for tools (an `IndexReader`, or a read-only SQLite connection) and gives the write handle only to the reconciler, #786 defines the split and #789's `find_blocks` takes the read side only; this line replaces the reviewer line below once both land)
