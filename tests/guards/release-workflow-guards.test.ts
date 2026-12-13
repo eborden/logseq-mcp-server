@@ -146,6 +146,16 @@ function releaseWorkflowProblems(source: string): string[] {
     }
   }
 
+  // The bundled SQLite is C, and the musl target needs musl-gcc (ADR-0041): installed on the Linux leg, before the build
+  const buildSteps = stepsOf(jobs.find(([name]) => name === 'build')?.[1] ?? at(workflow, 'jobs', 'build'));
+  const install = buildSteps.findIndex(step => /\bapt-get install\b[^\n]*\bmusl-tools\b/.test(step.map.get('run')?.value ?? ''));
+  const firstBuild = buildSteps.findIndex(step => (step.map.get('run')?.value ?? '').includes('cargo build --release'));
+  if (install < 0) problems.push('no build step installs musl-tools');
+  else {
+    if (firstBuild >= 0 && install > firstBuild) problems.push('musl-tools is installed after the build step, not before it');
+    if (buildSteps[install].map.get('if')?.value !== "runner.os == 'Linux'") problems.push("the musl-tools step does not run only on the Linux leg (if: runner.os == 'Linux')");
+  }
+
   // Only a draft, only on a real run
   const text = commandText(source);
   const creates = text.split('\n').filter(line => GH_RELEASE('create').test(line));
@@ -206,21 +216,24 @@ describe('ADR-0035: release.yml is manual, main-only, dry-run by default and dra
     expect(scripts).toContain('cargo test --release --locked --target "$TARGET" --lib');
   });
 
-  it('installs musl-tools on the Linux leg before it builds, because the bundled SQLite is C (ADR-0041)', () => {
-    const steps = stepsOf(at(parseWorkflowYaml(source), 'jobs', 'build'));
-    const install = steps.findIndex(step => /\bapt-get install\b[^\n]*\bmusl-tools\b/.test(step.map.get('run')?.value ?? ''));
-    const build = steps.findIndex(step => (step.map.get('run')?.value ?? '').includes('cargo build --release'));
-    expect(install, 'no step installs musl-tools').toBeGreaterThanOrEqual(0);
-    expect(install, 'musl-tools has to be installed before the build').toBeLessThan(build);
-    expect(steps[install].map.get('if')?.value, 'only the Linux leg installs it').toBe("runner.os == 'Linux'");
-  });
-
   describe('fails when it is broken', () => {
     /** The source with `needle` replaced, and a check that it was there, so a rewritten workflow can't make a case vacuous. */
     const changed = (needle: string, replacement: string) => {
       expect(source.split(needle).length, `release.yml no longer holds ${JSON.stringify(needle)}`).toBe(2);
       return source.replace(needle, replacement);
     };
+
+    it('loses the musl-tools install, installs another package, runs it on every leg or runs it after the build', () => {
+      const step = '      - name: Install musl-tools (the C compiler for the musl target)\n        if: runner.os == \'Linux\'\n        run: |\n          sudo apt-get update\n          sudo apt-get install -y musl-tools\n\n';
+      expect(releaseWorkflowProblems(changed(step, '')).join('\n')).toMatch(/no build step installs musl-tools/);
+      expect(releaseWorkflowProblems(changed('apt-get install -y musl-tools', 'apt-get install -y gcc')).join('\n')).toMatch(/no build step installs musl-tools/);
+      expect(releaseWorkflowProblems(changed("        if: runner.os == 'Linux'\n        run: |\n          sudo apt-get update", "        if: runner.os == 'macOS'\n        run: |\n          sudo apt-get update")).join('\n')).toMatch(/does not run only on the Linux leg/);
+      expect(releaseWorkflowProblems(changed("        if: runner.os == 'Linux'\n        run: |\n          sudo apt-get update", "        run: |\n          sudo apt-get update")).join('\n')).toMatch(/does not run only on the Linux leg/);
+      const stage = '      - name: Stage the binary the gate tested\n';
+      const moved = changed(step, '').replace(stage, step + stage);
+      expect(moved).not.toBe(changed(step, ''));
+      expect(releaseWorkflowProblems(moved).join('\n')).toMatch(/installed after the build step/);
+    });
 
     it('gains a push trigger', () => {
       const broken = changed('on:\n  workflow_dispatch:', 'on:\n  push:\n    tags: [v*]\n  workflow_dispatch:');
