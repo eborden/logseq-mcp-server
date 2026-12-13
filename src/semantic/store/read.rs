@@ -10,21 +10,24 @@ use crate::edn::BlockUuid;
 use super::vector::{BYTES_PER_COORDINATE, dot_packed, f16_bits_to_f32, to_unit};
 use super::{
     ContentHash, Coverage, Hit, KeywordHit, Keywords, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_CHUNKS_PER_PAGE, MAX_FTS_LIMIT, MAX_INDEXED_PAGES, MAX_KEYWORDS, MAX_SCAN_CHUNKS, MAX_TOP_K, PageEntry,
-    PageSignal, PageUuid, StoreError, TopK, sql,
+    PageLabel, PageSignal, PageUuid, StoreError, TopK, sql,
 };
 
 /// Every page the index holds, by uuid. Over [`MAX_INDEXED_PAGES`] is an error and not a cut list: a reconciler that
 /// believed a short list complete would index the rest again and again.
 pub(super) fn indexed_pages(conn: &Connection) -> Result<Vec<PageEntry>, StoreError> {
-    let mut statement = conn.prepare("SELECT page_uuid, signal, content_hash, indexed_at_ms FROM page ORDER BY page_uuid LIMIT ?1").map_err(sql)?;
+    let mut statement = conn.prepare("SELECT page_uuid, page_name, signal, content_hash, indexed_at_ms FROM page ORDER BY page_uuid LIMIT ?1").map_err(sql)?;
     let rows = statement
-        .query_map([(MAX_INDEXED_PAGES + 1) as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?)))
+        .query_map([(MAX_INDEXED_PAGES + 1) as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?))
+        })
         .map_err(sql)?;
     let mut pages = Vec::new();
     for row in rows {
-        let (page, signal, hash, checked_at_ms) = row.map_err(sql)?;
+        let (page, name, signal, hash, checked_at_ms) = row.map_err(sql)?;
         pages.push(PageEntry {
             page: stored(PageUuid::parse(&page))?,
+            label: stored(PageLabel::new(&name))?,
             signal: stored(PageSignal::parse(&signal))?,
             content_hash: stored(ContentHash::parse(&hash))?,
             checked_at_ms,

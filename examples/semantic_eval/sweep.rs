@@ -10,7 +10,7 @@ use logseq_mcp_server::semantic::chunker::{CHUNKER_VERSION, Chunk as TextChunk, 
 use logseq_mcp_server::semantic::embedder::Embedder;
 use logseq_mcp_server::semantic::fusion::RRF_K;
 use logseq_mcp_server::semantic::hash::hash_text;
-use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageRecord, PageSignal, PageUuid, WriterOptions};
+use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageLabel, PageRecord, PageSignal, PageUuid, WriterOptions};
 use serde_json::{Value, json};
 
 use crate::cache::CachedEmbedder;
@@ -106,7 +106,7 @@ pub async fn run_config<E: Embedder + Sync>(embedder: &CachedEmbedder<E>, set: &
             stored.push(Chunk::new(chunk.block_uuid.clone(), hash, &chunk.text, vectors[at].clone()).map_err(|e| e.to_string())?);
             at += 1;
         }
-        let record = PageRecord::new(PageUuid::parse(&page.uuid).map_err(|e| e.to_string())?, PageSignal::parse("eval").map_err(|e| e.to_string())?, hash_text(&page.page.name), stored)
+        let record = PageRecord::new(PageUuid::parse(&page.uuid).map_err(|e| e.to_string())?, PageLabel::new(&page.page.name).map_err(|e| e.to_string())?, PageSignal::parse("eval").map_err(|e| e.to_string())?, hash_text(&page.page.name), stored)
             .map_err(|e| e.to_string())?;
         writer.replace_page(&record).map_err(|e| e.to_string())?;
     }

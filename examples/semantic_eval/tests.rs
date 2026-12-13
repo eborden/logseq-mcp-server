@@ -170,7 +170,7 @@ async fn the_sweeps_copy_of_the_shipped_ranking_lists_what_rank_blocks_lists() {
     use logseq_mcp_server::semantic::hash::hash_text;
     use logseq_mcp_server::semantic::search::SemanticSearch;
     use logseq_mcp_server::semantic::status::{IndexSite, PassEnd, State, StatusCell};
-    use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageRecord, PageSignal, PageUuid, WriterOptions};
+    use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageLabel, PageRecord, PageSignal, PageUuid, WriterOptions};
 
     let embedder = FakeEmbedder::new(NonZeroUsize::new(32).unwrap());
     let dir = std::env::temp_dir().join(format!("semantic-eval-agree-{}", std::process::id()));
@@ -196,7 +196,7 @@ async fn the_sweeps_copy_of_the_shipped_ranking_lists_what_rank_blocks_lists() {
         let vector = embedder.embed_documents(&[(*text).to_owned()]).await.unwrap().remove(0);
         chunks.push(Chunk::new(uuid(1, n + 1), hash_text(text), text, vector).unwrap());
     }
-    let page = PageRecord::new(PageUuid::parse(&uuid(1, 0).as_str().to_owned()).unwrap(), PageSignal::parse("s").unwrap(), hash_text("page"), chunks).unwrap();
+    let page = PageRecord::new(PageUuid::parse(&uuid(1, 0).as_str().to_owned()).unwrap(), PageLabel::new("page").unwrap(), PageSignal::parse("s").unwrap(), hash_text("page"), chunks).unwrap();
     writer.replace_page(&page).unwrap();
     writer.mark_reconciled().unwrap();
     drop(writer);

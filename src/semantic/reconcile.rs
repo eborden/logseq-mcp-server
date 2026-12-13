@@ -6,6 +6,12 @@
 //!    `:block/updated-at` is not a change signal and is never read. The HTTP API has no change feed.
 //! 2. Reads what the index holds ([`IndexWriter::indexed_pages`]) and compares. A page is unchanged when the signal it
 //!    was indexed under is the one it has now. The signal includes a token of the page's name, so a rename is a change.
+//!    **A page that came back under a new uuid** (#801): LogSeq gives a page a new `:block/uuid` when an edit elsewhere touches it, with the same name and file.
+//!    The index stores each page's lowercase name beside its uuid. A listed uuid the index does not hold, whose name is the name of exactly one page of the
+//!    index that the listing no longer has under its uuid (and of no other page of the listing), is that page. If its signal is the recorded one, the page's row and
+//!    chunks are moved to the new uuid ([`IndexWriter::rekey_pages`]: one transaction, no blocks read, nothing embedded), after the same graph check as any write.
+//!    If the signal differs it is written as a changed page, and its old entry is removed as it is written. A name shared by two pages is not told apart: both go the
+//!    normal way. The name is graph data and is never logged.
 //! 3. Fetches the blocks of the changed and new pages in batches of [`Settings::page_batch`], one `ground`-batched query each (Pattern 4),
 //!    with a pause between batches. A no-change pass makes no such call, and embeds nothing.
 //! 4. Chunks each page, drops the chunks whose `(block uuid, hash of the chunk's text)` the index already holds (their vectors
@@ -72,7 +78,7 @@ use crate::semantic::outline;
 use crate::semantic::queries;
 use crate::semantic::status::{PassEnd, State, StatusCell, Unavailable};
 use crate::semantic::store::{
-    Chunk, ContentHash, DEFAULT_CALL_TIMEOUT, DEFAULT_LEASE_TTL, IndexWriter, MAX_CHUNKS_PER_PAGE, MAX_INDEXED_PAGES, MAX_SIGNAL_CHARS, MAX_TOUCHED_PAGES, PageEntry, PageRecord, PageSignal, PageUuid,
+    Chunk, ContentHash, DEFAULT_CALL_TIMEOUT, DEFAULT_LEASE_TTL, IndexWriter, MAX_CHUNKS_PER_PAGE, MAX_INDEXED_PAGES, MAX_REKEYED_PAGES, MAX_SIGNAL_CHARS, MAX_TOUCHED_PAGES, PageEntry, PageLabel, PageRecord, PageSignal, PageUuid,
     StoreError,
 };
 use crate::semantic::wire::{self, BlockRow, FileTime, ListedPage};
@@ -251,8 +257,11 @@ impl From<StoreError> for Stop {
 pub struct PassReport {
     /// Pages the listing counted: those with a file, and those with blocks and no file.
     pub pages_listed: u64,
-    /// Pages whose signal (or, with no file, whose content) is the one the index was built from.
+    /// Pages whose signal (or, with no file, whose content) is the one the index was built from. Includes `pages_rekeyed`.
     pub pages_unchanged: u64,
+    /// Pages that came back under a new uuid with the same name and the same signal (#801): their rows and chunks were moved to the new uuid, with no
+    /// blocks read, nothing embedded and nothing rewritten. Counted in `pages_unchanged` as well.
+    pub pages_rekeyed: u64,
     /// Pages written: new ones and changed ones.
     pub pages_written: u64,
     /// Pages the graph no longer has, removed from the index.
@@ -279,17 +288,69 @@ struct Pending {
     page: ListedPage,
     /// What the page's file said, `None` for a page told by its content.
     signal: Option<String>,
+    /// The uuid the index holds this page under when it is a page it holds that came back under another uuid, and its signal differs (so it is written as
+    /// a changed page): once the new entry is written, the old one goes (#801).
+    supersedes: Option<PageUuid>,
 }
 
 /// A page whose blocks were fetched: its chunks, with the key each is stored under.
 struct Work {
     page: ListedPage,
     signal: Option<String>,
+    supersedes: Option<PageUuid>,
     hash: ContentHash,
     chunks: Vec<(BlockUuid, ContentHash, String)>,
 }
 
 type Key = (BlockUuid, ContentHash);
+
+/// What a pass makes of the pages that came back under another uuid (#801).
+struct Renames {
+    /// `(old, new)`: the index holds the page under `old` with the signal the listing gives it under `new`. A move writes nothing else.
+    moves: Vec<(PageUuid, PageUuid)>,
+    /// `new` to `old`: the same page, but its signal differs (or it is told by its content), so it is written as a changed page and `old` goes after it.
+    superseded: HashMap<PageUuid, PageUuid>,
+}
+
+/// Which listed pages with a uuid the index does not hold are a page the index holds under a uuid the listing no longer has (`stale`): LogSeq gave an
+/// existing page a new `:block/uuid` (`docs/logseq-behaviour.md`). They are the same page when they have the same name **and nobody else has it**:
+/// exactly one page of the index and exactly one of the listing carry the name, and the one of the index is not listed under its own uuid. Two of
+/// either is a name this cannot tell apart, and neither is moved: both are written and removed as before. A page is moved only when its signal is the
+/// recorded one (it has a file, its time is the one it was indexed under, and so is the name's token), which is what says nothing of it changed.
+fn renames(listing: &[Pending], stored: &HashMap<PageUuid, PageEntry>, stale: &[PageUuid]) -> Renames {
+    let mut renames = Renames { moves: Vec::new(), superseded: HashMap::new() };
+    if stale.is_empty() {
+        return renames;
+    }
+    let mut stored_by_name: HashMap<&str, Vec<&PageEntry>> = HashMap::new();
+    for entry in stored.values() {
+        stored_by_name.entry(entry.label.as_str()).or_default().push(entry);
+    }
+    let labels: Vec<Option<PageLabel>> = listing.iter().map(|pending| PageLabel::new(&pending.page.name).ok()).collect();
+    let mut listed_by_name: HashMap<&str, usize> = HashMap::new();
+    for label in labels.iter().flatten() {
+        *listed_by_name.entry(label.as_str()).or_default() += 1;
+    }
+    let stale: HashSet<&PageUuid> = stale.iter().collect();
+    for (pending, label) in listing.iter().zip(&labels) {
+        let Some(label) = label else { continue };
+        if stored.contains_key(&pending.page.uuid) || listed_by_name.get(label.as_str()) != Some(&1) {
+            continue;
+        }
+        let [entry] = stored_by_name.get(label.as_str()).map(Vec::as_slice).unwrap_or_default() else { continue };
+        if !stale.contains(&entry.page) {
+            continue;
+        }
+        match &pending.signal {
+            Some(signal) if entry.signal.as_str() == signal => renames.moves.push((entry.page.clone(), pending.page.uuid.clone())),
+            _ => {
+                renames.superseded.insert(pending.page.uuid.clone(), entry.page.clone());
+            }
+        }
+    }
+    renames.moves.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    renames
+}
 
 /// What the index records of a page that is missing a chunk: a hash no page content has, so the page is looked at again.
 fn incomplete(hash: &ContentHash) -> ContentHash {
@@ -353,20 +414,44 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             s.sweep_unread = 0;
         });
 
-        let listing = self.list().await?;
+        let mut listing = self.list().await?;
         report.pages_listed = listing.len() as u64;
         self.status.update(|s| s.pages_total = Some(listing.len() as u64));
-        let stored: HashMap<PageUuid, PageEntry> = self.stored_pages().await?;
+        let mut stored: HashMap<PageUuid, PageEntry> = self.stored_pages().await?;
         if listing.is_empty() && !stored.is_empty() {
             return Err(Stop::EmptyListing);
         }
 
         let listed: HashSet<&PageUuid> = listing.iter().map(|pending| &pending.page.uuid).collect();
-        let stale: Vec<PageUuid> = {
+        let mut stale: Vec<PageUuid> = {
             let mut stale: Vec<PageUuid> = stored.keys().filter(|uuid| !listed.contains(uuid)).cloned().collect();
             stale.sort_by(|a, b| a.as_str().cmp(b.as_str()));
             stale
         };
+        // A page that came back under a new uuid (#801). It is a write, so it comes after the graph is known to be the index's.
+        let Renames { moves, mut superseded } = renames(&listing, &stored, &stale);
+        if !moves.is_empty() {
+            self.same_graph().await?;
+            for ((old, new), moved) in moves.iter().zip(self.rekey(moves.clone()).await?) {
+                if !moved {
+                    // Another writer or a repeated call left it as it was: it is a page to write, and the old entry goes with it.
+                    superseded.insert(new.clone(), old.clone());
+                    continue;
+                }
+                if let Some(mut entry) = stored.remove(old) {
+                    entry.page = new.clone();
+                    stored.insert(new.clone(), entry);
+                }
+                stale.retain(|uuid| uuid != old);
+                report.pages_rekeyed += 1;
+            }
+            if report.pages_rekeyed > 0 {
+                eprintln!("semantic index: {} page(s) came back under a new uuid and were moved to it, with nothing read or embedded", report.pages_rekeyed);
+            }
+        }
+        for item in &mut listing {
+            item.supersedes = superseded.get(&item.page.uuid).cloned();
+        }
         let mut pending: Vec<Pending> = Vec::new();
         // The pages the file's time says nothing new about: the sweep's to read, a few of them.
         let mut told_by_file: Vec<Pending> = Vec::new();
@@ -402,13 +487,19 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             }
         }
 
+        // A page that was replaced under a new uuid took its old entry with it: what is left to remove is what is still held.
+        if !superseded.is_empty() {
+            let held = self.stored_pages().await?;
+            stale.retain(|uuid| held.contains_key(uuid));
+        }
         // Every batch checked the graph before it wrote. The removals are the other step that acts on the listing's say-so.
         if !stale.is_empty() {
             self.same_graph().await?;
         }
         for page in stale {
-            self.remove(page).await?;
-            report.pages_removed += 1;
+            if self.remove(page).await? {
+                report.pages_removed += 1;
+            }
         }
         self.guard(self.writer.mark_reconciled_within(self.settings.call_timeout)).await??;
         let coverage = self.writer.coverage_within(self.settings.call_timeout).await?;
@@ -461,7 +552,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
                 }
                 FileTime::Other => None,
             };
-            listed.push(Pending { page, signal });
+            listed.push(Pending { page, signal, supersedes: None });
         }
         // The pages that have blocks and no file: their blocks are all that says what they hold.
         let mut missing: Vec<PageId> = with_blocks.into_iter().filter(|id| !with_file.contains(id)).collect();
@@ -471,7 +562,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             let answer = self.ask(queries::pages_by_id(ids)).await?;
             for page in wire::pages(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the pages with blocks and no file"))? {
                 if seen.insert(page.uuid.clone()) {
-                    listed.push(Pending { page, signal: None });
+                    listed.push(Pending { page, signal: None, supersedes: None });
                 }
             }
         }
@@ -550,7 +641,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             let page = outline::page_of(&pending.page.title, pending.page.is_journal, rows);
             let chunks: Vec<(BlockUuid, ContentHash, String)> = chunk_page(&page).into_iter().map(|chunk: chunker::Chunk| (chunk.block_uuid, hash_text(&chunk.text), chunk.text)).collect();
             drop(page);
-            works.push(Work { page: pending.page.clone(), signal, hash, chunks });
+            works.push(Work { page: pending.page.clone(), signal, supersedes: pending.supersedes.clone(), hash, chunks });
         }
         tokio::task::yield_now().await;
         if works.is_empty() {
@@ -780,13 +871,19 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         let complete = missing == 0;
         let signal = if complete { work.signal.clone().unwrap_or_default() } else { String::new() };
         let hash = if complete { work.hash.clone() } else { incomplete(&work.hash) };
-        let record = match PageSignal::parse(&signal).and_then(|signal| PageRecord::new(work.page.uuid.clone(), signal, hash, chunks)) {
+        let record = match PageLabel::new(&work.page.name).and_then(|label| PageSignal::parse(&signal).and_then(|signal| PageRecord::new(work.page.uuid.clone(), label, signal, hash, chunks))) {
             Ok(record) => record,
             Err(error) => return self.page_failed(&work, &error, report),
         };
         match self.replace(record).await {
             Ok(()) => {
                 report.pages_written += 1;
+                // The page is held under its new uuid now: the entry it had under the old one is the same page, and goes (#801), so no pass leaves both.
+                if let Some(old) = &work.supersedes {
+                    if self.remove(old.clone()).await? {
+                        report.pages_removed += 1;
+                    }
+                }
                 if missing > 0 {
                     report.chunks_skipped += missing;
                     eprintln!("semantic index: page {}: {missing} chunk(s) were refused by the model and are left out; the page is looked at again on the next boot", work.page.uuid.as_str());
@@ -893,11 +990,35 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         }
     }
 
-    async fn remove(&self, page: PageUuid) -> Result<(), Stop> {
+    /// Moves pages to their new uuids, in calls of at most [`MAX_REKEYED_PAGES`]. One flag per move (see [`IndexWriter::rekey_pages`]).
+    /// Idempotent, so a timeout or a lock that does not clear is repeated.
+    async fn rekey(&self, moves: Vec<(PageUuid, PageUuid)>) -> Result<Vec<bool>, Stop> {
+        let mut moved = Vec::with_capacity(moves.len());
+        for part in moves.chunks(MAX_REKEYED_PAGES) {
+            let mut attempt = 1;
+            loop {
+                match self.guard(self.writer.rekey_pages_within(self.settings.call_timeout, part.to_vec())).await? {
+                    Ok(flags) => {
+                        moved.extend(flags);
+                        break;
+                    }
+                    Err(StoreError::Timeout | StoreError::Busy) if attempt < self.settings.attempts => {
+                        self.pause(self.backoff(attempt)).await?;
+                        attempt += 1;
+                    }
+                    Err(error) => return Err(Stop::Store(error)),
+                }
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Removes a page. True if the index held it.
+    async fn remove(&self, page: PageUuid) -> Result<bool, Stop> {
         let mut attempt = 1;
         loop {
             match self.guard(self.writer.remove_page_within(self.settings.call_timeout, page.clone())).await? {
-                Ok(_) => return Ok(()),
+                Ok(held) => return Ok(held),
                 Err(StoreError::Timeout | StoreError::Busy) if attempt < self.settings.attempts => {
                     self.pause(self.backoff(attempt)).await?;
                     attempt += 1;

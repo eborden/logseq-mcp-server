@@ -258,3 +258,96 @@ fn an_unreachable_logseq_and_endpoint_never_delay_the_handshake_or_touch_stdout(
     assert_only_protocol(&run.finish());
 }
 
+
+// ---- a page that comes back under a new uuid (#801), in a real process ----
+
+/// A made-up graph that answers as LogSeq does, for two pages whose names are on nobody's disk. `shift` is added to the pages' uuids: the same pages, with the
+/// same names, file times and blocks, under other uuids.
+fn two_pages_logseq(graph_dir: &str, shift: Arc<AtomicUsize>) -> impl Fn(&str, &str) -> String + Send + 'static {
+    let graph_dir = graph_dir.to_owned();
+    move |_, body| {
+        let request: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let page_uuid = |id: usize| format!("00000000-0000-4000-8000-{:012}", id + shift.load(Ordering::SeqCst));
+        let block_uuid = |id: usize| format!("00000000-0000-4000-8000-{:012}", 900 + id);
+        let pull = |id: usize, name: &str| serde_json::json!({"id": id, "uuid": page_uuid(id), "name": name.to_lowercase(), "original-name": name, "journal?": false});
+        let names = [(1usize, "Zebra Quasar Notes"), (2usize, "Orchid Harbor Notes")];
+        if request["method"] == "logseq.App.getCurrentGraph" {
+            return serde_json::json!({"name": "made up", "path": graph_dir, "url": "logseq_local_made_up"}).to_string();
+        }
+        let query = request["args"][0].as_str().unwrap_or("");
+        if query.contains("file/last-modified-at") {
+            serde_json::Value::Array(names.iter().map(|(id, name)| serde_json::json!([pull(*id, name), "2025-01-01T00:00:00.000Z"])).collect()).to_string()
+        } else if query.starts_with("[:find ?p :where [?b :block/page ?p]") {
+            serde_json::json!([[1], [2]]).to_string()
+        } else if query.contains("(pull ?p [") {
+            "[]".to_owned()
+        } else if query.contains("(pull ?b [") {
+            let rows: Vec<serde_json::Value> = names
+                .iter()
+                .map(|(id, _)| serde_json::json!([{"id": 10 + id, "uuid": block_uuid(*id), "content": format!("a sentence of page {id} about nothing in particular"), "parent": {"id": id}, "left": {"id": id}, "page": {"id": id}}]))
+                .collect();
+            serde_json::Value::Array(rows).to_string()
+        } else {
+            "null".to_owned()
+        }
+    }
+}
+
+#[test]
+fn pages_that_come_back_under_new_uuids_are_moved_in_the_index_and_no_name_reaches_stderr() {
+    let dir = scratch("rekey");
+    let graph = dir.join("graph");
+    std::fs::create_dir_all(&graph).unwrap();
+    let shift = Arc::new(AtomicUsize::new(0));
+    let logseq = Http::start(two_pages_logseq(&graph.to_string_lossy(), Arc::clone(&shift)));
+    let embeds = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&embeds);
+    let embedder = Http::start(move |line, body| {
+        if line.contains("/api/tags") {
+            return r#"{"models":[{"name":"made-up-model","model":"made-up-model","digest":"abc123"}]}"#.to_owned();
+        }
+        counted.fetch_add(1, Ordering::SeqCst);
+        let request: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let n = request["input"].as_array().map_or(0, Vec::len);
+        let vectors: Vec<Vec<f32>> = (0..n).map(|i| (0..8).map(|k| 1.0 + ((i + k) % 3) as f32).collect()).collect();
+        serde_json::json!({"embeddings": vectors}).to_string()
+    });
+    let text = config(&logseq.url, Some(&embedder.url));
+
+    // The first boot indexes the two pages.
+    let mut first = Run::start(&dir, &text, &dir);
+    assert!(first.wait_for_stderr("pass finished", Duration::from_secs(20)), "stderr: {}", first.stderr());
+    let first_stderr = first.stderr();
+    drop(first.stdin.take());
+    first.child.wait().unwrap();
+    assert!(embeds.load(Ordering::SeqCst) >= 1, "the first boot embedded the chunks");
+    let embedded_by_first = embeds.load(Ordering::SeqCst);
+
+    // The same pages come back under other uuids, as one edit elsewhere makes LogSeq do. The second boot moves them and embeds nothing.
+    shift.store(500, Ordering::SeqCst);
+    let second = Run::start(&dir, &text, &dir);
+    assert!(second.wait_for_stderr("pass finished", Duration::from_secs(20)), "stderr: {}", second.stderr());
+    let second_stderr = second.stderr();
+    assert!(second_stderr.contains("2 page(s) came back under a new uuid"), "{second_stderr}");
+    assert!(second_stderr.contains("2 unchanged (2 of them under a new uuid), 0 written, 0 removed"), "{second_stderr}");
+    assert_eq!(embeds.load(Ordering::SeqCst), embedded_by_first, "the second boot embedded nothing");
+
+    // The index holds the pages once each, under the new uuids, and keeps their names in the file only.
+    let rows: Vec<(String, String)> = {
+        let connection = rusqlite::Connection::open(dir.join("config").join("semantic-index.sqlite")).unwrap();
+        connection.prepare("SELECT page_uuid, page_name FROM page ORDER BY page_uuid").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(
+        rows,
+        vec![("00000000-0000-4000-8000-000000000501".to_owned(), "zebra quasar notes".to_owned()), ("00000000-0000-4000-8000-000000000502".to_owned(), "orchid harbor notes".to_owned())]
+    );
+
+    // Neither process said a page name: uuids and counts only (BR-0001, ADR-0004).
+    for stderr in [first_stderr, second_stderr, second.stderr()] {
+        let lower = stderr.to_lowercase();
+        for word in ["zebra", "quasar", "orchid", "harbor"] {
+            assert!(!lower.contains(word), "a page name reached stderr: {stderr}");
+        }
+    }
+    assert_only_protocol(&second.finish());
+}

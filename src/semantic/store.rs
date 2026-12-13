@@ -10,6 +10,9 @@
 //!   [`StoreError::LeaseHeld`] and reads. A lease that is not renewed runs out, so a crashed writer does not hold it for ever.
 //! - **A page is one transaction.** [`IndexWriter::replace_page`] swaps a page's chunks and its row together, so a reader
 //!   sees the page old or new, and a failure midway leaves the old page. Doing it twice with the same record leaves the same state.
+//! - **A page's name, and a move.** A page row carries the page's lowercase name ([`PageLabel`]) beside its uuid, so the reconciler can tell a page it
+//!   holds from the same page under a new uuid (#801). [`IndexWriter::rekey_pages`] moves a page's row and chunks to the new uuid in one transaction and changes
+//!   nothing else. The name is graph data: it is in this file only, and its `Debug` prints nothing of it.
 //! - **A manifest, and a rebuild.** The file records the embedder, its digest and dimension, the prefixes, the chunker's
 //!   version and the graph. [`IndexWriter::open`] empties a file built for anything else, and [`IndexReader::open`] refuses
 //!   one, so vectors made two ways are never compared.
@@ -47,8 +50,8 @@ pub use path::{INDEX_FILE_NAME, IndexPath, PathRefusal, default_index_path, repo
 pub use reader::IndexReader;
 pub use schema::SCHEMA_VERSION;
 pub use types::{
-    Chunk, ContentHash, Coverage, GraphId, Hit, KeywordHit, Keywords, MAX_CHUNK_TEXT_BYTES, MAX_CHUNKS_PER_PAGE, MAX_GRAPH_ID_CHARS, MAX_HASH_CHARS, MAX_SIGNAL_CHARS,
-    Manifest, ManifestField, MIN_HASH_CHARS, OpenOutcome, PageEntry, PageRecord, PageSignal, PageUuid, RebuildReason, TopK,
+    Chunk, ContentHash, Coverage, GraphId, Hit, KeywordHit, Keywords, MAX_CHUNK_TEXT_BYTES, MAX_CHUNKS_PER_PAGE, MAX_GRAPH_ID_CHARS, MAX_HASH_CHARS, MAX_PAGE_NAME_CHARS,
+    MAX_SIGNAL_CHARS, Manifest, ManifestField, MIN_HASH_CHARS, OpenOutcome, PageEntry, PageLabel, PageRecord, PageSignal, PageUuid, RebuildReason, TopK,
 };
 pub use writer::{IndexWriter, WriterOptions};
 
@@ -56,6 +59,8 @@ pub use writer::{IndexWriter, WriterOptions};
 pub const MAX_INDEXED_PAGES: usize = 200_000;
 /// The most pages one [`IndexWriter::touch_pages`] call marks as checked.
 pub const MAX_TOUCHED_PAGES: usize = 1_000;
+/// The most pages one [`IndexWriter::rekey_pages`] call moves, in one transaction.
+pub const MAX_REKEYED_PAGES: usize = 1_000;
 /// The most chunks one vector search compares with the query. A search that stops here says so ([`TopK::complete`]).
 pub const MAX_SCAN_CHUNKS: usize = 500_000;
 /// The most hits one vector search returns.
