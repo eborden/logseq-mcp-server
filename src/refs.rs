@@ -24,7 +24,7 @@
 //! white space, right after an opening bracket or quote ([`is_opener`]), or right where another
 //! tag's run ends. So `a #b`, `(#b)` and `#a#b` hold tags, but `page#section`, `issue#12` and
 //! `a#b#c` hold none (a `#` inside a word or a URL fragment is text; so is the target of a
-//! markdown link, `[text](#frag)`).
+//! markdown link, `[text](#frag)`, and a task priority, `[#A]`).
 //!
 //! The run ends at white space or the next `#` (which starts a tag of its own), and takes in
 //! everything else, mid-run punctuation included: `#a,b` is the tag `a,b`. Then the run is
@@ -311,14 +311,17 @@ fn is_trailing(c: char) -> bool {
     matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'')
 }
 
-/// Whether a `#` that follows `before` starts a tag (apart from the end of another tag's run).
-fn follows_a_start(before: &str) -> bool {
+/// Whether a `#` between `before` and `after` starts a tag (apart from the end of another tag's
+/// run).
+fn follows_a_start(before: &str, after: &str) -> bool {
     let mut back = before.chars().rev();
     match back.next() {
         None => true,
         Some(c) if c.is_whitespace() => true,
         // `](#frag)` is the target of a markdown link
         Some('(') => back.next() != Some(']'),
+        // `[#A]` is a task priority, which LogSeq links as the page `a` and not as a tag
+        Some('[') => !matches!(after.as_bytes(), [b'A'..=b'Z', b']', ..]),
         Some(c) => is_opener(c),
     }
 }
@@ -333,7 +336,7 @@ pub fn tags(text: &str) -> Vec<&str> {
     while let Some(offset) = text[at..].find('#') {
         let hash = at + offset;
         let start = hash + 1;
-        let starts_tag = hash == 0 || tag_end == Some(hash) || follows_a_start(&text[..hash]);
+        let starts_tag = hash == 0 || tag_end == Some(hash) || follows_a_start(&text[..hash], &text[start..]);
         if !starts_tag {
             at = start;
             continue;
@@ -644,6 +647,10 @@ mod tests {
         // so does the target of a markdown link
         assert_eq!(tags("[text](#frag) and [a](#b) #real"), ["real"]);
         assert_eq!(tags("a (#t) b"), ["t)"]);
+        // a task priority is no tag (LogSeq links the page `a`), but a longer name in brackets is
+        assert_eq!(tags("TODO [#A] Renew [#B] x [#C]"), Vec::<&str>::new());
+        assert_eq!(tags("[#AB] [#a] [#A.] [#1]"), ["AB]", "a]", "A.]", "1]"]);
+        assert_eq!(tags("x [#A"), ["A"]);
         // a bracketed tag opens the same way
         assert_eq!(tags("(#[[bracket three]])"), ["bracket three"]);
     }
