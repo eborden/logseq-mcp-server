@@ -23,8 +23,9 @@ pub fn pages_with_files() -> Query {
 }
 
 /// The id of every page that has at least one block: rows of `[id]`. The pages with a file are told by their time,
-/// and these, less those, are the pages that have text and no file (the journal of today, once something is typed into it, and
-/// the like), told by their content.
+/// and these, less those, are the pages that have blocks and no file (today's journal, which LogSeq makes with one empty block, so it
+/// is here on every pass, and the like), told by their content. A page whose blocks are all empty is listed: the query puts no
+/// condition on the content.
 pub fn pages_with_blocks() -> Query {
     Query { text: "[:find ?p :where [?b :block/page ?p] [?p :block/name]]".to_owned(), inputs: Vec::new() }
 }
