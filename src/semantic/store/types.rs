@@ -154,13 +154,20 @@ impl PageSignal {
     }
 }
 
-/// One piece of a page's text and its vector.
-#[derive(Debug, Clone, PartialEq)]
+/// One piece of a page's text and its vector. `Debug` prints the block, the hash and the lengths, never the text or the vector,
+/// so `{:?}` of a chunk (in a log line or a failing assertion) puts none of the user's block text on a stream (ADR-0004).
+#[derive(Clone, PartialEq)]
 pub struct Chunk {
     pub(super) block: BlockUuid,
     pub(super) hash: ContentHash,
     pub(super) text: String,
     pub(super) vector: Vec<f32>,
+}
+
+impl std::fmt::Debug for Chunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Chunk").field("block", &self.block).field("hash", &self.hash).field("text", &format_args!("<redacted, {} bytes>", self.text.len())).field("vector", &format_args!("<{} coordinates>", self.vector.len())).finish()
+    }
 }
 
 impl Chunk {
@@ -178,6 +185,7 @@ impl Chunk {
 }
 
 /// Everything the index keeps of one page: the row that says what it was built from, and its chunks. Replaces the page whole.
+/// `Debug` prints the chunks redacted (see [`Chunk`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRecord {
     pub(super) page: PageUuid,
@@ -242,8 +250,8 @@ pub struct Coverage {
     pub last_reconciled_ms: Option<i64>,
 }
 
-/// A chunk ranked by cosine similarity to a query.
-#[derive(Debug, Clone, PartialEq)]
+/// A chunk ranked by cosine similarity to a query. `Debug` leaves the text out, as [`Chunk`]'s does.
+#[derive(Clone, PartialEq)]
 pub struct Hit {
     pub block: BlockUuid,
     pub page: PageUuid,
@@ -251,6 +259,18 @@ pub struct Hit {
     pub text: String,
     /// The cosine similarity, from -1 to 1 (within half-precision error of it). Higher is nearer.
     pub score: f32,
+}
+
+impl std::fmt::Debug for Hit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hit")
+            .field("block", &self.block)
+            .field("page", &self.page)
+            .field("hash", &self.hash)
+            .field("text", &format_args!("<redacted, {} bytes>", self.text.len()))
+            .field("score", &self.score)
+            .finish()
+    }
 }
 
 /// The answer of a vector search, and whether it looked at everything it could have (BR-0006).
@@ -279,6 +299,6 @@ pub struct KeywordHit {
 pub struct Keywords {
     /// At most `limit` hits, best first.
     pub hits: Vec<KeywordHit>,
-    /// Words of the query left out because it had more than [`super::MAX_KEYWORDS`]; nonzero means the search was narrower than asked.
+    /// Words of the query left out because it had more than [`super::MAX_KEYWORDS`] or because a word was over 64 characters (it could match no token); nonzero means the search was narrower than asked.
     pub words_ignored: usize,
 }

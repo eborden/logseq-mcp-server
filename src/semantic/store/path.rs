@@ -1,9 +1,11 @@
 //! Where the index file may live (ADR-0040 point 8, BR-0002): outside the repository and outside the graph directory.
 //!
-//! [`IndexPath`] is the only way to name the file to the store, so a refused place can't reach `open`. The
-//! store takes the places to keep out as an argument and does not look for them: the graph directory is
-//! what LogSeq reports, the repository is where the server was started from, and the caller (the reconciler,
-//! #788) knows both. [`repository_root`] finds the second.
+//! [`IndexPath`] is the only way to name the file to the store, and it refuses a path inside any of the keep-out roots it
+//! is **given**: `IndexPath::parse(&path, &[])` accepts any absolute path. The store takes the places to keep out as an
+//! argument and does not look for them: the graph directory is what LogSeq reports, the repository is where the server
+//! was started from, and the caller (the reconciler, #788) knows both and has to pass both. [`repository_root`] finds the
+//! second. So the type guarantees "not inside the roots passed in", and that the right roots are passed is the caller's to
+//! keep and to test (the test here covers the config-derived path against the repository).
 //!
 //! The check is on the path as the file system resolves it, so a link into the graph, a `..` that climbs
 //! back into it, or a different spelling of the same place is caught. It never reads a file.
