@@ -140,8 +140,7 @@ pub async fn run_config<E: Embedder + Sync>(embedder: &CachedEmbedder<E>, set: &
         // only the best few keyword hits join the fusion, so a query's common words cannot crowd the vector list
         fusion_top3.add(case, &dedupe(&fuse(&[vector_keys.clone(), keyword_keys.iter().take(3).cloned().collect()], 60.0)));
         // what the server ships: the chunks that hold every word of the query, fused with the nearest (`Ready::rank_blocks`)
-        let every_word: Vec<String> = reader.keywords_every_word(&case.query, 200).map_err(|e| e.to_string())?.hits.iter().map(|hit| format!("{}|{}", hit.block.as_str(), hit.hash.as_str())).collect();
-        fusion_all.add(case, &dedupe(&fuse(&[vector_keys.clone(), every_word], 60.0)));
+        fusion_all.add(case, &dedupe(&shipped_ranking(&reader, &vector_keys, &case.query)?));
         fusion_heavy.add(case, &dedupe(&fuse(&[vector_keys.clone(), vector_keys, keyword_keys], 60.0)));
     }
     let coverage = reader.coverage().map_err(|e| e.to_string())?;
@@ -198,4 +197,13 @@ pub async fn run_model<E: Embedder + Sync>(embedder: &CachedEmbedder<E>, sets: &
         "queryPrefix": identity.query_prefix, "documentPrefix": identity.document_prefix,
         "sets": Value::Object(out_sets),
     }))
+}
+
+/// The chunk keys (`block|hash`) of the ranking the server ships, in order: the nearest chunks `vector_keys` fused with the chunks that hold every
+/// word of `query`, at most 200. It is the harness's copy of `Ready::rank_blocks` (which needs a running search to be called), so a test holds the two
+/// to the same order (`tests.rs`), and the recall figures are from this copy while the latency figures are from the shipped function.
+pub fn shipped_ranking(reader: &IndexReader, vector_keys: &[String], query: &str) -> Result<Vec<String>, String> {
+    let every_word: Vec<String> = reader.keywords_every_word(query, 200).map_err(|e| e.to_string())?.hits.iter().map(|hit| format!("{}|{}", hit.block.as_str(), hit.hash.as_str())).collect();
+    let fused = if every_word.is_empty() { vector_keys.to_vec() } else { fuse(&[vector_keys.to_vec(), every_word], 60.0) };
+    Ok(fused.into_iter().take(200).collect())
 }

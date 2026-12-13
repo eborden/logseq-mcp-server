@@ -158,3 +158,64 @@ fn the_scan_phase_writes_and_scans_an_index_of_the_size_asked() {
     assert_eq!(rows[0]["chunks"], 300);
     assert_eq!(rows[0]["complete"], true);
 }
+
+/// The recall figures come from `sweep::shipped_ranking`, a copy of what `Ready::rank_blocks` does: they must list the same blocks in the same order.
+#[tokio::test]
+async fn the_sweeps_copy_of_the_shipped_ranking_lists_what_rank_blocks_lists() {
+    use std::sync::Arc;
+
+    use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
+    use logseq_mcp_server::semantic::embedder::Embedder;
+    use logseq_mcp_server::semantic::hash::hash_text;
+    use logseq_mcp_server::semantic::search::SemanticSearch;
+    use logseq_mcp_server::semantic::status::{IndexSite, PassEnd, State, StatusCell};
+    use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageRecord, PageSignal, PageUuid, WriterOptions};
+
+    let embedder = FakeEmbedder::new(NonZeroUsize::new(32).unwrap());
+    let dir = std::env::temp_dir().join(format!("semantic-eval-agree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let path = IndexPath::parse(&dir.join("semantic-index.sqlite"), &[]).unwrap();
+    let graph = GraphId::parse("graph agree").unwrap();
+    let manifest = Manifest { embedder: embedder.identity(), chunker_version: CHUNKER_VERSION, graph: graph.clone() };
+    let (writer, _) = IndexWriter::open(&path, &manifest, &WriterOptions::default()).unwrap();
+    let texts = [
+        "the importer crashes on large files",
+        "ticket KX-4417 closed after a long review of the importer and the files",
+        "buy oat milk and fresh bread",
+        "importer retry logic for failed files",
+        "garden tomatoes need watering every morning",
+    ];
+    let mut chunks = Vec::new();
+    for (n, text) in texts.iter().enumerate() {
+        let vector = embedder.embed_documents(&[(*text).to_owned()]).await.unwrap().remove(0);
+        chunks.push(Chunk::new(uuid(1, n + 1), hash_text(text), text, vector).unwrap());
+    }
+    let page = PageRecord::new(PageUuid::parse(&uuid(1, 0).as_str().to_owned()).unwrap(), PageSignal::parse("s").unwrap(), hash_text("page"), chunks).unwrap();
+    writer.replace_page(&page).unwrap();
+    writer.mark_reconciled().unwrap();
+    drop(writer);
+
+    let status = Arc::new(StatusCell::staged(Some(IndexSite { path: path.clone(), graph }), |s| {
+        s.state = State::Idle;
+        s.pages_total = Some(1);
+        s.pages_indexed = 1;
+        s.chunks = 5;
+        s.last_pass = Some(PassEnd::Finished);
+    }));
+    let search = SemanticSearch::with_embedder(status, embedder.clone());
+    let reader = IndexReader::open(&path, &manifest, std::time::Duration::from_secs(5)).unwrap();
+    // a code and some words (the words decide), and a question (the vectors alone)
+    for query in ["importer files KX-4417", "KX-4417", "why does the importer crash on large files"] {
+        let vector = embedder.embed_query(query).await.unwrap();
+        let keys: Vec<String> = reader.top_k(&vector, 200, None).unwrap().hits.iter().map(|hit| format!("{}|{}", hit.block.as_str(), hit.hash.as_str())).collect();
+        let copy = crate::sweep::shipped_ranking(&reader, &keys, query).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let copy_blocks: Vec<String> = copy.iter().map(|key| key.split('|').next().unwrap().to_owned()).filter(|block| seen.insert(block.clone())).collect();
+        let shipped = search.prepare(query).await.unwrap().rank_blocks(None).await.unwrap();
+        let shipped_blocks: Vec<String> = shipped.order.iter().map(|block| block.as_str().to_owned()).collect();
+        assert_eq!(copy_blocks, shipped_blocks, "{query}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
