@@ -130,6 +130,27 @@ impl IndexWriter {
         })
     }
 
+    /// Mark pages as checked now without changing what the index holds of them: their `checked_at_ms` moves to the time of the call, or to one
+    /// millisecond past the latest any page has when the clock is behind it (a clock set back must not leave the pages just checked the
+    /// oldest ones, or the sweep would read them again and never reach the rest). A page the index does not hold is skipped. Returns the
+    /// pages marked. At most [`super::MAX_TOUCHED_PAGES`], in one transaction.
+    pub fn touch_pages(&self, pages: &[PageUuid]) -> Result<u64, StoreError> {
+        if pages.len() > super::MAX_TOUCHED_PAGES {
+            return Err(StoreError::TooLarge("more than 1000 pages were marked as checked at once"));
+        }
+        self.core.write(|tx, now| {
+            let stamp: i64 = tx
+                .query_row("SELECT MAX(?1, COALESCE(MAX(indexed_at_ms), 0) + 1) FROM page", [now], |row| row.get(0))
+                .map_err(sql)?;
+            let mut update = tx.prepare("UPDATE page SET indexed_at_ms = ?1 WHERE page_uuid = ?2").map_err(sql)?;
+            let mut marked = 0;
+            for page in pages {
+                marked += update.execute(params![stamp, page.as_str()]).map_err(sql)? as u64;
+            }
+            Ok(marked)
+        })
+    }
+
     /// Record that a reconciliation pass has finished now (the "last reconciled" time of [`Coverage`]).
     pub fn mark_reconciled(&self) -> Result<(), StoreError> {
         self.core.write(|tx, now| tx.execute("UPDATE meta SET last_reconciled_ms = ?1 WHERE id = 1", [now]).map(|_| ()).map_err(sql))
@@ -171,6 +192,12 @@ impl IndexWriter {
     pub async fn remove_page_within(&self, timeout: Duration, page: PageUuid) -> Result<bool, StoreError> {
         let writer = self.clone();
         within(timeout, self.core.interrupt.clone(), move || writer.remove_page(&page)).await
+    }
+
+    /// [`IndexWriter::touch_pages`] on the blocking pool, given up after `timeout`. Marking is idempotent: repeat it after a [`StoreError::Timeout`].
+    pub async fn touch_pages_within(&self, timeout: Duration, pages: Vec<PageUuid>) -> Result<u64, StoreError> {
+        let writer = self.clone();
+        within(timeout, self.core.interrupt.clone(), move || writer.touch_pages(&pages)).await
     }
 
     /// [`IndexWriter::mark_reconciled`] on the blocking pool, given up after `timeout`.

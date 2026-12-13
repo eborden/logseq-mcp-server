@@ -16,14 +16,19 @@ use super::{
 /// Every page the index holds, by uuid. Over [`MAX_INDEXED_PAGES`] is an error and not a cut list: a reconciler that
 /// believed a short list complete would index the rest again and again.
 pub(super) fn indexed_pages(conn: &Connection) -> Result<Vec<PageEntry>, StoreError> {
-    let mut statement = conn.prepare("SELECT page_uuid, signal, content_hash FROM page ORDER BY page_uuid LIMIT ?1").map_err(sql)?;
+    let mut statement = conn.prepare("SELECT page_uuid, signal, content_hash, indexed_at_ms FROM page ORDER BY page_uuid LIMIT ?1").map_err(sql)?;
     let rows = statement
-        .query_map([(MAX_INDEXED_PAGES + 1) as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+        .query_map([(MAX_INDEXED_PAGES + 1) as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?)))
         .map_err(sql)?;
     let mut pages = Vec::new();
     for row in rows {
-        let (page, signal, hash) = row.map_err(sql)?;
-        pages.push(PageEntry { page: stored(PageUuid::parse(&page))?, signal: stored(PageSignal::parse(&signal))?, content_hash: stored(ContentHash::parse(&hash))? });
+        let (page, signal, hash, checked_at_ms) = row.map_err(sql)?;
+        pages.push(PageEntry {
+            page: stored(PageUuid::parse(&page))?,
+            signal: stored(PageSignal::parse(&signal))?,
+            content_hash: stored(ContentHash::parse(&hash))?,
+            checked_at_ms,
+        });
     }
     if pages.len() > MAX_INDEXED_PAGES {
         return Err(StoreError::TooLarge("the index holds more than 200000 pages"));
