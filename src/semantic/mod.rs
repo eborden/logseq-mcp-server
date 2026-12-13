@@ -13,10 +13,21 @@
 //! - [`store`]: the index file, one SQLite database of chunk text, vectors and a manifest, with a writer handle for the
 //!   reconciler and a read-only handle for tools (ADR-0040, #786).
 //!
-//! Only the HTTP embedder makes a network call, and nothing in the server calls it yet.
+//! - [`boot`], [`reconcile`], [`queries`], [`wire`], [`outline`], [`hash`], [`status`] (#788): the background reconciler that keeps the
+//!   index in step with the graph from every server boot, and the [`status::StatusCell`] it reports coverage in. With no `semantic`
+//!   section none of it runs.
+//!
+//! Only the HTTP embedder makes a network call, and only the reconciler calls it. No tool reads the index yet (#789).
 
+pub mod boot;
 pub mod chunker;
 pub mod config;
 pub mod embedder;
+pub mod hash;
 pub mod http_embedder;
+pub mod outline;
+pub mod queries;
+pub mod reconcile;
+pub mod status;
 pub mod store;
+pub mod wire;

@@ -9,9 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// A source file that may make a `custom` error, and why its text is fixed.
-const ALLOWED: [(&str, &str); 5] = [
+const ALLOWED: [(&str, &str); 6] = [
     ("src/args.rs", "reads the arguments a client sent, never a LogSeq answer (ADR-0004 is about the answer); its one visitor builds no error text"),
     ("src/resolve/wire.rs", "hand-written row visitors whose only error is `invalid_length`, which the deserializer turns into fixed text"),
+    ("src/semantic/wire.rs", "one hand-written visitor (`FileTime`) that accepts every kind of value and builds no error text"),
     ("src/tools/get_page/outline/wire.rs", "`TryFrom` with `type Error = &'static str`, and a `custom(\"...\")` with a literal"),
     ("src/wire.rs", "hand-written visitors (`Id`, `Number`, `Object`) whose errors are `invalid_value` with a literal, which the deserializer turns into fixed text"),
     ("src/wire/deserializer.rs", "defines `custom`, the one place a message is kept as given (`Problem::Other`), and says that only fixed text may be passed"),

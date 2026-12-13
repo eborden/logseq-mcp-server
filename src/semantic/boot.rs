@@ -1,0 +1,238 @@
+//! Starting the reconciler on server boot (#788). With no `semantic` section nothing here runs: no task, no file, no call.
+//!
+//! With one, [`spawn`] starts a background task after the MCP handshake, so indexing never delays it, and the task writes nothing to
+//! stdout. What it does, in order, each step failing into a [`Unavailable`] reason in the [`StatusCell`] and a fixed line on stderr
+//! (never a value of the config, a path or a page):
+//! 1. [`ensure_local_http`] on `semantic.endpoint`, before any request: a remote or `https` endpoint would carry the user's text off this
+//!    machine in the clear (ADR-0040 point 8). The failure names the field and never its value, which may carry userinfo.
+//! 2. Connects the embedder. The endpoint may start after the server (Claude Code starts its servers together with everything else), so a
+//!    failure that may pass is retried a few times with backoff ([`Start`]); then it is left until the next boot.
+//! 3. Asks LogSeq which graph is open, and where it is. No directory, no index: the index has to be kept out of the graph.
+//! 4. Places the index next to the config file and opens it for writing with the repository root and the graph directory as the
+//!    keep-out roots of [`IndexPath::parse`] ([`index_path`]). The store can't know either, so a path built without them would pass any check.
+//! 5. Takes the writer lease. If another server process holds it, that process is indexing: this one reads and does nothing more.
+//! 6. Runs one pass ([`Reconciler::pass`]). If the index file is deleted under the writer, the writer stops and says so, and one more
+//!    pass builds the index again from the start.
+//!
+//! Boot is the only trigger: there is no timer and no watcher, and a pass that stops early is finished by the next boot.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::client::LogseqClient;
+use crate::semantic::chunker::CHUNKER_VERSION;
+use crate::semantic::config::SemanticConfig;
+use crate::semantic::embedder::{EmbedError, Embedder};
+use crate::semantic::http_embedder::{HttpEmbedder, ensure_local_http};
+use crate::semantic::reconcile::{LogseqFailure, PassReport, Reconciler, Settings, Stop};
+use crate::semantic::status::{State, StatusCell, Unavailable};
+use crate::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, OpenOutcome, RebuildReason, StoreError, WriterOptions, default_index_path};
+use crate::semantic::wire::current_graph;
+
+/// How a start that may pass (LogSeq or the endpoint not up yet) is retried.
+#[derive(Debug, Clone, Copy)]
+pub struct Start {
+    /// Attempts at reaching the embedder, and at asking LogSeq which graph is open, the first included.
+    pub attempts: u32,
+    pub backoff: Duration,
+    pub max_backoff: Duration,
+    /// Passes that may follow a deleted index file in one boot.
+    pub rebuilds: u32,
+}
+
+impl Default for Start {
+    /// Five attempts over about 30 seconds, and one rebuild.
+    fn default() -> Self {
+        Start { attempts: 5, backoff: Duration::from_secs(2), max_backoff: Duration::from_secs(16), rebuilds: 1 }
+    }
+}
+
+impl Start {
+    pub fn without_waits(self) -> Start {
+        Start { backoff: Duration::ZERO, max_backoff: Duration::ZERO, ..self }
+    }
+
+    fn wait(&self, attempt: u32) -> Duration {
+        self.backoff.saturating_mul(1u32.checked_shl(attempt.saturating_sub(1)).unwrap_or(u32::MAX)).min(self.max_backoff)
+    }
+}
+
+/// What a boot needs besides the config's `semantic` section.
+pub struct Setup {
+    pub client: Arc<LogseqClient>,
+    /// The config file the server started with: the index is next to it.
+    pub config_path: PathBuf,
+    /// The repository the server was started from, if it is in one. The index is never inside it.
+    pub repository_root: Option<PathBuf>,
+    pub settings: Settings,
+    pub start: Start,
+    /// How the writer is opened: its lease and its lock wait. The default is what the server uses.
+    pub writer: WriterOptions,
+}
+
+impl Setup {
+    pub fn new(client: Arc<LogseqClient>, config_path: PathBuf, repository_root: Option<PathBuf>) -> Setup {
+        Setup { client, config_path, repository_root, settings: Settings::default(), start: Start::default(), writer: WriterOptions::default() }
+    }
+}
+
+/// Where the index goes: next to `config_path`, and not inside the repository or the graph directory. **Both roots are passed
+/// to [`IndexPath::parse`] here**, since the store takes the places to keep out as an argument and looks for none.
+pub fn index_path(config_path: &Path, repository_root: Option<&Path>, graph_dir: &Path) -> Result<IndexPath, StoreError> {
+    let wanted = default_index_path(config_path).ok_or(StoreError::Invalid("the config path has no directory to keep the index in"))?;
+    let mut keep_out: Vec<PathBuf> = vec![graph_dir.to_path_buf()];
+    keep_out.extend(repository_root.map(Path::to_path_buf));
+    Ok(IndexPath::parse(&wanted, &keep_out)?)
+}
+
+/// Start the reconciler in the background, when semantic search is configured. Call it after the MCP handshake. Returns at once.
+pub fn spawn(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) {
+    tokio::spawn(async move { run(config, setup, status).await });
+}
+
+/// The whole boot, to the end of the pass: the check of the endpoint, the embedder, then [`run_with`].
+pub async fn run(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) -> Option<PassReport> {
+    // Before the first request, and before anything is read from the config but the endpoint's host.
+    if ensure_local_http(&config.endpoint).is_err() {
+        eprintln!(
+            "semantic index: not started: `semantic.endpoint` must be plain http on this machine (localhost, 127.0.0.1 or [::1]), \
+             because this build has no TLS and the endpoint receives your text. Searching by text is not affected"
+        );
+        return unavailable(&status, Unavailable::EndpointNotLocal);
+    }
+    let mut attempt = 1;
+    let embedder = loop {
+        match HttpEmbedder::connect(&config).await {
+            Ok(embedder) => break embedder,
+            Err(EmbedError::Transient(_) | EmbedError::RateLimited { .. }) if attempt < setup.start.attempts => {
+                tokio::time::sleep(setup.start.wait(attempt)).await;
+                attempt += 1;
+            }
+            Err(error) => {
+                eprintln!("semantic index: not started: {error}. Searching by text is not affected");
+                return unavailable(&status, Unavailable::Embedder);
+            }
+        }
+    };
+    run_with(Arc::new(embedder), &setup, &status).await
+}
+
+/// Everything after the embedder is made, so a test can use the fake one.
+pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) -> Option<PassReport> {
+    let mut rebuilds_left = setup.start.rebuilds;
+    loop {
+        let graph = match open_graph(setup).await {
+            Ok(graph) => graph,
+            Err(reason) => return unavailable(status, reason),
+        };
+        let path = match index_path(&setup.config_path, setup.repository_root.as_deref(), Path::new(&graph)) {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!("semantic index: not started: {error}");
+                return unavailable(status, Unavailable::Index);
+            }
+        };
+        let manifest = match GraphId::parse(&graph) {
+            Ok(graph) => Manifest { embedder: embedder.identity(), chunker_version: CHUNKER_VERSION, graph },
+            Err(error) => {
+                eprintln!("semantic index: not started: {error}");
+                return unavailable(status, Unavailable::GraphUnknown);
+            }
+        };
+        let (writer, outcome) = match open_writer(path, manifest, setup.writer).await {
+            Ok(opened) => opened,
+            Err(StoreError::LeaseHeld) => {
+                eprintln!("semantic index: another server process is keeping the index, so this one only reads it");
+                status.update(|s| s.state = State::OtherWriter);
+                return None;
+            }
+            Err(error) => {
+                eprintln!("semantic index: not started: {error}");
+                return unavailable(status, Unavailable::Index);
+            }
+        };
+        match outcome {
+            OpenOutcome::Created => eprintln!("semantic index: a new index is built"),
+            OpenOutcome::Reused => {}
+            OpenOutcome::Rebuilt(RebuildReason::Changed(fields)) => {
+                let names: Vec<&str> = fields.iter().map(|field| field.name()).collect();
+                eprintln!("semantic index: the index was built for another {}, so it is built again", names.join(", "));
+            }
+            OpenOutcome::Rebuilt(_) => eprintln!("semantic index: the index has another layout than this build writes, so it is built again"),
+        }
+
+        let reconciler = Reconciler::new(writer, Arc::clone(&embedder), Arc::clone(&setup.client), setup.settings, Arc::clone(status));
+        match reconciler.pass().await {
+            Ok(report) => {
+                eprintln!(
+                    "semantic index: pass finished: {} pages listed, {} unchanged, {} written, {} removed, {} failed; {} chunks embedded, {} reused, {} refused by the model",
+                    report.pages_listed,
+                    report.pages_unchanged,
+                    report.pages_written,
+                    report.pages_removed,
+                    report.pages_failed,
+                    report.chunks_embedded,
+                    report.chunks_reused,
+                    report.chunks_skipped
+                );
+                return Some(report);
+            }
+            // The file was deleted under the writer, which has said so: the next pass makes it again and builds it from the start.
+            Err(Stop::Store(StoreError::FileGone)) if rebuilds_left > 0 => {
+                rebuilds_left -= 1;
+                drop(reconciler);
+            }
+            Err(stop) => {
+                eprintln!("semantic index: the pass stopped early, and is finished on the next boot: {stop}");
+                return None;
+            }
+        }
+    }
+}
+
+fn unavailable(status: &StatusCell, reason: Unavailable) -> Option<PassReport> {
+    status.update(|s| s.state = State::Unavailable(reason));
+    None
+}
+
+/// The open graph's directory, asked of LogSeq with the retries of [`Start`]: LogSeq may be starting too.
+async fn open_graph(setup: &Setup) -> Result<String, Unavailable> {
+    let mut attempt = 1;
+    loop {
+        let failure = match setup.client.call_api("logseq.App.getCurrentGraph", &[]).await {
+            Ok(answer) => match current_graph(&answer) {
+                Ok(Some(graph)) => match graph.id() {
+                    Some(id) => return Ok(id.to_owned()),
+                    None => {
+                        eprintln!("semantic index: not started: {}", Unavailable::GraphUnknown);
+                        return Err(Unavailable::GraphUnknown);
+                    }
+                },
+                // `null`: no graph is open (yet).
+                Ok(None) => None,
+                Err(error) => {
+                    eprintln!("semantic index: not started: LogSeq answered {} in a shape this server can't read ({}: {})", error.method, error.path, error.problem);
+                    return Err(Unavailable::LogSeq);
+                }
+            },
+            Err(error) => Some(LogseqFailure::of(&error)),
+        };
+        if attempt >= setup.start.attempts || failure.is_some_and(|failure| !failure.may_pass()) {
+            match failure {
+                Some(failure) => eprintln!("semantic index: not started: {failure}"),
+                None => eprintln!("semantic index: not started: {}", Unavailable::GraphUnknown),
+            }
+            return Err(if failure.is_some() { Unavailable::LogSeq } else { Unavailable::GraphUnknown });
+        }
+        tokio::time::sleep(setup.start.wait(attempt)).await;
+        attempt += 1;
+    }
+}
+
+/// Opening the index waits on the file system and on SQLite, so it is not done on the runtime's thread.
+async fn open_writer(path: IndexPath, manifest: Manifest, options: WriterOptions) -> Result<(IndexWriter, OpenOutcome), StoreError> {
+    tokio::task::spawn_blocking(move || IndexWriter::open(&path, &manifest, &options))
+        .await
+        .map_err(|_| StoreError::Internal("opening the semantic index panicked"))?
+}
