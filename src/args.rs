@@ -812,6 +812,30 @@ mod tests {
         }
     }
 
+    /// The count types narrower than `u64`. No tool takes one today (every count is a `u64`); a tool that did would
+    /// meet #667 item 6.
+    #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+    #[allow(dead_code)]
+    struct Narrow {
+        small: u8,
+        medium: Option<u16>,
+        wide: Option<u32>,
+    }
+
+    fn narrow(sent: Value) -> Result<Narrow, String> {
+        parse_args::<Narrow>(arguments(sent).as_ref()).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_value_too_big_for_a_narrow_count_reads_expected_a_number_got_a_number_667() {
+        // Known bug (#667): the visitor of a `u8` refuses 300 as a mismatch, which is worded from the kind of the value
+        assert_eq!(narrow(json!({"small": 300})).unwrap_err(), message("small", "300", "a number, not a number", Some("5")));
+        assert_eq!(narrow(json!({"small": 1, "medium": 70000})).unwrap_err(), message("medium", "70000", "a number, not a number", Some("5")));
+        assert_eq!(narrow(json!({"small": 1, "wide": 4294967296u64})).unwrap_err(), message("wide", "4294967296", "a number, not a number", Some("5")));
+        // what fits is read as it always was
+        assert_eq!(narrow(json!({"small": 255, "medium": 65535, "wide": 4294967295u64})).unwrap(), Narrow { small: 255, medium: Some(65535), wide: Some(4_294_967_295) });
+    }
+
     #[test]
     fn what_was_sent_is_parsed_into_the_struct_and_defaults_fill_in() {
         let parsed = sample(json!({})).unwrap();
