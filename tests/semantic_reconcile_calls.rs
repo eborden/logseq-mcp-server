@@ -313,7 +313,9 @@ impl World {
 
     fn setup(&self) -> Setup {
         let mut setup = Setup::new(Arc::new(client(&self.logseq)), self.config_path.clone(), None);
-        setup.settings = Settings { page_batch: 2, ..Settings::default() }.without_waits();
+        // The sweep (#802) is off here, so the counts of the tests above it are those of a pass that does only its own work; the sweep's tests turn it on
+        // (`World::swept`) and one of them pins the default.
+        setup.settings = Settings { page_batch: 2, sweep_pages: 0, ..Settings::default() }.without_waits();
         setup.start = Start::default().without_waits();
         setup
     }
@@ -321,6 +323,19 @@ impl World {
     /// One boot of the reconciler with this world's embedder.
     async fn boot(&self) -> Option<PassReport> {
         boot::run_with(Arc::clone(&self.embedder), &self.setup(), &self.status).await
+    }
+
+    /// The setup with the sweep reading `share` pages a pass, in batches of `page_batch`.
+    fn swept(&self, page_batch: usize, share: usize) -> Setup {
+        let mut setup = self.setup();
+        setup.settings.page_batch = page_batch;
+        setup.settings.sweep_pages = share;
+        setup
+    }
+
+    /// One boot with `setup`.
+    async fn boot_with(&self, setup: &Setup) -> Option<PassReport> {
+        boot::run_with(Arc::clone(&self.embedder), setup, &self.status).await
     }
 
     /// The setup for a stalling LogSeq: one batch holds `page_batch` pages, and a call is given up on after `timeout_ms`.
@@ -1133,4 +1148,279 @@ async fn an_endpoint_off_this_machine_is_refused_before_any_request_and_names_th
         assert!(Unavailable::EndpointNotLocal.to_string().contains("`semantic.endpoint`"));
         assert!(!Unavailable::EndpointNotLocal.to_string().contains("example"), "never the value");
     }
+}
+
+// ---- the content-hash sweep (#802): a page whose blocks changed under a file time that did not ----
+
+/// `n` pages with a file and two chunks each, with the same file time, and nothing that has no file (so every page is told by its file).
+fn file_pages(world: &World, n: usize) -> Vec<i64> {
+    let mut graph = world.graph.lock().unwrap();
+    (0..n).map(|k| graph.add_page(&format!("Page {k}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{k}")), paragraph(&format!("other{k}"))])).collect()
+}
+
+/// The pages (by id) that the blocks queries since `from` asked for, with the queries' sizes kept.
+fn queries_since(world: &World, from: usize) -> Vec<Vec<i64>> {
+    world.blocks_queries().into_iter().skip(from).collect()
+}
+
+#[tokio::test]
+async fn without_the_sweep_a_page_whose_blocks_changed_under_an_unchanged_file_time_is_never_found() {
+    // The gap #802 closes, pinned: the file's time is the only signal for a page with a file.
+    let world = World::new().await;
+    let pages = file_pages(&world, 7);
+    world.boot().await.unwrap();
+    world.graph.lock().unwrap().page_mut(pages[3]).blocks[1].content = paragraph("driftedtext");
+    for _ in 0..10 {
+        assert_eq!(world.boot().await.unwrap().pages_written, 0);
+    }
+}
+
+#[tokio::test]
+async fn a_page_whose_blocks_changed_under_an_unchanged_file_time_is_rewritten_within_a_bounded_number_of_boots() {
+    // 7 pages, 2 read per pass: every page is read within ceil(7 / 2) = 4 boots, so a page that drifted is rewritten by then, whichever it is.
+    for drifted in 0..7 {
+        let world = World::new().await;
+        let pages = file_pages(&world, 7);
+        let setup = world.swept(2, 2);
+        world.boot_with(&setup).await.expect("the first pass indexes");
+        world.graph.lock().unwrap().page_mut(pages[drifted]).blocks[1].content = paragraph("driftedtext");
+        world.embedder.reset();
+        let mut boots = 0;
+        let mut found = None;
+        while found.is_none() && boots < 4 {
+            boots += 1;
+            let graph_checks = world.graph.lock().unwrap().graph_calls;
+            let report = world.boot_with(&setup).await.expect("a pass");
+            if report.pages_written > 0 {
+                // The boot's own question, and the one the sweep asked before it marked or wrote anything: the page it found is written under that
+                // check, not under a second one.
+                assert_eq!(world.graph.lock().unwrap().graph_calls - graph_checks, 2);
+                found = Some(report);
+            }
+        }
+        let report = found.unwrap_or_else(|| panic!("page {drifted} was not rewritten within 4 boots"));
+        assert_eq!((report.pages_written, report.sweep_read, report.sweep_differed, report.sweep_unread, report.pages_failed), (1, 2, 1, 0, 0));
+        assert_eq!((report.chunks_embedded, report.chunks_reused), (1, 1), "only the drifted chunk is embedded; the other is reused");
+        let texts = world.embedder.texts.lock().unwrap().clone();
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains("driftedtext"));
+        assert_eq!(world.held().1, 14, "the old chunk is replaced, not kept beside the new one");
+        let status = world.status.snapshot();
+        assert_eq!((status.sweep_read, status.sweep_differed, status.pages_failed), (2, 1, 0));
+        // And it is settled: the next rounds find nothing more to rewrite.
+        world.embedder.reset();
+        for _ in 0..4 {
+            let report = world.boot_with(&setup).await.unwrap();
+            assert_eq!((report.pages_written, report.sweep_differed), (0, 0));
+        }
+        assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0, "nothing is embedded when the hash matches");
+    }
+}
+
+#[tokio::test]
+async fn the_sweep_reads_the_pages_checked_longest_ago_first_and_every_page_in_a_round() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 6);
+    let setup = world.swept(2, 2);
+    world.boot_with(&setup).await.unwrap();
+    let first_pass_queries = world.blocks_queries().len();
+    for _ in 0..3 {
+        world.boot_with(&setup).await.unwrap();
+    }
+    let swept = queries_since(&world, first_pass_queries);
+    assert_eq!(swept.len(), 3, "one blocks query per pass, and nothing else reads blocks in a pass with no change");
+    assert!(swept.iter().all(|ids| ids.len() == 2), "{swept:?}");
+    let mut seen: Vec<i64> = swept.concat();
+    seen.sort();
+    assert_eq!(seen, pages, "three passes of two pages read each of the six pages once: a page is not read again before the rest have been");
+    // The next round starts over with the page checked first.
+    world.boot_with(&setup).await.unwrap();
+    let again = queries_since(&world, first_pass_queries + 3);
+    assert_eq!(again[0], swept[0]);
+}
+
+#[tokio::test]
+async fn the_sweep_adds_one_blocks_query_and_one_graph_check_to_a_pass_and_embeds_nothing_when_nothing_differs() {
+    let world = World::new().await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        // The documented case: 30 pages with files, and today's journal as LogSeq makes it (no file, one empty block).
+        for n in 0..30 {
+            graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}"))]);
+        }
+        graph.add_page("Journal Today", None, &[String::new()]);
+    }
+    let setup = world.swept(20, 20);
+    world.boot_with(&setup).await.expect("the first pass");
+    world.embedder.reset();
+    let before = world.logseq_calls();
+    let blocks_before = world.blocks_queries().len();
+    let report = world.boot_with(&setup).await.expect("the second pass");
+    assert_eq!((report.pages_listed, report.pages_unchanged, report.pages_written, report.chunks_embedded), (31, 31, 0, 0));
+    assert_eq!((report.sweep_read, report.sweep_differed, report.sweep_unread), (20, 0, 0));
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0, "nothing is embedded when the hash matches");
+    // The no-change pass of the case above made 5 calls (getCurrentGraph of the boot, the two listings, the journal's id and blocks) and 4 in the pass. The sweep adds
+    // two: its one blocks query for 20 pages, and the graph check made before anything is marked.
+    assert_eq!(world.logseq_calls() - before, 5 + 2);
+    assert_eq!(report.logseq_calls, 4 + 2);
+    let queries = queries_since(&world, blocks_before);
+    assert_eq!(queries.len(), 2, "the journal's (it is told by its content) and the sweep's: one more than a pass without the sweep");
+    let swept = queries.iter().find(|ids| ids.len() == 20).expect("the sweep's query");
+    assert!(swept.iter().all(|id| *id < 130), "only pages that have a file are swept, never the journal that is told by its content");
+    // Pinned: the default settings sweep, so a server that has a `semantic` section reads a share of the pages every pass.
+    assert_eq!(Settings::default().sweep_pages, 20);
+}
+
+#[tokio::test]
+async fn the_sweep_marks_what_it_read_so_a_later_pass_reads_other_pages_and_the_index_keeps_what_it_held() {
+    let world = World::new().await;
+    file_pages(&world, 4);
+    let setup = world.swept(2, 2);
+    world.boot_with(&setup).await.unwrap();
+    let held = |world: &World| {
+        let (writer, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
+        let mut entries = writer.indexed_pages().unwrap();
+        entries.sort_by(|a, b| a.page.as_str().cmp(b.page.as_str()));
+        entries
+    };
+    let before = held(&world);
+    world.boot_with(&setup).await.unwrap();
+    let after = held(&world);
+    let moved: Vec<bool> = before.iter().zip(&after).map(|(b, a)| a.checked_at_ms > b.checked_at_ms).collect();
+    assert_eq!(moved.iter().filter(|moved| **moved).count(), 2, "the two pages the sweep read are marked, and no more: {moved:?}");
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!((&a.page, &a.signal, &a.content_hash), (&b.page, &b.signal, &b.content_hash), "marking a page changes nothing it holds");
+    }
+    assert_eq!(world.held().1, 8);
+}
+
+#[tokio::test]
+async fn a_sweep_batch_that_times_out_is_halved_within_the_pass_budget_and_a_page_too_large_to_read_does_not_fail_the_pass() {
+    let world = World::stalling().await;
+    let pages = file_pages(&world, 4);
+    let mut setup = world.stalling_setup(4, 200);
+    setup.settings.sweep_pages = 2;
+    world.boot_with(&setup).await.expect("the first pass indexes, nothing stalls yet");
+    // The page checked longest ago is one LogSeq can't read in time, alone or with others.
+    world.graph.lock().unwrap().stall = Some(Stall { over: usize::MAX, pages: vec![pages[0]], status: None });
+    let seen = world.blocks_queries().len();
+    let report = world.boot_with(&setup).await.expect("the pass is not failed by a page the sweep could not read");
+    assert_eq!((report.sweep_read, report.sweep_unread, report.sweep_differed, report.pages_failed, report.pages_written), (1, 1, 0, 0, 0));
+    // The query for two pages times out (the client's 3 attempts), then each half is asked: the page that can't be read times out alone (3 attempts)
+    // and the other answers. The halving of #803, nothing of the sweep's own.
+    let queries = queries_since(&world, seen);
+    assert_eq!(queries.iter().filter(|ids| ids.len() == 2).count(), 3);
+    assert_eq!(queries.iter().filter(|ids| *ids == &vec![pages[0]]).count(), 3);
+    assert_eq!(queries.iter().filter(|ids| *ids == &vec![pages[1]]).count(), 1);
+    let status = world.status.snapshot();
+    assert_eq!((status.pages_failed, status.sweep_read, status.last_pass), (0, 1, Some(PassEnd::Finished)));
+    // The unreadable page is marked checked like the others, so the next pass reads the pages after it and does not spend the halving on it again.
+    let seen = world.blocks_queries().len();
+    world.boot_with(&setup).await.unwrap();
+    assert_eq!(queries_since(&world, seen), vec![vec![pages[2], pages[3]]]);
+}
+
+#[tokio::test]
+async fn the_sweep_shares_the_pass_budget_and_a_spent_budget_stops_the_pass_after_its_own_work() {
+    let world = World::stalling().await;
+    let pages = file_pages(&world, 4);
+    let mut setup = world.stalling_setup(4, 200);
+    setup.settings.sweep_pages = 4;
+    world.boot_with(&setup).await.unwrap();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        // The pass's own page: a changed file time, read without trouble. The sweep's three pages: each times out, alone or with others.
+        graph.page_mut(pages[0]).blocks[0].content = paragraph("edited");
+        graph.page_mut(pages[0]).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        graph.stall = Some(Stall { over: usize::MAX, pages: pages[1..].to_vec(), status: None });
+    }
+    setup.settings.split_budget = 2;
+    let outcome = world.boot_with(&setup).await;
+    assert!(outcome.is_none(), "the sweep spent the budget of the pass, which stops it as a timeout does");
+    let status = world.status.snapshot();
+    assert_eq!(status.last_pass, Some(PassEnd::Stopped(Unavailable::LogSeq)));
+    assert_eq!(status.pages_failed, 0, "no page of the pass's own is counted as failed by the sweep");
+    assert!(status.last_reconciled_ms.is_some());
+    let texts = world.embedder.texts.lock().unwrap().clone();
+    assert!(texts.iter().any(|t| t.contains("edited")), "the pass's own work was done before the sweep ran");
+    // Checked: the changed page is in the index with its new signal, so a pass that can read does not write it again.
+    world.graph.lock().unwrap().stall = None;
+    let report = world.boot_with(&setup).await.unwrap();
+    assert_eq!(report.pages_written, 0);
+}
+
+#[tokio::test]
+async fn any_other_failure_of_logseq_in_the_sweep_stops_the_pass_and_is_not_a_page_that_could_not_be_read() {
+    let world = World::stalling().await;
+    let pages = file_pages(&world, 4);
+    let mut setup = world.stalling_setup(4, 500);
+    setup.settings.sweep_pages = 4;
+    world.boot_with(&setup).await.unwrap();
+    world.graph.lock().unwrap().stall = Some(Stall { over: usize::MAX, pages: pages.clone(), status: Some(401) });
+    let outcome = world.boot_with(&setup).await;
+    assert!(outcome.is_none());
+    let status = world.status.snapshot();
+    assert_eq!(status.last_pass, Some(PassEnd::Stopped(Unavailable::LogSeq)));
+    assert_eq!((status.sweep_read, status.pages_failed), (0, 0));
+    assert_eq!(world.held().0.len(), 4, "nothing was removed or rewritten on the strength of a failed read");
+}
+
+#[tokio::test]
+async fn a_graph_switched_before_the_sweep_marks_or_writes_stops_it_with_nothing_changed() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 4);
+    let setup = world.swept(4, 4);
+    world.boot_with(&setup).await.unwrap();
+    let calls = world.graph.lock().unwrap().graph_calls;
+    // The next boot asks once for the graph itself, and the sweep asks again before it marks anything: that one is another graph's.
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.other_graph_after = Some(calls + 1);
+        // A change the sweep would find if it were let to write.
+        graph.page_mut(pages[1]).blocks[0].content = paragraph("otherthing");
+    }
+    let (writer, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
+    let before = writer.indexed_pages().unwrap();
+    drop(writer);
+    world.embedder.reset();
+    let outcome = world.boot_with(&setup).await;
+    assert!(outcome.is_none());
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::GraphUnknown)));
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
+    let (writer, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
+    assert_eq!(writer.indexed_pages().unwrap(), before, "no page was marked or rewritten");
+}
+
+#[tokio::test]
+async fn a_page_the_sweep_finds_drifted_while_the_embedder_is_down_is_counted_failed_and_read_first_again() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 4);
+    let setup = world.swept(2, 2);
+    world.boot_with(&setup).await.unwrap();
+    world.graph.lock().unwrap().page_mut(pages[0]).blocks[0].content = paragraph("driftedtext");
+    world.embedder.failing(|_, _| Some(EmbedError::Transient("down".to_owned())));
+    // The sweep reads the two pages checked longest ago, and the drifted page is one of the first two.
+    let report = world.boot_with(&setup).await.expect("one failed batch is under the limit in a row, so the pass goes on to its end");
+    assert_eq!((report.sweep_read, report.sweep_differed, report.pages_failed, report.pages_written), (2, 1, 1, 0));
+    assert_eq!(world.status.snapshot().pages_failed, 1);
+    world.embedder.healthy();
+    // It was not marked checked, so it is still among the first read: written now, and the other page of the batch was marked.
+    let report = world.boot_with(&setup).await.unwrap();
+    assert_eq!((report.pages_written, report.sweep_differed, report.pages_failed), (1, 1, 0));
+}
+
+#[tokio::test]
+async fn the_sweep_waits_the_batch_pause_after_the_batches_of_the_pass() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 4);
+    let mut setup = world.swept(2, 2);
+    setup.settings.batch_pause = Duration::from_millis(150);
+    // A first index: two batches (one pause between them), then the sweep finds nothing to read (every page was just written, so none is a candidate).
+    world.boot_with(&setup).await.unwrap();
+    // One edited page is one batch, and the sweep follows it: its pause is the one the batches' do not make.
+    world.graph.lock().unwrap().page_mut(pages[0]).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    let started = std::time::Instant::now();
+    let report = world.boot_with(&setup).await.unwrap();
+    assert_eq!((report.pages_written, report.sweep_read), (1, 2));
+    assert!(started.elapsed() >= Duration::from_millis(150), "the sweep's query came after a pause, not on the heels of the batch");
 }

@@ -107,7 +107,7 @@ fn report_json(report: &PassReport, seconds: f64) -> Value {
     json!({
         "seconds": round(seconds, 2),
         "pagesListed": report.pages_listed, "pagesWritten": report.pages_written, "pagesUnchanged": report.pages_unchanged,
-        "chunksEmbedded": report.chunks_embedded, "chunksReused": report.chunks_reused, "chunksSkipped": report.chunks_skipped,
+        "chunksEmbedded": report.chunks_embedded, "chunksReused": report.chunks_reused, "chunksSkipped": report.chunks_skipped, "sweepRead": report.sweep_read, "sweepDiffered": report.sweep_differed,
         "logseqCalls": report.logseq_calls, "embedRequests": report.embed_requests,
     })
 }

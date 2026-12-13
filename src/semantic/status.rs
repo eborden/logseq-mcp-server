@@ -83,6 +83,10 @@ pub struct IndexStatus {
     pub pages_failed: u64,
     /// Chunks the model refused, which the pages that hold them are searched without.
     pub chunks_skipped: u64,
+    /// The content-hash sweep of the last pass (#802): pages with a file and an unchanged time that it read, and of those the pages whose
+    /// content differed from what the index recorded (rewritten). Reset when a pass begins; `0` and `0` before the sweep has run.
+    pub sweep_read: u64,
+    pub sweep_differed: u64,
     /// When a pass last finished, in milliseconds since the epoch (the store's `last_reconciled_ms`).
     pub last_reconciled_ms: Option<i64>,
     /// How the last pass ended, `None` while the first one runs.
@@ -92,7 +96,7 @@ pub struct IndexStatus {
 impl IndexStatus {
     /// The status of a reconciler that has not begun: nothing counted, nothing run.
     pub(crate) fn starting() -> IndexStatus {
-        IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, last_reconciled_ms: None, last_pass: None }
+        IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, sweep_read: 0, sweep_differed: 0, last_reconciled_ms: None, last_pass: None }
     }
 
     /// Indexed pages over counted pages, from 0 to 1, or `None` when no listing has been counted or it counted none.
