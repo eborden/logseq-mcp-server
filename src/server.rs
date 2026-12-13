@@ -20,7 +20,7 @@ use crate::env::FileDirs;
 use crate::instructions::SERVER_INSTRUCTIONS;
 use crate::prompts;
 use crate::resources;
-use crate::semantic::status::StatusCell;
+use crate::semantic::search::SemanticSearch;
 use crate::snapshots::Snapshots;
 use crate::tool::{error_result, into_result};
 use crate::tools;
@@ -63,8 +63,9 @@ pub struct LogseqServer {
     snapshots: Arc<Snapshots>,
     /// What `logseq_check_links` may read a text from (ADR-0039): the temp directory, the graph's and `LOGSEQ_MCP_FILE_DIRS`
     files: FileTextReader,
-    /// What the background reconciler reports about the semantic index (#788), when semantic search is configured. No tool reads it yet (#789).
-    semantic: Option<Arc<StatusCell>>,
+    /// Semantic search (#789), when it is configured: the status of the background reconciler (#788) and the means to embed a query.
+    /// `None` means the config has no `semantic` section, and `query` on `find_blocks` searches literally and says so.
+    semantic: Option<Arc<SemanticSearch>>,
 }
 
 impl LogseqServer {
@@ -83,14 +84,14 @@ impl LogseqServer {
         self
     }
 
-    /// The same server, told where the semantic index's status is kept (#788). Only set when semantic search is configured.
-    pub fn with_semantic_status(mut self, status: Arc<StatusCell>) -> Self {
-        self.semantic = Some(status);
+    /// The same server, with semantic search (#789). Only set when it is configured: the tool list is the same either way.
+    pub fn with_semantic(mut self, search: Arc<SemanticSearch>) -> Self {
+        self.semantic = Some(search);
         self
     }
 
-    /// The reconciler's status: `None` when semantic search is not configured. The search path (#789) reads coverage and the last-reconciled time from it.
-    pub fn semantic_status(&self) -> Option<&Arc<StatusCell>> {
+    /// Semantic search: `None` when it is not configured.
+    pub fn semantic(&self) -> Option<&Arc<SemanticSearch>> {
         self.semantic.as_ref()
     }
 
@@ -101,7 +102,7 @@ impl LogseqServer {
     }
 
     async fn dispatch(&self, request: CallToolRequestParams) -> CallToolResult {
-        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, &self.files, request.arguments).await {
+        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, &self.files, self.semantic.as_deref(), request.arguments).await {
             Some(outcome) => into_result(outcome),
             None => error_result(&format!("Unknown tool: {}", request.name)),
         }
@@ -209,6 +210,11 @@ mod tests {
     /// Runs the server over an in-memory pipe and sends it raw JSON-RPC lines, so the test sees
     /// what a client sees on stdio. `api_url` should be [`closed_port_url`]: nothing reaches LogSeq.
     async fn exchange(api_url: &str, requests: &[Value]) -> Vec<Value> {
+        exchange_with(api_url, None, requests).await
+    }
+
+    /// [`exchange`] with semantic search set, as `main` sets it when the config has a `semantic` section.
+    async fn exchange_with(api_url: &str, semantic: Option<Arc<SemanticSearch>>, requests: &[Value]) -> Vec<Value> {
         let client = LogseqClient::new(&Config {
             api_url: api_url.into(),
             auth_token: "unused".into(),
@@ -219,7 +225,12 @@ mod tests {
         let (server_io, client_io) = tokio::io::duplex(1 << 16);
         let (server_read, server_write) = tokio::io::split(server_io);
         let running = tokio::spawn(async move {
-            let service = LogseqServer::new(client, true).serve((server_read, server_write)).await.unwrap();
+            let server = LogseqServer::new(client, true);
+            let server = match semantic {
+                Some(search) => server.with_semantic(search),
+                None => server,
+            };
+            let service = server.serve((server_read, server_write)).await.unwrap();
             let _ = service.waiting().await;
         });
         let (client_read, mut client_write) = tokio::io::split(client_io);
@@ -251,6 +262,37 @@ mod tests {
     }
 
     const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+
+    /// ADR-0040 point 6: the input schema, and so the list, is the same whether or not semantic search is configured (#789), and so are the
+    /// guide and the instructions, which quote it. A model's tool list must never depend on the user's setup.
+    #[tokio::test]
+    async fn the_tool_list_the_guide_and_the_instructions_are_identical_with_and_without_semantic_search() {
+        use crate::semantic::config::SemanticConfig;
+        use crate::semantic::status::StatusCell;
+        let requests = [
+            initialize(),
+            serde_json::from_str(INITIALIZED).unwrap(),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "logseq://guide"}}),
+        ];
+        let config = SemanticConfig {
+            endpoint: "http://127.0.0.1:1".to_owned(),
+            model: "made-up-model".to_owned(),
+            dimension: Some(8),
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+            batch_size: 32,
+            request_timeout: std::time::Duration::from_secs(1),
+            connect_timeout: std::time::Duration::from_secs(1),
+        };
+        let off = exchange_with(&closed_port_url(), None, &requests).await;
+        let on = exchange_with(&closed_port_url(), Some(Arc::new(SemanticSearch::new(config, Arc::new(StatusCell::new())))), &requests).await;
+        assert_eq!(off[1]["result"], on[1]["result"], "tools/list");
+        assert_eq!(off[2]["result"], on[2]["result"], "the guide");
+        assert_eq!(off[0]["result"]["instructions"], on[0]["result"]["instructions"]);
+        let find = off[1]["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "logseq_find_blocks").unwrap();
+        assert!(find["inputSchema"]["properties"]["query"].is_object(), "`query` is in the schema, configured or not");
+    }
 
     #[tokio::test]
     async fn initialize_reports_the_name_version_and_instructions() {

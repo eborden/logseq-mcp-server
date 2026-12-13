@@ -2,7 +2,7 @@
 //! value) is bound with `:in` (ADR-0013), so nothing the caller sent is part of the query text. The page lookup the
 //! finder also makes is shared: `crate::pages_by_ids`.
 
-use crate::edn::{DatalogInput, DayBound, PageId, Query, ground_ids};
+use crate::edn::{BlockUuid, DatalogInput, DayBound, PageId, Query, ground_ids, ground_uuids};
 use crate::escape::escape_regex;
 use crate::property::PropertyFilter;
 
@@ -93,6 +93,16 @@ pub fn find_blocks(wanted: &Match<'_>) -> Query {
     }
 }
 
+/// The blocks with these uuids, in the shape [`find_blocks`] answers (each with its page's id, name and original name nested). The ranked
+/// hits of a search by meaning are looked up with it (#789): one query for at most 200 uuids, which are `#uuid` literals through
+/// [`ground_uuids`] (a string never matches `:block/uuid`, constraint 7), so nothing a caller sent is part of the text.
+pub fn blocks_by_uuids(uuids: &[BlockUuid]) -> Query {
+    Query {
+        text: format!("[:find (pull ?b [* {{:block/page [:db/id :block/name :block/original-name]}}]) :where {} [?b :block/uuid ?u]]", ground_uuids(uuids, "?u")),
+        inputs: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +174,18 @@ mod tests {
         let inputs: Vec<String> = query.inputs.iter().map(DatalogInput::to_edn).collect();
         assert_eq!(inputs, ["20250101", "20250107", "\"status\"", "\"doing\"", "\"(?i)x\""]);
     }
+    #[test]
+    fn ranked_hits_are_looked_up_by_uuid_literals_and_never_by_string() {
+        let uuids = [BlockUuid::parse("00000000-0000-4000-8000-000000000001").unwrap(), BlockUuid::parse("00000000-0000-4000-8000-000000000002").unwrap()];
+        let query = blocks_by_uuids(&uuids);
+        assert_eq!(
+            query.text,
+            "[:find (pull ?b [* {:block/page [:db/id :block/name :block/original-name]}]) :where \
+             [(ground [#uuid \"00000000-0000-4000-8000-000000000001\" #uuid \"00000000-0000-4000-8000-000000000002\"]) [?u ...]] [?b :block/uuid ?u]]"
+        );
+        assert!(query.inputs.is_empty());
+    }
+
     fn ids(ids: &[i64]) -> Vec<PageId> {
         ids.iter().map(|&id| PageId::new(id).unwrap()).collect()
     }

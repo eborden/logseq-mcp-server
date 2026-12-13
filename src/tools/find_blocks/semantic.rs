@@ -1,0 +1,176 @@
+//! `query` on `logseq_find_blocks` (#789, ADR-0040 point 6): the blocks that match the other filters, ranked by how near their chunk is to
+//! the meaning of the query, or, when that can't be done, the literal search with a warning that says why.
+//!
+//! **Filter, then rank.** The other filters (`page`, `links_to`, `property` with `value`, a period) are applied first, by the one
+//! query a literal search makes, and the ranking runs over exactly the blocks they leave: the index is asked for the chunks anchored at those
+//! blocks, so the set a hit comes from is the set the filters name, and no hit is thrown away after the ranking (BR-0006). The other order,
+//! the top K of the whole index and then the filters, would cut a hit that a narrow filter should have kept whenever K nearer blocks sit
+//! outside it, and says nothing. With no other filter the ranking is over the whole index and the hits are looked up by uuid.
+//! The cost is one list of blocks read, as in a literal search, and a bound on it ([`MAX_CANDIDATE_BLOCKS`]): past it the search is literal and says so.
+//!
+//! **What is cut, and is said.** A ranking is the [`RANK_K`] nearest chunks, so it lists at most that many blocks (several chunks can
+//! be one block). `meta.ranking` carries `k`, `ranked`, `candidates` (the blocks the filters left, when there are filters) and the index's
+//! coverage and age, and `ranking_limited` says when blocks were left unlisted because of the cap (K nearest chunks, or the scan limit).
+//! `index_partial` says when the index is not the whole graph, `index_stale` when a ranked block is gone from the graph. A hit is the block a
+//! chunk starts at (a chunk is a block's subtree, or small siblings together, `chunker.rs`), so with filters only a block that matches them
+//! and starts a chunk can be listed, and a block inside a larger chunk is not: `candidates` against `ranked` shows the gap.
+//!
+//! **Calls.** The literal search's one query is the filtered list when there are filters, or the lookup of the ranked hits when there are none;
+//! nothing else is asked of LogSeq (the index's place and graph were published by the reconciler). `include_context` adds its one page lookup as before.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Value, json};
+
+use crate::client::LogseqClient;
+use crate::dates::Clock;
+use crate::edn::BlockUuid;
+use crate::errors::ToolError;
+use crate::meta::ResultWarning;
+use crate::semantic::search::{Cause, Fallback, LIMITED_CODE, RANK_K, Ready, STALE_INDEX_CODE, SemanticSearch, partial_warning};
+use crate::semantic::status::State;
+use crate::semantic::store::MAX_CANDIDATE_BLOCKS;
+
+use super::{Filters, find, queries, wire};
+
+/// What a search by meaning came to.
+pub(super) enum Outcome {
+    /// Blocks in order of relevance, with what the result says about the ranking.
+    Ranked(Ranked),
+    /// LogSeq answered `null` to the block lookup: the search was not answered (BR-0011), which is not "no block is near".
+    Unanswered,
+    /// Semantic search could not run, and the literal search must: this is the warning that says why.
+    Literal(ResultWarning),
+}
+
+/// A ranking.
+pub(super) struct Ranked {
+    /// The blocks, nearest first.
+    pub blocks: Vec<Value>,
+    /// What the result says about the ranking and the index, besides `meta.ranking`.
+    pub warnings: Vec<ResultWarning>,
+    /// `meta.ranking`.
+    pub ranking: Value,
+}
+
+/// The ranking of `filters.query` over the blocks the other filters leave. `filters` has its pages resolved and no `text`.
+pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>, query: &str, filters: &Filters, clock: Clock) -> Result<Outcome, ToolError> {
+    let Some(search) = search else { return Ok(Outcome::Literal(Fallback::not_configured().warning())) };
+    let ready = match search.prepare(query).await {
+        Ok(ready) => ready,
+        Err(fallback) => return Ok(Outcome::Literal(fallback.warning())),
+    };
+
+    // The blocks the other filters leave, in hand with their entities, so no second lookup is needed
+    let mut candidates: Option<Vec<Value>> = None;
+    if filters.has_other_filters() {
+        let Some(found) = find(client, filters).await? else { return Ok(Outcome::Unanswered) };
+        candidates = Some(found);
+    }
+    let candidate_uuids: Option<Vec<BlockUuid>> = candidates.as_ref().map(|blocks| blocks.iter().filter_map(uuid_of).collect());
+    if let Some(uuids) = &candidate_uuids {
+        if uuids.len() > MAX_CANDIDATE_BLOCKS {
+            return Ok(Outcome::Literal(Fallback::new(Cause::TooManyCandidates(uuids.len()), ready.status.clone()).warning()));
+        }
+    }
+    let candidate_count = candidates.as_ref().map(Vec::len);
+
+    let top = if candidate_uuids.as_ref().is_some_and(Vec::is_empty) {
+        None
+    } else {
+        match ready.rank(candidate_uuids).await {
+            Ok(top) => Some(top),
+            Err(fallback) => return Ok(Outcome::Literal(fallback.warning())),
+        }
+    };
+
+    // Best chunk of each block, nearest first: a block anchors several chunks
+    let (mut order, mut seen) = (Vec::new(), HashSet::new());
+    let (chunks, complete) = top.as_ref().map_or((0, true), |top| (top.hits.len(), top.complete));
+    for hit in top.iter().flat_map(|top| &top.hits) {
+        if seen.insert(hit.block.as_str().to_owned()) {
+            order.push(hit.block.clone());
+        }
+    }
+
+    let (blocks, gone) = match candidates {
+        Some(found) => {
+            let mut by_uuid: HashMap<String, Value> = found.into_iter().filter_map(|block| Some((uuid_of(&block)?.as_str().to_owned(), block))).collect();
+            (order.iter().filter_map(|uuid| by_uuid.remove(uuid.as_str())).collect::<Vec<_>>(), 0)
+        }
+        None => match lookup(client, &order).await? {
+            Some(found) => {
+                let gone = order.len() - found.len();
+                (found, gone)
+            }
+            None => return Ok(Outcome::Unanswered),
+        },
+    };
+
+    let mut warnings = Vec::new();
+    if ready.is_partial() {
+        warnings.push(partial_warning(&ready));
+    }
+    let mut unlisted = Vec::new();
+    if chunks >= RANK_K {
+        unlisted.push(format!("only the {RANK_K} nearest chunks are ranked, so less near blocks are not listed"));
+    }
+    if !complete {
+        unlisted.push("the scan of the index stopped at its limit, so a nearer block may exist past it".to_owned());
+    }
+    if !unlisted.is_empty() {
+        warnings.push(ResultWarning::new(LIMITED_CODE, format!("The ranking does not list every block it could: {}. No parameter raises this; narrow with `page`, `links_to` or a period to rank fewer blocks.", unlisted.join("; "))));
+    }
+    if gone > 0 {
+        warnings.push(ResultWarning::new(
+            STALE_INDEX_CODE,
+            format!("{gone} of the {} ranked blocks are no longer in the graph (the index is older than the graph, or LogSeq has another graph open) and were left out. Repeat the call later, or search with `text`.", order.len()),
+        ));
+    }
+    let ranking = ranking_object(&ready, blocks.len(), candidate_count, clock);
+    Ok(Outcome::Ranked(Ranked { blocks, warnings, ranking }))
+}
+
+/// `meta.ranking`: that the list is ranked by relevance, over how many, and what the index held and how old it was.
+fn ranking_object(ready: &Ready, ranked: usize, candidates: Option<usize>, clock: Clock) -> Value {
+    let mut index = serde_json::Map::new();
+    index.insert("state".into(), json!(match ready.status.state {
+        State::Indexing => "indexing",
+        State::OtherWriter => "kept by another server",
+        _ => "idle",
+    }));
+    index.insert("pagesIndexed".into(), json!(ready.coverage.pages));
+    if let Some(total) = ready.status.pages_total {
+        index.insert("pagesCounted".into(), json!(total));
+    }
+    index.insert("chunks".into(), json!(ready.coverage.chunks));
+    // Never "fresh": how long since the last pass finished, which is what a reader can judge it by (ADR-0040, Consequences)
+    index.insert("ageSeconds".into(), ready.coverage.last_reconciled_ms.map_or(Value::Null, |at| json!((clock.now_ms() - at).max(0) / 1000)));
+    let mut object = serde_json::Map::new();
+    object.insert("by".into(), json!("relevance"));
+    object.insert("k".into(), json!(RANK_K));
+    object.insert("ranked".into(), json!(ranked));
+    if let Some(candidates) = candidates {
+        object.insert("candidates".into(), json!(candidates));
+    }
+    object.insert("index".into(), Value::Object(index));
+    Value::Object(object)
+}
+
+/// The blocks of the ranked hits, nearest first, as found in the graph: one query. `None` when LogSeq answers `null`. A block the graph
+/// no longer has is left out, and the caller counts it.
+async fn lookup(client: &LogseqClient, order: &[BlockUuid]) -> Result<Option<Vec<Value>>, ToolError> {
+    if order.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let query = queries::blocks_by_uuids(order);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    let Some(found) = wire::hits(&answer, false)? else { return Ok(None) };
+    let mut by_uuid: HashMap<String, Value> = found.into_iter().filter_map(|block| Some((uuid_of(&block)?.as_str().to_owned(), block))).collect();
+    Ok(Some(order.iter().filter_map(|uuid| by_uuid.remove(uuid.as_str())).collect()))
+}
+
+/// A block's uuid, if it has one that is well formed.
+fn uuid_of(block: &Value) -> Option<BlockUuid> {
+    block.get("uuid").and_then(Value::as_str).and_then(|uuid| BlockUuid::parse(uuid).ok())
+}

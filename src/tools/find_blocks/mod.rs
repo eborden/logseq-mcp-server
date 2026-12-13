@@ -27,6 +27,7 @@
 
 mod queries;
 pub mod scope;
+mod semantic;
 mod tips;
 mod wire;
 
@@ -52,6 +53,7 @@ use crate::paging::{Cut, PagedCut, Stale, page_of, paged_warning, refuse_with_cu
 use crate::period::{Period, Selection, resolve_period};
 use crate::property::{PropertyFilter, property_filter};
 use crate::resolve::RETRY_ADVICE;
+use crate::semantic::search::SemanticSearch;
 use crate::slim::{DEFAULT_SLIM_RESULTS, extract_page_refs, extract_tags, to_slim_block, to_slim_page};
 use crate::snapshots::{Snapshots, resident_weight};
 use crate::tool::{CursorSchema, input_schema, read_only_annotations, success_result};
@@ -77,8 +79,8 @@ const COUNT_CUT: &str = "results_truncated";
 const WHAT: &str = "matching blocks";
 
 /// The tool's description, as `tools/list` carries it (recorded in the `tool-list` golden, ADR-0034).
-const DESCRIPTION: &str = "Find blocks, newest first. Filters AND (one or more): text (substring, case-insensitive); page; links_to (1-5 pages; [[x]] or #x, not plain text); property + value (exact); period on journals (start_date + end_date, last_n days or preset). Pages of limit (max 500); hasMore: send only cursor=nextCursor.\n\n\
-**Can't find:** synonyms, stems, ranged values, or how pages connect (logseq_explore_network).";
+const DESCRIPTION: &str = "Find blocks. Filters AND: text (exact substring, newest first); query (topic or question in plain words, ranked by relevance; not with text; falls back to text with a warning); page; links_to (1-5 pages); property + value; period on journals (start_date + end_date, last_n or preset). hasMore: send only cursor=nextCursor.\n\n\
+**Can't find:** ranged values, how pages connect (logseq_explore_network).";
 
 fn default_limit() -> u64 {
     DEFAULT_FIND_LIMIT
@@ -94,6 +96,8 @@ fn default_slim_results() -> bool {
 pub struct Args {
     /// Text to find in block content (case-insensitive, literal)
     pub text: Option<String>,
+    /// Topic or question in plain words, ranked by meaning, for when the exact wording is unknown. Not with text
+    pub query: Option<String>,
     /// Only blocks on this page and its aliases (page name, alias or ISO date)
     pub page: Option<String>,
     /// Only blocks that link to every one of these pages, under any of their names: [[x]], #x and #[[x]] count, plain text does not (1 to 5 page names, aliases or ISO dates)
@@ -140,6 +144,8 @@ fn saturate(count: u64) -> u32 {
 pub struct Filters {
     /// The text to find. An empty `text` is no filter
     pub text: Option<String>,
+    /// The topic or question to rank by meaning (#789). An empty `query` is no filter, and it is never given with a `text`
+    pub query: Option<String>,
     pub property: Option<PropertyFilter>,
     /// The days whose journal pages the blocks must be on
     pub period: Option<Period>,
@@ -154,6 +160,7 @@ impl Filters {
     /// are not resolved yet: that takes calls ([`Filters::scoped`]), and a call that is refused makes none.
     pub fn from_args(args: &Args, today: CalendarDate) -> Result<Filters, InvalidParameter> {
         check_names(args.page.as_deref(), args.links_to.as_deref())?;
+        check_text_or_query(args.text.as_deref(), args.query.as_deref())?;
         let property = property_filter(args.property.as_deref(), args.value.as_ref())?;
         let selection = Selection {
             start_date: args.start_date.map(|day| day.0),
@@ -162,20 +169,21 @@ impl Filters {
             preset: args.preset,
         };
         let names_a_page = args.page.is_some() || args.links_to.is_some();
-        Filters::assemble(args.text.as_deref(), property, resolve_period(selection, today)?, names_a_page)
+        Filters::assemble(args.text.as_deref(), args.query.as_deref(), property, resolve_period(selection, today)?, names_a_page)
     }
 
     /// The filters of a search with no period, from the arguments that name them ([`Filters::from_args`] checks the
     /// same things for a call).
     pub fn parse(text: Option<&str>, property: Option<&str>, value: Option<&Scalar>) -> Result<Filters, InvalidParameter> {
-        Filters::assemble(text, property_filter(property, value)?, None, false)
+        Filters::assemble(text, None, property_filter(property, value)?, None, false)
     }
 
     /// `names_a_page`: the call has a `page` or `links_to`, which are filters of their own (resolved later).
-    fn assemble(text: Option<&str>, property: Option<PropertyFilter>, period: Option<Period>, names_a_page: bool) -> Result<Filters, InvalidParameter> {
-        let sent_empty = text == Some("");
+    fn assemble(text: Option<&str>, query: Option<&str>, property: Option<PropertyFilter>, period: Option<Period>, names_a_page: bool) -> Result<Filters, InvalidParameter> {
+        let sent_empty = text == Some("") && query.is_none_or(str::is_empty);
         let text = text.filter(|text| !text.is_empty()).map(str::to_owned);
-        if text.is_none() && property.is_none() && period.is_none() && !names_a_page {
+        let query = query.filter(|query| !query.trim().is_empty()).map(str::to_owned);
+        if text.is_none() && query.is_none() && property.is_none() && period.is_none() && !names_a_page {
             return Err(InvalidParameter {
                 param: "filters".to_owned(),
                 // a model that sent `text: ""` should learn why that was nothing
@@ -184,7 +192,7 @@ impl Filters {
                 example: Some("text: \"importer\", or links_to: [\"alice\"], or property: \"status\" with value: \"doing\", or last_n: 7".to_owned()),
             });
         }
-        Ok(Filters { text, property, period, scope: Scope::default() })
+        Ok(Filters { text, query, property, period, scope: Scope::default() })
     }
 
     /// These filters with the pages of the call resolved.
@@ -200,6 +208,16 @@ impl Filters {
             page: self.scope.page.is_some(),
             links_to: !self.scope.links_to.is_empty(),
         }
+    }
+
+    /// Whether a filter besides `query` is given: the search has blocks to narrow to before it ranks.
+    fn has_other_filters(&self) -> bool {
+        self.property.is_some() || self.period.is_some() || self.scope.page.is_some() || !self.scope.links_to.is_empty()
+    }
+
+    /// The search that stands in for a `query` that can't be ranked: the same filters, with the query as the literal `text`.
+    fn as_literal(&self) -> Filters {
+        Filters { text: self.query.clone(), query: None, ..self.clone() }
     }
 
     fn matching(&self) -> Match<'_> {
@@ -220,6 +238,9 @@ impl Filters {
         if let Some(text) = &self.text {
             parts.push(format!("contain {}", json!(text)));
         }
+        if let Some(query) = &self.query {
+            parts.push(format!("are about {}", json!(query)));
+        }
         if let Some(page) = &self.scope.page {
             parts.push(format!("sit on the page {}", json!(page.asked)));
         }
@@ -234,6 +255,21 @@ impl Filters {
         }
         parts.join(" and ")
     }
+}
+
+/// `text` and `query` are two ways to find blocks, an exact phrase and a meaning, and a call has one of them (#789): a call that sends both is
+/// refused naming both, before any call. An empty `text` is none (it filters nothing).
+fn check_text_or_query(text: Option<&str>, query: Option<&str>) -> Result<(), InvalidParameter> {
+    let given = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
+    if given(text) && given(query) {
+        return Err(InvalidParameter {
+            param: "text and query".to_owned(),
+            value: "both given".to_owned(),
+            expected: "one of them: text finds an exact phrase (case-insensitive, newest first), query ranks blocks by meaning when the wording is unknown".to_owned(),
+            example: Some("text: \"importer\", or query: \"why did the import fail\"".to_owned()),
+        });
+    }
+    Ok(())
 }
 
 /// The tool as `tools/list` shows it.
@@ -287,6 +323,7 @@ fn stored_arguments(args: &Args, filters: &Filters) -> Map<String, Value> {
         }
     };
     put("text", args.text.as_ref().map(|text| json!(text)));
+    put("query", args.query.as_ref().map(|query| json!(query)));
     put("page", args.page.as_ref().map(|page| json!(page)));
     put("links_to", args.links_to.as_ref().map(|names| json!(names)));
     put("property", args.property.as_ref().map(|property| json!(property)));
@@ -316,6 +353,10 @@ struct Listing {
     notes: Notes,
     /// What the blocks were asked to be ([`Filters::describe`]), for the warning of a search that was not answered
     asked: String,
+    /// The text the blocks were searched for literally: the `text`, or the `query` of a search that fell back to it (#789)
+    searched_text: Option<String>,
+    /// `meta.ranking` when the list is ranked by relevance (#789). Such a list is not newest first, so a cursor resumes by the anchor's place in it
+    ranking: Option<Value>,
 }
 
 impl Listing {
@@ -334,6 +375,19 @@ impl Listing {
 /// position says, if the last hit the page before sent is just before it, and otherwise right after that hit in block
 /// order, with a `cursor_stale` warning (BR-0006).
 pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, tips_enabled, clock, snapshots, None, arguments).await
+}
+
+/// [`call`] with semantic search (#789): a `query` is ranked by meaning when `semantic` can do it, and is searched literally, with a warning
+/// that says why, when it can't (`None` is a server with no `semantic` section).
+pub async fn call_with(
+    client: &LogseqClient,
+    tips_enabled: bool,
+    clock: Clock,
+    snapshots: &Snapshots,
+    semantic: Option<&SemanticSearch>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let asked = parse_args::<Args>(arguments.as_ref())?;
     let now = Instant::now();
     let (args, resume) = match asked.cursor.clone() {
@@ -350,7 +404,7 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snaps
         Some(resume) => resume.cursor.args.clone(),
         None => stored_arguments(&args, &filters),
     };
-    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || listing_of(client, &args, &filters)).await?;
+    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || listing_of(client, &args, &filters, semantic, clock)).await?;
     let listing = &*served.list;
     let first_page = resume.is_none();
     let Some(matches) = &listing.matches else {
@@ -364,7 +418,15 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snaps
         Some(resume) => {
             // The list is newest first, so the hits after the anchor are the first ones with a lower id: found by key,
             // which holds when the list gained a newer hit, or lost the anchor itself, since the last page
-            let resumed = resume_at(total, resume.at, |at| block_id(&matches[at]) == resume.anchor, || Some(matches.partition_point(|block| block_id(block) >= resume.anchor)));
+            // A ranked list has no key order to search by, so the anchor is looked for by its place; a newest-first list is found by key
+            let after_anchor = || {
+                if listing.ranking.is_some() {
+                    matches.iter().position(|block| block_id(block) == resume.anchor).map(|at| at + 1)
+                } else {
+                    Some(matches.partition_point(|block| block_id(block) >= resume.anchor))
+                }
+            };
+            let resumed = resume_at(total, resume.at, |at| block_id(&matches[at]) == resume.anchor, after_anchor);
             (resumed.start, resumed.stale)
         }
     };
@@ -385,7 +447,8 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snaps
         slim_results: args.slim_results,
         context_missing,
         others: Others { property: filters.property.is_some(), period: filters.period.is_some(), page: args.page.is_some(), links_to: args.links_to.is_some() },
-        text: filters.text.clone(),
+        text: listing.searched_text.clone(),
+        ranking: listing.ranking.clone(),
         tips_enabled,
         token: Some(Token { args: stored.clone(), key: served.key }),
     };
@@ -400,15 +463,30 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snaps
 
 /// The list of a first call, or of a cursor whose snapshot is gone: the pages named are resolved, then the one search
 /// runs. These are the first page's calls and no more, so no call ceiling rises (ADR-0038).
-async fn listing_of(client: &LogseqClient, args: &Args, filters: &Filters) -> Result<Listing, ToolError> {
+async fn listing_of(client: &LogseqClient, args: &Args, filters: &Filters, semantic: Option<&SemanticSearch>, clock: Clock) -> Result<Listing, ToolError> {
     // The pages, resolved after every argument is checked, so a refusal makes no call
     let scope = resolve_scope(client, args.page.as_deref(), args.links_to.as_deref().unwrap_or_default()).await?;
-    read_listing(client, &filters.clone().scoped(scope)).await
+    let filters = filters.clone().scoped(scope);
+    let Some(query) = filters.query.as_deref() else { return read_listing(client, &filters).await };
+    match semantic::rank(client, semantic, query, &filters, clock).await? {
+        semantic::Outcome::Ranked(ranked) => {
+            let mut notes = filters.scope.notes.clone();
+            notes.warnings.extend(ranked.warnings);
+            Ok(Listing { matches: Some(ranked.blocks), notes, asked: filters.describe(), searched_text: None, ranking: Some(ranked.ranking) })
+        }
+        semantic::Outcome::Unanswered => Ok(Listing { matches: None, notes: filters.scope.notes.clone(), asked: filters.describe(), searched_text: None, ranking: None }),
+        // The search that can still run is run, and the warning says what was done instead and why (BR-0003, BR-0006)
+        semantic::Outcome::Literal(warning) => {
+            let mut listing = read_listing(client, &filters.as_literal()).await?;
+            listing.notes.warnings.push(warning);
+            Ok(listing)
+        }
+    }
 }
 
 /// The one search, with the pages of `filters` resolved.
 async fn read_listing(client: &LogseqClient, filters: &Filters) -> Result<Listing, ToolError> {
-    Ok(Listing { matches: find(client, filters).await?, notes: filters.scope.notes.clone(), asked: filters.describe() })
+    Ok(Listing { matches: find(client, filters).await?, notes: filters.scope.notes.clone(), asked: filters.describe(), searched_text: filters.text.clone(), ranking: None })
 }
 
 /// The two content blocks of a search LogSeq did not answer: `[]` and the warning, which is no `howToFetchAll`, so
@@ -417,7 +495,7 @@ fn unavailable_texts(listing: &Listing, first_page: bool) -> (String, String) {
     let meta = unavailable_meta(listing);
     (
         "[]".to_owned(),
-        json!({ "meta": meta_object(&listing.notes, first_page, &meta, &[]) }).to_string(),
+        json!({ "meta": meta_object(&listing.notes, first_page, None, &meta, &[]) }).to_string(),
     )
 }
 
@@ -430,11 +508,13 @@ fn unavailable_meta(listing: &Listing) -> ResultMeta {
 /// The `meta` object: how the pages were read (`resolvedFrom`, `resolvedAliases`) first, then what must not be missed
 /// (`hasMore`, `nextCursor`, `warnings`, `totals`), then the tips (BR-0013). How the pages were read is said on the
 /// first page only: it describes the request, which the pages after it carry in the cursor.
-fn meta_object(notes: &Notes, first_page: bool, meta: &ResultMeta, tips: &[String]) -> Map<String, Value> {
+fn meta_object(notes: &Notes, first_page: bool, ranking: Option<&Value>, meta: &ResultMeta, tips: &[String]) -> Map<String, Value> {
     let mut object = Map::new();
     if first_page {
         object.extend(notes.resolved_from_value().map(|from| ("resolvedFrom".to_owned(), from)));
         object.extend(notes.resolved_aliases_value().map(|aliases| ("resolvedAliases".to_owned(), aliases)));
+        // That the list is ranked by relevance, and how much of the index it rests on: said on the first page, as the request is
+        object.extend(ranking.map(|ranking| ("ranking".to_owned(), ranking.clone())));
     }
     let Value::Object(counted) = serde_json::to_value(meta).expect("a result meta serializes") else { unreachable!("a result meta is an object") };
     object.extend(counted);
@@ -473,6 +553,8 @@ struct View {
     /// The filters besides `text`, for the tip of a miss
     others: Others,
     text: Option<String>,
+    /// `meta.ranking` of a list ranked by relevance
+    ranking: Option<Value>,
     tips_enabled: bool,
     /// What the next page's cursor carries. None for the library function, which has no snapshots to name
     token: Option<Token>,
@@ -572,7 +654,7 @@ impl View {
         let sent = &self.results[..kept];
         let tips = if self.tips_enabled { find_tips(self.text.as_deref(), self.others, sent, Some(self.total)) } else { Vec::new() };
         let meta = self.meta(kept, cut);
-        (serde_json::to_string(sent).expect("results serialize"), json!({ "meta": meta_object(&self.notes, self.first_page, &meta, &tips) }).to_string())
+        (serde_json::to_string(sent).expect("results serialize"), json!({ "meta": meta_object(&self.notes, self.first_page, self.ranking.as_ref(), &meta, &tips) }).to_string())
     }
 }
 
@@ -626,6 +708,7 @@ pub async fn find_blocks_with_meta(client: &LogseqClient, filters: &Filters, lim
         context_missing,
         others: filters.others(),
         text: None,
+        ranking: None,
         tips_enabled: false,
         token: None,
     };
@@ -870,6 +953,7 @@ mod tests {
             context_missing: false,
             others: Others::default(),
             text: Some("x".to_owned()),
+            ranking: None,
             tips_enabled: false,
             token: Some(Token { args: token_args(), key: KEY }),
         }
@@ -1036,7 +1120,7 @@ mod tests {
 
     #[test]
     fn a_search_that_found_nothing_to_read_keeps_its_unavailable_warning_and_no_total() {
-        let listing = Listing { matches: None, notes: Notes::default(), asked: "contain \"x\"".to_owned() };
+        let listing = Listing { matches: None, notes: Notes::default(), asked: "contain \"x\"".to_owned(), searched_text: None, ranking: None };
         let texts = unavailable_texts(&listing, true);
         assert_eq!(texts.0, "[]");
         let meta = meta_of(&texts);
@@ -1129,7 +1213,7 @@ mod tests {
         let plain = meta_of(&view(vec![hit(10)], 1).texts(1, None));
         assert_eq!(plain.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["hasMore", "warnings", "totals"]);
         // a search that was not answered keeps the alias warning beside its own, and claims no total
-        let unanswered = Listing { matches: None, notes: found.notes.clone(), asked: "x".into() };
+        let unanswered = Listing { matches: None, notes: found.notes.clone(), asked: "x".into(), searched_text: None, ranking: None };
         let meta = meta_of(&unavailable_texts(&unanswered, true));
         assert_eq!(meta["warnings"].as_array().unwrap().iter().map(|w| w["code"].as_str().unwrap()).collect::<Vec<_>>(), ["alias_lookup_unavailable", "search_unavailable"]);
         assert_eq!(meta["totals"], json!({}));
@@ -1144,6 +1228,7 @@ mod tests {
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "Text to find in block content (case-insensitive, literal)"},
+                "query": {"type": "string", "description": "Topic or question in plain words, ranked by meaning, for when the exact wording is unknown. Not with text"},
                 "page": {"type": "string", "description": "Only blocks on this page and its aliases (page name, alias or ISO date)"},
                 "links_to": {
                     "type": "array",
@@ -1192,6 +1277,7 @@ mod tests {
             defaults,
             Args {
                 text: None,
+                query: None,
                 page: None,
                 links_to: None,
                 property: None,
@@ -1393,7 +1479,7 @@ mod tests {
     #[test]
     fn a_snapshot_is_declared_at_the_memory_its_matches_take_and_nothing_is_declared_for_no_answer() {
         let block = json!({"id": 1, "uuid": "u", "content": "x"});
-        let listing = Listing { matches: Some(vec![block.clone(), block.clone()]), notes: Notes::default(), asked: String::new() };
+        let listing = Listing { matches: Some(vec![block.clone(), block.clone()]), notes: Notes::default(), asked: String::new(), searched_text: None, ranking: None };
         assert_eq!(listing.weight(), 2 * block.to_string().len() * crate::snapshots::VALUE_RESIDENT_FACTOR);
         assert_eq!(Listing { matches: None, ..listing }.weight(), 0);
     }
@@ -1422,6 +1508,7 @@ mod tests {
             args,
             Args {
                 text: Some("importer".into()),
+                query: None,
                 page: Some("Project Atlas".into()),
                 links_to: Some(vec!["Alice".into(), "Bob".into()]),
                 property: Some("status".into()),

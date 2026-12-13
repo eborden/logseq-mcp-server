@@ -292,12 +292,19 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Find blocks, newest first. Filters AND (one or more): text (substring, case-insensitive); page; links_to (1-5 pages; [[x]] or #x, not plain text); property + value (exact); period on journals (start_date + end_date, last_n days or preset). Pages of limit (max 500); hasMore: send only cursor=nextCursor.\n\n**Can't find:** synonyms, stems, ranged values, or how pages connect (logseq_explore_network).",
+    "description": "Find blocks. Filters AND: text (exact substring, newest first); query (topic or question in plain words, ranked by relevance; not with text; falls back to text with a warning); page; links_to (1-5 pages); property + value; period on journals (start_date + end_date, last_n or preset). hasMore: send only cursor=nextCursor.\n\n**Can't find:** ranged values, how pages connect (logseq_explore_network).",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "text": {
           "description": "Text to find in block content (case-insensitive, literal)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "Topic or question in plain words, ranked by meaning, for when the exact wording is unknown. Not with text",
           "type": [
             "string",
             "null"

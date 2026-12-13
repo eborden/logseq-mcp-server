@@ -190,3 +190,30 @@ describe('find_blocks: text, property and period together', () => {
     });
   });
 });
+
+describe('find_blocks: query without a semantic setup (ADR-0040, #789)', () => {
+  let client: LogseqClient;
+
+  beforeAll(async () => {
+    ({ client } = await connectFixture());
+  });
+
+  it('is searched as the exact phrase, and the warning says it was not configured', async () => {
+    const literal = (await findBlocks(client, { text: 'importer' }, { limit: 100 })) as Hit[];
+    const { results, meta } = await findBlocksWithMeta(client, { query: 'importer' }, { limit: 100 });
+
+    // The fixture server has no `semantic` section: the same blocks, in the same order, as the literal search, never an empty list
+    expect(literal).toHaveLength(11);
+    expect((results as Hit[]).map(hit => hit.id)).toEqual(literal.map(hit => hit.id));
+    expect(meta.warnings).toHaveLength(1);
+    expect(meta.warnings[0].code).toBe('semantic_unavailable');
+    expect(meta.warnings[0].message).toContain('Semantic search is not configured.');
+    expect(meta.warnings[0].message).toContain('`query` was searched literally as the exact phrase instead');
+    expect(meta.ranking).toBeUndefined();
+  });
+
+  it('is refused with text, naming both, and alone with an empty string is no filter', async () => {
+    await expect(findBlocks(client, { text: 'importer', query: 'why did the import fail' })).rejects.toThrow(InvalidParameterError);
+    await expect(findBlocks(client, { query: '' })).rejects.toThrow(InvalidParameterError);
+  });
+});
