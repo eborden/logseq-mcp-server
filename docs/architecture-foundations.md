@@ -107,17 +107,17 @@ Each principle gives the rule, why it matters, how it looks in this repo, and th
 
 **Why.** Every stored copy can drift, and stateful code is hard to test.
 
-**In this repo.** The server holds no state between calls. LogSeq is the single source of truth, so leave it that way. The one exception [ADR-0038 (one-forward-only-cursor-for-paging)](adr/0038-one-forward-only-cursor-for-paging.md) allows is the cursor's snapshot cache: bounded, kept by the server alone and rebuildable, so removing it leaves a correct, slower server. Tool logic that shapes, trims or merges results (slimming, tree building, date handling) belongs in pure functions with unit tests, such as `slim.rs`, `block_tree.rs`, `dates.rs` and `truncation.rs`. Only `client.rs` talks to the network, and the clock and the environment are read once at the edge (`Clock` in `dates.rs`, `Env` in `env.rs`) and passed in, so a test can fix them.
+**In this repo.** The server holds no state between calls. LogSeq is the single source of truth, so leave it that way. The one exception [ADR-0038 (one-forward-only-cursor-for-paging)](adr/0038-one-forward-only-cursor-for-paging.md) allows is the cursor's snapshot cache: bounded, kept by the server alone and rebuildable, so removing it leaves a correct, slower server. The second is the opt-in semantic index of [ADR-0040 (derived-semantic-index-outside-the-graph)](adr/0040-derived-semantic-index-outside-the-graph.md): a file on local disk outside the graph and the repo, written by the server's own process and never by a tool call, with one owner of invalidation (the reconciler) and rebuildable from the graph, and absent unless the user configures it. Its measured reason is that a first search would otherwise wait for the whole graph to be embedded. Tool logic that shapes, trims or merges results (slimming, tree building, date handling) belongs in pure functions with unit tests, such as `slim.rs`, `block_tree.rs`, `dates.rs` and `truncation.rs`. Only `client.rs` talks to the network, and the clock and the environment are read once at the edge (`Clock` in `dates.rs`, `Env` in `env.rs`) and passed in, so a test can fix them.
 
 **Balance.** A cache is allowed when you have a measured reason (call count, latency). It must be clearly separate, have one owner for invalidation and be rebuildable. Removing it should leave a correct, slower server. Don't add one speculatively.
 
 ### 4.5 Keep the server read-only and re-runnable
 
-**Rule.** Every tool call can be repeated safely and the server never writes. See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
+**Rule.** Every tool call can be repeated safely and no tool call writes, and the server writes nothing to the graph. The one file it may write is the opt-in index of ADR-0040. See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
 
 **Why.** MCP clients retry, and LLMs call the same tool twice. A read-only tool makes that harmless.
 
-**In this repo.** No tool keeps state between calls. The snapshot cache of [ADR-0038 (one-forward-only-cursor-for-paging)](adr/0038-one-forward-only-cursor-for-paging.md) is the one exception, and a cursor call is still safe to repeat (BR-0002). If a future tool needs to write to the graph, stop and ask (hard rule 4).
+**In this repo.** No tool keeps state between calls. The snapshot cache of [ADR-0038 (one-forward-only-cursor-for-paging)](adr/0038-one-forward-only-cursor-for-paging.md) is one exception, and the opt-in semantic index of [ADR-0040 (derived-semantic-index-outside-the-graph)](adr/0040-derived-semantic-index-outside-the-graph.md) is the other (a derived cache outside the graph, written by the server's own process, never by a tool call). A call that reads either is still safe to repeat (BR-0002). If a future tool needs to write to the graph, stop and ask (hard rule 4).
 
 ### 4.6 Bound resources and time
 
