@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use logseq_mcp_server::semantic::chunker::{CHUNKER_VERSION, Chunk as TextChunk, ChunkOptions, chunk_page_with};
 use logseq_mcp_server::semantic::embedder::Embedder;
+use logseq_mcp_server::semantic::fusion::RRF_K;
 use logseq_mcp_server::semantic::hash::hash_text;
 use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageRecord, PageSignal, PageUuid, WriterOptions};
 use serde_json::{Value, json};
@@ -136,12 +137,12 @@ pub async fn run_config<E: Embedder + Sync>(embedder: &CachedEmbedder<E>, set: &
         let keyword_keys: Vec<String> = words.hits.iter().map(|hit| format!("{}|{}", hit.block.as_str(), hit.hash.as_str())).collect();
         vector.add(case, &dedupe(&vector_keys));
         keyword_only.add(case, &dedupe(&keyword_keys));
-        fusion.add(case, &dedupe(&fuse(&[vector_keys.clone(), keyword_keys.clone()], 60.0)));
+        fusion.add(case, &dedupe(&fuse(&[vector_keys.clone(), keyword_keys.clone()], RRF_K)));
         // only the best few keyword hits join the fusion, so a query's common words cannot crowd the vector list
-        fusion_top3.add(case, &dedupe(&fuse(&[vector_keys.clone(), keyword_keys.iter().take(3).cloned().collect()], 60.0)));
+        fusion_top3.add(case, &dedupe(&fuse(&[vector_keys.clone(), keyword_keys.iter().take(3).cloned().collect()], RRF_K)));
         // what the server ships: the chunks that hold every word of the query, fused with the nearest (`Ready::rank_blocks`)
         fusion_all.add(case, &dedupe(&shipped_ranking(&reader, &vector_keys, &case.query)?));
-        fusion_heavy.add(case, &dedupe(&fuse(&[vector_keys.clone(), vector_keys, keyword_keys], 60.0)));
+        fusion_heavy.add(case, &dedupe(&fuse(&[vector_keys.clone(), vector_keys, keyword_keys], RRF_K)));
     }
     let coverage = reader.coverage().map_err(|e| e.to_string())?;
     let store_bytes = file_bytes(path.as_path());
@@ -204,6 +205,6 @@ pub async fn run_model<E: Embedder + Sync>(embedder: &CachedEmbedder<E>, sets: &
 /// to the same order (`tests.rs`), and the recall figures are from this copy while the latency figures are from the shipped function.
 pub fn shipped_ranking(reader: &IndexReader, vector_keys: &[String], query: &str) -> Result<Vec<String>, String> {
     let every_word: Vec<String> = reader.keywords_every_word(query, 200).map_err(|e| e.to_string())?.hits.iter().map(|hit| format!("{}|{}", hit.block.as_str(), hit.hash.as_str())).collect();
-    let fused = if every_word.is_empty() { vector_keys.to_vec() } else { fuse(&[vector_keys.to_vec(), every_word], 60.0) };
+    let fused = if every_word.is_empty() { vector_keys.to_vec() } else { fuse(&[vector_keys.to_vec(), every_word], RRF_K) };
     Ok(fused.into_iter().take(200).collect())
 }
