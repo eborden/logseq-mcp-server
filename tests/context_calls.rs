@@ -55,6 +55,34 @@ async fn an_exact_name_costs_three_calls_the_resolver_the_blocks_and_the_linked_
     assert!(!context.has_more());
 }
 
+/// #663 (maintainer decision, option B): the page read is unbounded by design under ADR-0038. The Datalog pull reads every
+/// block on the page in one answer, whatever `max_blocks` is; only the output is paged. This pins that as current
+/// behaviour: if a bound is ever added, it is its own issue and flips these assertions.
+#[tokio::test]
+async fn a_page_of_300_blocks_costs_the_same_three_calls_and_is_pulled_whole_whatever_max_blocks_is() {
+    let answers = || {
+        vec![
+            json!([[page(10, "project atlas", "Project Atlas", json!({})), "name"]]),
+            Value::Array((0..300).map(|n| flat_block(100 + n, 10, "A block")).collect()),
+            json!([]),
+        ]
+    };
+
+    let logseq = mock_logseq(answers()).await;
+    let context = explore_page_context(&client(&logseq), "Project Atlas", Caps { max_blocks: 1, ..Caps::default() }).await.unwrap();
+    assert_eq!(methods(&logseq), [DATALOG, DATALOG, LINKED_REFERENCES]);
+    // one block shown, all 300 counted: the output is paged, the pull is not
+    assert_eq!(context.direct_blocks.len(), 1);
+    assert_eq!(context.totals.blocks, 300);
+    assert_eq!(codes(&context.warnings), ["blocks_truncated"]);
+
+    // a page size past the page changes nothing about the calls
+    let logseq = mock_logseq(answers()).await;
+    let context = explore_page_context(&client(&logseq), "Project Atlas", Caps { max_blocks: 1000, ..Caps::default() }).await.unwrap();
+    assert_eq!(methods(&logseq), [DATALOG, DATALOG, LINKED_REFERENCES]);
+    assert_eq!(context.totals.blocks, 300);
+}
+
 #[tokio::test]
 async fn a_page_with_aliases_adds_the_alias_query_and_reads_the_group_with_datalog_alone() {
     let logseq = mock_logseq(vec![
