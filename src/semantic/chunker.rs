@@ -16,9 +16,12 @@
 //! `#tags` and `((uuid))` stay as written.
 //!
 //! The anchor of a chunk is the uuid of its first block, which is what a result links to. The
-//! pieces of one split block all carry that block's uuid, so a store keys a chunk by
-//! `(block_uuid, piece)`, where `piece` is the 0-based index of the chunk among those of its anchor
-//! (always 0 for a chunk that is not a piece of a split block). Never by the anchor alone.
+//! pieces of one split block all carry that block's uuid, so the anchor alone is not a key. The
+//! index store keys a chunk by `(block_uuid, hash of the chunk's text)` (#786, #788), not by `piece`:
+//! the same block and the same text is the same chunk, so an edit to one piece of a split block
+//! re-embeds that piece and no other, and a chunk whose text did not change keeps its vector when
+//! the pieces before it shift. `piece` (the 0-based index of the chunk among those of its anchor,
+//! always 0 for a chunk that is not a piece of a split block) only orders them.
 //!
 //! Each ancestor's first line repeats in the breadcrumb of every chunk below it, and in the chunk of
 //! its own text. A consumer must not dedupe chunks, or score a result, by substring: the same line is
@@ -26,8 +29,9 @@
 //!
 //! The text of a chunk can be near [`MAX_CHUNK_CHARS`] and still be over the context of a small
 //! embedding model for some scripts (a code point can be several tokens). Whoever sends it to a model
-//! (#788) must send `truncate` explicitly, or treat a context-length error as a failure of that one
-//! chunk, not of the page. The embedder of #796 sends `truncate: false`.
+//! (the reconciler, #788) must send `truncate` explicitly, or treat a context-length error as a failure of that one
+//! chunk, not of the page. The embedder of #796 sends `truncate: false`, and the reconciler finds the chunk a model refuses by halving
+//! the batch and leaves that chunk out, never the page.
 //!
 //! The walk is iterative, and the sizes it decides on are counted once for each subtree, so the work is
 //! linear in the number of blocks and the depth of a page is bounded by memory, not by the call stack.
@@ -101,7 +105,7 @@ impl Drop for Block {
     }
 }
 
-/// A text to embed, and the block a result links to. A store keys it by `(block_uuid, piece)`.
+/// A text to embed, and the block a result links to. The store keys it by `(block_uuid, hash of text)`, not by `piece`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
     pub block_uuid: BlockUuid,
