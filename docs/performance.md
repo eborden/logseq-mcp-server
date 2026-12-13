@@ -38,6 +38,16 @@ The measure scripts drive the Rust server (`--server rust` is the default and th
 
 ---
 
+## The semantic index's reconciler (#788, counted against a mock LogSeq, not measured on a graph)
+
+Not a tool, so it has no row in the table above: it runs once in the background on every boot with a `semantic` section (`docs/configuration.md`). Its LogSeq calls are counted by `tests/semantic_reconcile_calls.rs`, which answers from a made-up graph. The counts do not depend on the size of the graph, except by the batch size:
+
+| Pass | LogSeq calls | Notes |
+|---|---|---|
+| No change | 3 (`getCurrentGraph`, the pages with their file's time, the pages that have text) | Nothing is embedded and nothing is written. A page with text and no file adds 2 (its id, then its blocks) |
+| First index of N pages | 4 + N/20 (rounded up) (the 3 above, one `blocks` query per 20 pages, and one `getCurrentGraph` before the end) | Plus 1 per 200 pages that have text and no file. A mock graph of 2000 pages of 3 chunks: 104 calls, 6000 chunks. The reconciler's own time on that mock (release build, a fake embedder, no pauses) was about 0.3 s; the real time is the endpoint's and LogSeq's, plus the pause of 250 ms between batches (100 batches: 25 s) |
+| One edited page | 4 + 1 (the 3 above, 1 `blocks` query, and `getCurrentGraph` before the end) | One embedding request for the chunks that are new |
+
 ## Performance Benchmarks
 
 Measured numbers are in "Current Implementation Status" above. Regenerate them with:
