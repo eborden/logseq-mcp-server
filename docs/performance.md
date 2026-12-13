@@ -38,15 +38,17 @@ The measure scripts drive the Rust server (`--server rust` is the default and th
 
 ---
 
-## The semantic index's reconciler (#788, counted against a mock LogSeq, not measured on a graph)
+## The semantic index's reconciler (#788, counted against a mock LogSeq, two cases checked on the fixture instance)
 
-Not a tool, so it has no row in the table above: it runs once in the background on every boot with a `semantic` section (`docs/configuration.md`). Its LogSeq calls are counted by `tests/semantic_reconcile_calls.rs`, which answers from a made-up graph. The counts do not depend on the size of the graph, except by the batch size:
+Not a tool, so it has no row in the table above: it runs once in the background on every boot with a `semantic` section (`docs/configuration.md`). Its LogSeq calls are counted by `tests/semantic_reconcile_calls.rs`, which answers from a made-up graph shaped like LogSeq's: today's journal is always there, with no file and one empty block, so it is listed and read on every pass. The counts do not depend on the size of the graph, except by the batch size. `P` is the pages a pass has to look at (changed, new, or told by their content), `M` the pages that have blocks and no file (the journal at least):
 
 | Pass | LogSeq calls | Notes |
 |---|---|---|
-| No change | 3 (`getCurrentGraph`, the pages with their file's time, the pages that have text) | Nothing is embedded and nothing is written. A page with text and no file adds 2 (its id, then its blocks) |
-| First index of N pages | 4 + N/20 (rounded up) (the 3 above, one `blocks` query per 20 pages, and one `getCurrentGraph` before the end) | Plus 1 per 200 pages that have text and no file. A mock graph of 2000 pages of 3 chunks: 104 calls, 6000 chunks. The reconciler's own time on that mock (release build, a fake embedder, no pauses) was about 0.3 s; the real time is the endpoint's and LogSeq's, plus the pause of 250 ms between batches (100 batches: 25 s) |
-| One edited page | 4 + 1 (the 3 above, 1 `blocks` query, and `getCurrentGraph` before the end) | One embedding request for the chunks that are new |
+| No change | 5 (`getCurrentGraph` at boot, the pages with their file's time, the pages that have blocks, the pages with blocks and no file (1 per 200), and their blocks (1 per 20)) | Nothing is embedded and nothing is written, and no graph check is made (nothing is written). Taken on the fixture instance with a fake embedder (155 listed pages, review of #800): 5. The journal is the one page read every pass |
+| First index | 1 + 2 + ceil(M/200) + 2 * ceil(P/20) (the boot's `getCurrentGraph`, the two listings, the ids of the pages with blocks and no file, and for each batch of 20 pages one `blocks` query and one `getCurrentGraph`, asked after the blocks and before anything of the batch is embedded or written, so a graph switched mid-pass stops the pass at the next batch) | 2000 pages of 3 chunks, one of them the journal: 1 + 2 + 1 + 2 * 100 = 204. On a mock (release build, a fake embedder, no pauses) the reconciler's own time for 2000 pages was about 0.3 s, measured before the per-batch check was added (a check is one more small call per batch); the real time is the endpoint's and LogSeq's, plus the pause of 250 ms between batches (100 batches: 25 s) |
+| One edited page that links to no other page | 6 (the 5 above, and one `getCurrentGraph`: the edited page and the journal are one batch, so one `blocks` query serves both) | One embedding request for the chunks that are new |
+| One edited page that links to other pages | 6 for up to 19 more pages in the batch, then 2 more per 20 | LogSeq gives a page a new uuid when a page that references it is edited (live finding, review of #800: one edit moved the uuid of the edited page and of the 3 pages it links to), and the index keys a page by its uuid, so each of those pages is read and written again (their chunks keep their vectors, so nothing extra is embedded). Taken on the fixture instance: 6 calls for a page that links to three others, four pages rewritten in one batch. Bounded by batches of 20 and the pause of 250 ms |
+| The graph answers `[]` while the index holds pages | 3 (the boot's, and the two listings) | The pass stops with the index left alone: `[]` is what LogSeq answers while it loads or re-indexes, not a graph with no pages (a `null` answer stops it too, BR-0011) |
 
 ## Performance Benchmarks
 
