@@ -1,9 +1,13 @@
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use logseq_mcp_server::client::LogseqClient;
 use logseq_mcp_server::config::load_config;
 use logseq_mcp_server::env::Env;
+use logseq_mcp_server::semantic::boot;
+use logseq_mcp_server::semantic::status::StatusCell;
+use logseq_mcp_server::semantic::store::repository_root;
 use logseq_mcp_server::server::LogseqServer;
 use rmcp::ServiceExt;
 
@@ -44,9 +48,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // LOGSEQ_MCP_TIPS wins over the config file's `tips`; a bad value was rejected above
     let tips_enabled = env.tips.tips_enabled(config.tips);
 
-    let server = LogseqServer::new(LogseqClient::new(&config), tips_enabled).with_clock(env.clock).with_file_dirs(&env.file_dirs);
+    let mut server = LogseqServer::new(LogseqClient::new(&config), tips_enabled).with_clock(env.clock).with_file_dirs(&env.file_dirs);
+    // Opt-in (#781): with no `semantic` section there is no status, no task, no file and no call.
+    let semantic = config.semantic.clone().map(|section| (section, Arc::new(StatusCell::new())));
+    if let Some((_, status)) = &semantic {
+        server = server.with_semantic_status(Arc::clone(status));
+    }
     let running = server.serve(rmcp::transport::stdio()).await?;
     eprintln!("LogSeq MCP server running on stdio");
+    // After the handshake, so indexing never delays it. The task is background work and writes nothing to stdout.
+    if let Some((section, status)) = semantic {
+        let start = std::env::current_dir().ok().and_then(|directory| repository_root(&directory));
+        let setup = boot::Setup::new(Arc::new(LogseqClient::new(&config)), env.config_path.as_path().to_path_buf(), start);
+        boot::spawn(section, setup, status);
+    }
     running.waiting().await?;
     Ok(())
 }
