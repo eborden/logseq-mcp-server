@@ -17,6 +17,7 @@
 //! [`RANK_K`] chunks and [`MAX_SCAN_CHUNKS`](super::store::MAX_SCAN_CHUNKS) scanned, and the blocks it may be limited to by
 //! [`MAX_CANDIDATE_BLOCKS`](super::store::MAX_CANDIDATE_BLOCKS).
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use crate::meta::ResultWarning;
 use crate::semantic::chunker::CHUNKER_VERSION;
 use crate::semantic::config::SemanticConfig;
 use crate::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbedder};
+use crate::semantic::fusion::{RRF_K, reciprocal_rank_fusion};
 use crate::semantic::http_embedder::{HttpEmbedder, RetryPolicy};
 use crate::semantic::status::{IndexStatus, PassEnd, State, StatusCell, Unavailable};
 use crate::semantic::store::{Coverage, DEFAULT_BUSY_TIMEOUT, IndexReader, MAX_CANDIDATE_BLOCKS, MAX_TOP_K, Manifest, ManifestField, StoreError, TopK};
@@ -122,7 +124,7 @@ impl SemanticSearch {
         if coverage.chunks == 0 {
             return Err(Fallback::new(Cause::IndexEmpty, status));
         }
-        Ok(Ready { reader, vector, status, coverage })
+        Ok(Ready { reader, vector, query: query.to_owned(), status, coverage })
     }
 
     /// The query's vector and the identity of the embedder that made it, which is what the index must have been built with.
@@ -149,6 +151,8 @@ impl SemanticSearch {
 pub struct Ready {
     reader: IndexReader,
     vector: Vec<f32>,
+    /// The query's words, for the chunks that hold every one of them ([`Ready::rank`]). Kept for the search only: never logged.
+    query: String,
     /// The reconciler's status when the search began.
     pub status: IndexStatus,
     /// What the index held when it was opened, and when it was last reconciled.
@@ -157,7 +161,8 @@ pub struct Ready {
 
 impl Ready {
     /// The [`RANK_K`] chunks nearest the query over the whole index, or over the chunks anchored at `blocks` when given (at most
-    /// [`MAX_CANDIDATE_BLOCKS`](super::store::MAX_CANDIDATE_BLOCKS)). A block with no chunk can't be in the answer.
+    /// [`MAX_CANDIDATE_BLOCKS`](super::store::MAX_CANDIDATE_BLOCKS)). A block with no chunk can't be in the answer. By meaning alone: see
+    /// [`Ready::rank_blocks`] for what the tool lists.
     pub async fn rank(&self, blocks: Option<Vec<BlockUuid>>) -> Result<TopK, Fallback> {
         let ranked = match blocks {
             Some(blocks) => self.reader.top_k_in_blocks_within(STORE_TIMEOUT, self.vector.clone(), RANK_K, blocks).await,
@@ -166,10 +171,61 @@ impl Ready {
         ranked.map_err(|error| Fallback::new(Cause::IndexUnreadable(error), self.status.clone()))
     }
 
+    /// The blocks to list, best first: the chunks [`Ready::rank`] returns, with the chunks that hold **every word** of the query fused in when
+    /// there are any (#790, [`crate::semantic::fusion`]). A query that is an exact token or a short name finds its chunk even where a code
+    /// means nothing to a model, and a question in plain words has no chunk with all its words, so it is ranked by meaning alone. Over `blocks`
+    /// the words' chunks are kept to those anchored at `blocks`, and the list is at most [`RANK_K`] chunks.
+    pub async fn rank_blocks(&self, blocks: Option<Vec<BlockUuid>>) -> Result<Ranking, Fallback> {
+        let within: Option<HashSet<String>> = blocks.as_ref().map(|blocks| blocks.iter().map(|block| block.as_str().to_owned()).collect());
+        let nearest = self.rank(blocks).await?;
+        let words = self
+            .reader
+            .keywords_every_word_within(STORE_TIMEOUT, self.query.clone(), RANK_K)
+            .await
+            .map_err(|error| Fallback::new(Cause::IndexUnreadable(error), self.status.clone()))?;
+
+        // a chunk is its block and the hash of its text
+        let key = |block: &BlockUuid, hash: &crate::semantic::store::ContentHash| (block.as_str().to_owned(), hash.as_str().to_owned());
+        let by_meaning: Vec<(String, String)> = nearest.hits.iter().map(|hit| key(&hit.block, &hit.hash)).collect();
+        let by_words: Vec<(String, String)> = words
+            .hits
+            .iter()
+            .filter(|hit| within.as_ref().is_none_or(|within| within.contains(hit.block.as_str())))
+            .map(|hit| key(&hit.block, &hit.hash))
+            .collect();
+        let keyword_chunks = by_words.len();
+        let fused = if by_words.is_empty() { by_meaning } else { reciprocal_rank_fusion(&[&by_meaning, &by_words], RRF_K) };
+
+        // the best chunk of each block, first: a block anchors several chunks
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        for (block, _) in fused.iter().take(RANK_K) {
+            if seen.insert(block.as_str()) {
+                if let Ok(block) = BlockUuid::parse(block) {
+                    order.push(block);
+                }
+            }
+        }
+        Ok(Ranking { order, chunks: nearest.hits.len(), complete: nearest.complete, keyword_chunks })
+    }
+
     /// Whether the index is not the whole graph as of its last pass: still being built, a pass that stopped, or fewer pages than counted.
     pub fn is_partial(&self) -> bool {
         self.status.state == State::Indexing || matches!(self.status.last_pass, Some(PassEnd::Stopped(_))) || self.status.coverage().is_some_and(|coverage| coverage < 1.0)
     }
+}
+
+/// A ranking of blocks: what [`Ready::rank`] made.
+#[derive(Debug)]
+pub struct Ranking {
+    /// The blocks, best first, each once (the place of its best chunk).
+    pub order: Vec<BlockUuid>,
+    /// The chunks the vector scan returned: [`RANK_K`] means a nearer-than-listed chunk may exist (`ranking_limited`).
+    pub chunks: usize,
+    /// False when the scan stopped at [`MAX_SCAN_CHUNKS`](super::store::MAX_SCAN_CHUNKS).
+    pub complete: bool,
+    /// The chunks that hold every word of the query and were fused in (within the filters); 0 for a question in plain words.
+    pub keyword_chunks: usize,
 }
 
 /// Why a search by meaning can't run.

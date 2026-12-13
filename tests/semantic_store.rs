@@ -238,6 +238,34 @@ async fn the_bounds_on_a_search_refuse_instead_of_cutting() {
 }
 
 #[tokio::test]
+async fn the_chunks_that_hold_every_word_are_a_narrower_search_than_the_keywords() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    for (page, signal, chunks) in [(1, "s1", APPLE_PAGE), (2, "s2", BOAT_PAGE), (3, "s3", MATH_PAGE)] {
+        writer.replace_page(&record(page, signal, chunks).await).unwrap();
+    }
+    let reader = IndexReader::open(&scratch.index(), &manifest(), BUSY).unwrap();
+
+    // some of the words in a chunk is a keyword match and not an every-word one
+    assert_eq!(reader.keywords("apple boat", 10).unwrap().hits.len(), 2);
+    assert_eq!(reader.keywords_every_word("apple boat", 10).unwrap().hits.len(), 0);
+    let found = reader.keywords_every_word("sailed the HARBOUR", 10).unwrap();
+    assert_eq!((found.hits.len(), found.words_ignored), (1, 0));
+    assert_eq!(found.hits[0].page, page_uuid(2));
+    // the words are quoted as for the keywords: an operator is a word the chunk must hold
+    assert_eq!(reader.keywords("\"harbour\" AND (NOT", 10).unwrap().hits.len(), 1);
+    assert_eq!(reader.keywords_every_word("\"harbour\" AND (NOT", 10).unwrap().hits.len(), 0);
+    assert_eq!(reader.keywords_every_word("!!! ...", 10).unwrap().hits.len(), 0);
+    assert!(matches!(reader.keywords_every_word("boat", 0), Err(StoreError::Invalid(_))));
+    // a query some of whose words could not be looked for holds no "every word": it matches nothing and says how many were left out
+    let long = (0..40).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+    let found = reader.keywords_every_word(&long, 5).unwrap();
+    assert_eq!((found.hits.len(), found.words_ignored), (0, 8));
+    let found = reader.keywords_every_word(&format!("boat {}", "x".repeat(65)), 5).unwrap();
+    assert_eq!((found.hits.len(), found.words_ignored), (0, 1));
+}
+
+#[tokio::test]
 async fn a_page_with_a_vector_that_does_not_fit_is_refused_before_anything_is_written() {
     let scratch = Scratch::new();
     let (writer, _) = open(&scratch, &manifest());

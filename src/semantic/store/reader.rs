@@ -69,6 +69,12 @@ impl IndexReader {
         self.snapshot(|connection| read::keywords(connection, text, limit))
     }
 
+    /// A keyword search for the chunks that hold every word of the query, best match first, at most `limit` hits (#790). A query with a word
+    /// the search can't use matches nothing, and `words_ignored` says so.
+    pub fn keywords_every_word(&self, text: &str, limit: usize) -> Result<Keywords, StoreError> {
+        self.snapshot(|connection| read::keywords_every_word(connection, text, limit))
+    }
+
     /// What the index holds, and when it was last reconciled.
     pub fn coverage(&self) -> Result<Coverage, StoreError> {
         self.snapshot(read::coverage)
@@ -95,6 +101,12 @@ impl IndexReader {
     pub async fn keywords_within(&self, timeout: Duration, text: String, limit: usize) -> Result<Keywords, StoreError> {
         let reader = self.clone();
         within(timeout, self.shared.interrupt.clone(), move || reader.keywords(&text, limit)).await
+    }
+
+    /// [`IndexReader::keywords_every_word`] on the blocking pool, interrupted after `timeout`.
+    pub async fn keywords_every_word_within(&self, timeout: Duration, text: String, limit: usize) -> Result<Keywords, StoreError> {
+        let reader = self.clone();
+        within(timeout, self.shared.interrupt.clone(), move || reader.keywords_every_word(&text, limit)).await
     }
 
     /// [`IndexReader::coverage`] on the blocking pool, interrupted after `timeout`.
