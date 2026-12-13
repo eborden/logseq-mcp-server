@@ -10,7 +10,6 @@
 //! - [`chunker`]: the outline-aware chunker, a pure function from a page's block tree to the chunks
 //!   worth embedding.
 //! - [`http_embedder`]: the [`http_embedder::HttpEmbedder`] for an Ollama-compatible endpoint, plain HTTP on this machine only.
-//!
 //! - [`store`]: the index file, one SQLite database of chunk text, vectors and a manifest, with a writer handle for the
 //!   reconciler and a read-only handle for tools (ADR-0040, #786).
 //!
