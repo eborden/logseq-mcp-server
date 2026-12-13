@@ -50,6 +50,74 @@ Not a tool, so it has no row in the table above: it runs once in the background 
 | One edited page that links to other pages | 7 for up to 19 more pages in the batch when pages are removed (6 when nothing is removed), then 2 more per 20 | LogSeq gives a page a new uuid when a page that references it is edited (live finding, review of #800: one edit moved the uuid of the edited page and of the 3 pages it links to), and the index keys a page by its uuid, so each of those pages is read and written again (their chunks keep their vectors, so nothing extra is embedded). Taken on the fixture instance: 6 calls for a page that links to three others, four pages rewritten in one batch, and 7 when the pass also removes pages (an extra `getCurrentGraph` check runs before a removal). Bounded by batches of 20 and the pause of 250 ms |
 | The graph answers `[]` while the index holds pages | 3 (the boot's, and the two listings) | The pass stops with the index left alone: `[]` is what LogSeq answers while it loads or re-indexes, not a graph with no pages (a `null` answer stops it too, BR-0011) |
 
+## Semantic search: the evaluation (#790)
+
+What was measured to set the chunk size, to decide whether keyword search joins the ranking, whether a brute-force scan is enough, and which models to name. Everything below is on **made-up data only**: a generated graph of 2,000 pages (29,259 blocks, outliner-shaped, seeded, `scripts/lib/synthetic-graph.ts`) and the committed fixture graph (154 pages, 1,144 blocks), with the eval set in `tests/data/semantic-eval/` (132 cases on the generated graph, 26 on the fixture, in three kinds: *paraphrase*, a question that shares no content word with its answer; *exact*, a code or a short name; *near-miss*, a question with a right chunk and look-alike distractors). Nothing was read from a personal graph, and the measure script cannot read one.
+
+A **hit** is a ranked chunk on the case's page whose text holds the case's answer. *Recall@k* is the share of cases with a hit in the first `k` blocks listed; *MRR* is the mean of 1 over the rank of the first hit. Machine: Apple M5 Pro, 48 GB, Ollama 0.40.13, the three embedding models that were installed (`nomic-embed-text`, `embeddinggemma-2:270m`, `qwen3-embedding:0.6b`), one run each (Dec 2026). The literal `text` search (a substring of the whole query) scored 0.33 recall@5 on the generated graph (the exact cases only: it finds no paraphrase and no near-miss) and 0.15 on the fixture.
+
+**What the ranking was before, and what it is now.** Before #790 `query` was the nearest chunks by cosine (vector only). It is now the same with the chunks that hold every word of the query fused in. Recall@5, MRR, at the default chunk size (800) with the breadcrumb on:
+
+| Model, prefixes | Generated graph, vector only | Generated graph, shipped | Fixture, vector only | Fixture, shipped |
+|---|---|---|---|---|
+| nomic, documented | 0.48, 0.46 | **0.82, 0.68** | 0.81, 0.66 | **0.85, 0.73** |
+| nomic, none | 0.58, 0.54 | **0.86, 0.76** | 0.89, 0.69 | **0.96, 0.76** |
+| embeddinggemma-2, documented | 0.57, 0.51 | **0.85, 0.73** | 0.89, 0.84 | **0.92, 0.88** |
+| embeddinggemma-2, none | 0.69, 0.58 | **0.91, 0.79** | 0.92, 0.79 | **0.96, 0.84** |
+| qwen3-embedding, documented | 0.63, 0.56 | **0.89, 0.78** | 0.85, 0.61 | **0.92, 0.70** |
+| qwen3-embedding, none | 0.44, 0.37 | **0.80, 0.57** | 0.77, 0.60 | **0.85, 0.70** |
+
+By kind on the generated graph (recall@5, the same three models, documented prefixes): *exact* 0.00, 0.16 and 0.20 by meaning alone and 1.00 for all three when fused; *paraphrase* 0.48, 0.55 and 0.70 and **unchanged** by the fusion; *near-miss* 0.98 to 1.00 and unchanged. Without prefixes the exact cases by meaning alone were 0.16, 0.34 and 0.00. The vectors can't find a code, which is what the words are for, and the fusion costs the paraphrases nothing because a question has no chunk with all its words.
+
+**Fusion the other ways.** The first fusion tried joined the nearest chunks with *every* chunk that holds *any* word of the query (SQLite FTS5 `OR`, ranked by `bm25`, reciprocal rank fusion with `k` 60). It found every exact case (0.98 to 1.00 recall@5) and **lost the paraphrases** (0.55 to 0.39 on the generated graph for `embeddinggemma-2`, 0.70 to 0.50 for `qwen3-embedding`, 0.94 to 0.62 on the fixture), because a common word of a question pulled chunks that had it above the nearest chunk. Keeping only the first 3 chunks of the word list repaired most of the paraphrases on the generated graph (0.50, 0.52 and 0.66 for the three models) but cut recall@1 on the fixture (0.77 to 0.46 for `embeddinggemma-2`), because a chunk with one common word still sat above the nearest. Counting the vectors twice lost the exact cases again (recall@5 0.16, 0.41 and 0.46 against 1.00) and the paraphrases a little (0.43, 0.50 and 0.66). Keeping the chunks that hold **every** word was the one that lost nothing on either graph with any of the three models. The keyword search alone, for contrast: 0.71 recall@5 on the generated graph (the exact and near-miss cases), 0.14 on its paraphrases.
+
+**Chunk size and breadcrumb** (vector only, recall@5, documented prefixes; with the fusion the same order holds, e.g. 0.83, 0.85 and 0.89 for `embeddinggemma-2` on the generated graph):
+
+| Model | Target 400, crumb on / off | Target 800, on / off | Target 1600, on / off |
+|---|---|---|---|
+| nomic, generated graph | 0.48 / 0.47 | 0.48 / 0.47 | 0.48 / 0.48 |
+| embeddinggemma-2, generated graph | 0.53 / 0.48 | 0.57 / 0.52 | 0.63 / 0.59 |
+| qwen3-embedding, generated graph | 0.58 / 0.60 | 0.63 / 0.65 | 0.69 / 0.70 |
+| nomic, fixture | 0.81 / 0.81 | 0.81 / 0.81 | 0.81 / 0.81 |
+| embeddinggemma-2, fixture | 0.89 / 0.89 | 0.89 / 0.89 | 0.89 / 0.89 |
+| qwen3-embedding, fixture | 0.77 / 0.73 | 0.85 / 0.81 | 0.85 / 0.85 |
+
+The chunk counts on the generated graph at 400, 800 and 1600 were 8,155, 4,117 and 2,514 (the fixture's 405, 312 and 280); the average chunk was 299, 519 and 824 characters. A journal day is one chunk at every size.
+
+**Cost of the shipped configuration** (generated graph, 2,000 pages, 4,117 chunks, the reconciler as the server runs it with its default 250 ms pause per batch of 20 pages, a mock LogSeq that answers instantly, one run each):
+
+| Model | First index | No-change pass | Index file | Process memory after indexing (peak after 132 queries) | One query, p50 (p95): embed, then rank | Embedder throughput while indexing |
+|---|---|---|---|---|---|---|
+| nomic-embed-text | 62.5 s | 0.03 s | 15.9 MB | 17.1 MB (18.2) | 19.0 ms (23.8): 12.6 + 6.4 | ~120 chunks/s |
+| embeddinggemma-2:270m | 95.3 s | 0.03 s | 15.9 MB | 17.0 MB (18.3) | 19.7 ms (23.5): 13.2 + 6.5 | ~65 chunks/s |
+| qwen3-embedding:0.6b | 109.4 s | 0.03 s | 18.0 MB | 19.4 MB (20.8) | 34.5 ms (36.9): 25.2 + 9.4 | ~55 chunks/s |
+
+Of the first index, 25 s is the 100 pauses between batches. It made 202 LogSeq calls in the pass (the reconciler table's 204, less the boot's one and the lookup of pages with no file, which this graph has none of), 100 embedding requests, and a no-change pass 2, as the reconciler table says. The memory figure is the harness process's resident size (the reconciler, the store, the HTTP embedder and the search path) and does not hold the mock graph, which runs in a child process, nor the embedding model, which Ollama holds. The "rank" part of a query is the scan, the words search and the fusion.
+
+**Does a brute-force scan do?** Yes. The scan of random unit vectors at 768 dimensions took 4.4 ms at 5,000 chunks, 18 ms at 20,000, 45 ms at 50,000, 88 ms at 100,000 and 219 ms at 250,000 (p50; linear, about 0.9 ms per 1,000 chunks). The store's own cap of 500,000 scanned chunks (`MAX_SCAN_CHUNKS`) would take about 0.45 s, extrapolated and not measured. The keyword search over the same chunks took 2.6 ms at 5,000 and 140 ms at 250,000 (the `OR` form, the one the "any word" fusion would have used; the `AND` form the server runs matches fewer rows). The generated graph of 2,000 pages is about 4,000 chunks, so its scan is about 4 ms, less than the time to embed the query. The index file is about 2.2 MB per 1,000 chunks at 768 dimensions (13 MB at 5,000, 538 MB at 250,000). **No vector extension (`sqlite-vec`) is needed**; ADR-0040 point 4 had left that to this measurement.
+
+### What was decided
+
+- **Chunk size: `TARGET_CHUNK_CHARS` stays 800, `CHUNKER_VERSION` stays 1.** 400 was no better than 800 for any model on either graph. 1,600 gained 0.06 for `embeddinggemma-2` and `qwen3-embedding` and nothing for `nomic` or on the fixture, on the generated graph only, which is within what 44 paraphrase cases can move; and a larger chunk is more likely to contain the answer at all, which this test of a hit can't tell apart from a better ranking (the page-level recall, which does not depend on the chunk's size, moved the same way). A change would rebuild every index. Re-evaluate on a real graph before moving it.
+- **Breadcrumb stays on.** On or off moved recall@5 by 0.05 at most for every model on both graphs, in no consistent direction (on helped `nomic` and `embeddinggemma-2` on the fixture's recall@1 by 0.04, off helped `qwen3-embedding` by 0.12), so the evidence does not call for a change of behaviour.
+- **Fusion ships, with the chunks that hold every word of the query only** (`src/semantic/fusion.rs`, `Ready::rank_blocks`, reciprocal rank fusion, `k` 60, additive: no call, no parameter, no change to `tools/list`, and a result's `meta.ranking.keywordMatches` when a chunk held every word). It raised recall@5 by 0.22 to 0.36 on the generated graph and by 0.03 to 0.08 on the fixture, with every model and with or without prefixes, and lost nothing on either.
+- **Brute-force cosine suffices**, as above; no `sqlite-vec`.
+- **Models:** see `docs/configuration.md`, "Which model, and whether to set prefixes". By meaning alone `embeddinggemma-2:270m` with no prefixes was ahead on the generated graph (recall@5 0.69, against 0.63 for `qwen3-embedding` with its instruction and 0.58 for `nomic-embed-text` with none) and on the fixture (0.92, 0.85, 0.89); with the words fused in the three were level within noise (0.91, 0.89, 0.86 and 0.96, 0.92, 0.96). `nomic-embed-text` was the fastest to index and to answer. The documented prefixes did not help `nomic-embed-text` and `embeddinggemma-2:270m` on the generated graph (they cost 0.10 and 0.12 of recall@5 by meaning alone) and `qwen3-embedding` needs its instruction (0.19). The earlier hand check on 40 cases that found the models tied did not separate them because its set was saturated; this set is not (the best model by meaning alone found 0.69 of 132).
+
+### What this does not show
+
+- **The generated graph is templated text.** Its 44 topics hide among 1,950 pages of look-alike notes, which makes paraphrase recall of 0.5 to 0.7 hard on purpose, so compare rows, not a number with another graph's.
+- **Small sets.** A kind of case has 44 cases on the generated graph (one case is 0.023) and the fixture has 26 (one case is 0.038): read differences of less than 0.08 as ties. No interval was computed.
+- **LogSeq's own time is not in these times.** The mock answers at once. The real first index adds the Datalog queries of `P / 20` batches, and a query adds none (a ranked search makes the calls of a literal one).
+- **Chunk quality beyond "contains the answer"** (how much of a chunk is off topic) was not measured, which is why the chunk-size comparison leans toward large chunks.
+- **A real graph, a real LogSeq and the server end to end** were not run. The harness uses the crate's own chunker, store, reconciler and search path, with a mock LogSeq and the real Ollama.
+- **`embeddinggemma-2:270m`'s prefix form** was taken from its documentation as the author read it and not checked against the model's configuration: its "documented" rows may understate it.
+- One run per cell; the Ollama server and the machine were otherwise idle, not controlled.
+
+**To repeat it:** `npx tsx scripts/measure-semantic.ts` (the models you have installed, about 10 minutes the first time and 2 with the vectors cached in `--out-dir`; `tests/data/semantic-eval/README.md` for the eval set, and `docs/development.md`). It prints aggregates only.
+
+---
+
 ## Performance Benchmarks
 
 Measured numbers are in "Current Implementation Status" above. Regenerate them with:
