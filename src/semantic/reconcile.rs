@@ -28,6 +28,10 @@
 //! - A transient or rate-limited embedder failure is retried with backoff, up to [`Settings::embed_attempts`] on top of the embedder's own. Past that the batch's pages are
 //!   left for the next boot (counted, not hidden), and after [`Settings::max_consecutive_failures`] such failures in a row the pass stops,
 //!   since a dead endpoint would otherwise cost the whole retry budget for every batch.
+//! - A blocks query that LogSeq does not answer in time (after its attempts) is asked again in halves, down to one page, so one page too
+//!   large to read in time costs that page and not the pass: it is counted in [`PassReport::pages_failed`], logged by uuid and left for the next
+//!   boot. Only a timeout is halved; any other failure of LogSeq stops the pass (BR-0003). The halving is bounded: [`Settings::split_budget`]
+//!   timed-out queries are handled per pass, and the next one stops the pass as a timeout does.
 //! - A text the model refuses for good (longer than its context: `truncate` is sent as `false` and the answer is an error, never a cut
 //!   text) is found by splitting the batch in halves, so one bad chunk costs that chunk and not its page or its batch. A page with a
 //!   skipped chunk is stored with a signal and hash that never match, so the next boot looks at it again, and the count is in
@@ -39,7 +43,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -87,6 +91,9 @@ pub struct Settings {
     pub heartbeat: Duration,
     /// The embedding requests spent on finding the chunk a model refuses in one page.
     pub isolate_budget: usize,
+    /// The timed-out blocks queries one pass handles, each by asking for its pages in halves or, for a single page, by giving it up. The next
+    /// one stops the pass as a timeout always did: LogSeq that keeps timing out is down or busy, not holding one large page.
+    pub split_budget: u32,
     /// The pages one pass lists, at most. A graph with more is an error: a pass over a cut list would delete what it did not see.
     pub max_pages: usize,
 }
@@ -105,6 +112,7 @@ impl Default for Settings {
             max_consecutive_failures: 3,
             heartbeat: DEFAULT_LEASE_TTL / 3,
             isolate_budget: 64,
+            split_budget: 64,
             max_pages: MAX_INDEXED_PAGES,
         }
     }
@@ -273,11 +281,13 @@ pub struct Reconciler<E: Embedder> {
     status: Arc<StatusCell>,
     logseq_calls: AtomicU64,
     embed_requests: AtomicU64,
+    /// The timed-out blocks queries handled in this pass, against [`Settings::split_budget`].
+    timeouts_handled: AtomicU32,
 }
 
 impl<E: Embedder + Send + Sync> Reconciler<E> {
     pub fn new(writer: IndexWriter, embedder: Arc<E>, client: Arc<LogseqClient>, settings: Settings, status: Arc<StatusCell>) -> Reconciler<E> {
-        Reconciler { writer, embedder, client, settings, status, logseq_calls: AtomicU64::new(0), embed_requests: AtomicU64::new(0) }
+        Reconciler { writer, embedder, client, settings, status, logseq_calls: AtomicU64::new(0), embed_requests: AtomicU64::new(0), timeouts_handled: AtomicU32::new(0) }
     }
 
     pub fn writer(&self) -> &IndexWriter {
@@ -306,6 +316,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
 
     async fn run(&self) -> Result<PassReport, Stop> {
         let mut report = PassReport::default();
+        self.timeouts_handled.store(0, Ordering::SeqCst);
         let before = self.writer.coverage_within(self.settings.call_timeout).await?;
         self.status.update(|s| {
             s.pages_indexed = before.pages;
@@ -456,8 +467,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
     /// [`Settings::max_consecutive_failures`] batches in a row, after the batch's pages that needed no embedding were written.
     async fn batch(&self, batch: &[Pending], stored: &HashMap<PageUuid, PageEntry>, report: &mut PassReport, consecutive: &mut u32) -> Result<Option<EmbedError>, Stop> {
         let ids: Vec<PageId> = batch.iter().map(|pending| pending.page.id).collect();
-        let answer = self.ask(queries::blocks_of_pages(&ids)).await?;
-        let rows = wire::blocks(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the blocks of the pages"))?;
+        let (rows, unread) = self.blocks_of(&ids).await?;
         let mut by_page: HashMap<i64, Vec<BlockRow>> = HashMap::new();
         for row in rows {
             by_page.entry(row.page).or_default().push(row);
@@ -465,6 +475,12 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
 
         let mut works: Vec<Work> = Vec::new();
         for pending in batch {
+            if unread.contains(&pending.page.id) {
+                // Its blocks were never read, so nothing of the page is known: the index keeps what it held, and the next boot tries again.
+                report.pages_failed += 1;
+                eprintln!("semantic index: page {}: LogSeq did not answer in time for its blocks, even asked for alone, so the page is left for the next boot", pending.page.uuid.as_str());
+                continue;
+            }
             let rows = by_page.remove(&(pending.page.id.get() as i64)).unwrap_or_default();
             let hash = outline::content_hash(&pending.page.title, &rows);
             // A page with a file and no blocks is told by its content too: LogSeq may know the file's time before it has parsed the blocks,
@@ -586,6 +602,34 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         }
         let down = (*consecutive >= self.settings.max_consecutive_failures).then(|| last_error.unwrap_or(EmbedError::Transient("the embedder failed".to_owned())));
         Ok(down)
+    }
+
+    /// The blocks of these pages, and the pages whose blocks LogSeq did not answer for in time. A query that times out (past its attempts) is asked
+    /// again for each half of its pages, down to one page; a page that times out alone is returned in the second part. At most
+    /// [`Settings::split_budget`] timeouts are handled in a pass: the next stops it as a timeout does. Any other failure stops it at once.
+    async fn blocks_of(&self, ids: &[PageId]) -> Result<(Vec<BlockRow>, HashSet<PageId>), Stop> {
+        let mut rows: Vec<BlockRow> = Vec::new();
+        let mut unread: HashSet<PageId> = HashSet::new();
+        let mut asks: Vec<&[PageId]> = vec![ids];
+        while let Some(range) = asks.pop() {
+            match self.ask(queries::blocks_of_pages(range)).await {
+                Ok(answer) => rows.extend(wire::blocks(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the blocks of the pages"))?),
+                Err(Stop::Logseq(LogseqFailure::Timeout)) => {
+                    if self.timeouts_handled.fetch_add(1, Ordering::SeqCst) >= self.settings.split_budget {
+                        return Err(Stop::Logseq(LogseqFailure::Timeout));
+                    }
+                    if let [only] = range {
+                        unread.insert(*only);
+                    } else {
+                        let (first, second) = range.split_at(range.len() / 2);
+                        asks.push(second);
+                        asks.push(first);
+                    }
+                }
+                Err(stop) => return Err(stop),
+            }
+        }
+        Ok((rows, unread))
     }
 
     /// Records one page: its chunks with their vectors, and the signal it was built from.
