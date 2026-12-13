@@ -13,7 +13,7 @@ One contract change, and it is additive (ADR-0039, BR-0004): `logseq_check_links
 ### Added
 
 - `logseq_check_links` takes `before_path` and `after_path`, each exclusive with `before` and `after` (exactly one of each pair). They save the caller from passing a long text through its context twice. A file must be an absolute path to a regular `.md`, `.org` or `.txt` file of at most 50,000 characters, inside the platform temp directory, the current graph's directory (not its `logseq/` folder), or a directory named in the new optional `LOGSEQ_MCP_FILE_DIRS` environment variable (a path list; it only adds directories). The checks and the result are the same as for inline text. `before` and `after` are no longer in the schema's `required` list, so a call with neither of a pair gets the "exactly one of" error instead of "missing" (ADR-0039, #760, #768, #769, #770).
-- A block that lost unfetched children to the depth or size bound in `logseq_get_current` carries `childrenTruncated`, so a parent no longer reads as a leaf (#655). Result changes.
+- A block in `logseq_get_current` whose children were not read carries `childrenTruncated: true`, so a parent no longer reads as a leaf. Without `includeChildren` LogSeq returns a block's children as unfetched tuples and the tool drops them, so the marker now says so; `logseq_get_block` fetches them (#655). Result changes.
 - A body nested too deep to read (about 60 levels) is reported as the depth limit, named, on `logseq_get_page`, `logseq_get_block` and the page resource, not as an invalid body (#665).
 
 ### Changed
@@ -23,9 +23,9 @@ One contract change, and it is additive (ADR-0039, BR-0004): `logseq_check_links
 - `summary.totalBlocks` of `logseq_explore_timeline` counts the same blocks as `totals.blocks`, nested blocks included, in the outline too (#659). Result changes.
 - `logseq_explore_network` counts a page cut at two depths once in `dropped`, and derives `dropped` from the pages still outside the network at the end of the walk, so it no longer overstates (#666). Result changes.
 - `logseq_check_links` counts closed `[[refs]]` in `totals.refsBefore` and `refsAfter`, duplicates included, not raw `[[` openers (#658). Result changes.
-- The Markdown renderer no longer carries a CRLF carriage return into a line, and an ancestor with a blank first line is left out of the `[under: ]` line (#667, part). A value over a narrow count's largest is refused as "at most N" (#667, part). Result changes: one carriage return in four recorded outputs.
+- The Markdown renderer no longer carries a CRLF carriage return into a line, and an ancestor with a blank first line is left out of the `[under: ]` line (#667, part). Result changes: one carriage return in four recorded outputs.
 - `logseq_explore_context` orders a page's blocks in document order before `max_blocks` cuts them, so the cut keeps the page's first N and not an arbitrary N (#652). Result changes.
-- The tag grammar: a `#` inside a word or a URL (`foo#bar`, a fragment, `&#39;`) is not a tag, a tag starts after an opening bracket or quote, trailing sentence punctuation is dropped, and a task priority `[#A]` is no tag (#641, #662).
+- The tag grammar: a `#` inside a word or a URL (`foo#bar`, a fragment, `&#39;`) is not a tag, a tag starts after an opening bracket or quote, trailing sentence punctuation is dropped, and a task priority `[#A]` is no tag (#641, #662). Result changes: a slim block's `tags`, `context.tags` and the topics of the tips change value wherever the old grammar found a tag the new one does not.
 - The timeline range read and the context page read are documented, and pinned by tests, as unbounded by design (#663).
 
 ### Fixed
