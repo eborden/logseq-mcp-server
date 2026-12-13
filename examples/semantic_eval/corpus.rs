@@ -23,6 +23,8 @@ struct PageJson {
 
 #[derive(Deserialize)]
 struct CorpusJson {
+    /// Part of the JSON the script writes; the harness names a graph by its set, so nothing reads it.
+    #[allow(dead_code)]
     name: String,
     pages: Vec<PageJson>,
 }

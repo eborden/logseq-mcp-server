@@ -148,6 +148,9 @@ function checkCases(file: CaseFile, blocks: { page: string; content: string }[],
     const wrong: string[] = [];
     for (const c of cases.filter((x) => x.kind === 'near-miss')) {
       if (c.distractors.length === 0) wrong.push(`${c.id}: no distractor`);
+      // and with its target: a near-miss that shares nothing with the answer is a paraphrase
+      const holder = blocks.find((block) => block.page === c.page && block.content.includes(c.answer));
+      if (!holder || (sharedWords(c.query, holder.content).length < 1 && sharedWords(c.query, c.page).length < 1)) wrong.push(`${c.id}: nothing shared with its target`);
       for (const d of c.distractors) {
         if (sharedWords(c.query, d.answer).length < 1 && sharedWords(c.query, d.page).length < 1) wrong.push(`${c.id}: nothing shared with ${d.page}`);
       }
