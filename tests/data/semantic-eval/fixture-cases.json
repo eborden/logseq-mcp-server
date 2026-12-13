@@ -1,0 +1,248 @@
+{
+ "version": 1,
+ "graph": "fixture",
+ "cases": [
+  {
+   "id": "fx-para-launch",
+   "kind": "paraphrase",
+   "query": "what has to happen before the first public cut of the floor map tool goes out",
+   "page": "project atlas",
+   "answer": "freeze scope, write the release notes, tell [[Bob]]",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-designer",
+   "kind": "paraphrase",
+   "query": "who is responsible for the visual layout of the office map tool",
+   "page": "Alice",
+   "answer": "Alice designs the floor plan view for [[project atlas]].",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-loader",
+   "kind": "paraphrase",
+   "query": "which engineer writes the code that loads the spreadsheets into the map tool",
+   "page": "Bob",
+   "answer": "Bob builds the importer for [[project atlas]].",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-style",
+   "kind": "paraphrase",
+   "query": "how does the designer favour hearing news from colleagues",
+   "page": "Alice",
+   "answer": "She prefers written updates over meetings.",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-nickname",
+   "kind": "paraphrase",
+   "query": "which two initiatives go by the same nickname so searching for it is confusing",
+   "page": "project borealis",
+   "answer": "It shares the alias roadmap with [[project cascade]], so a lookup by that alias is ambiguous.",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-relocation",
+   "kind": "paraphrase",
+   "query": "which effort covers relocating everyone to different premises",
+   "page": "project borealis",
+   "answer": "Project borealis plans the move to the new building.",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-furniture",
+   "kind": "paraphrase",
+   "query": "what furniture purchase is pending for the conference space",
+   "page": "project cascade",
+   "answer": "TODO Order new chairs for the meeting room",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-hardware",
+   "kind": "paraphrase",
+   "query": "which equipment problem upstairs got resolved",
+   "page": "project cascade",
+   "answer": "DONE Fix the printer on the second floor",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-badges",
+   "kind": "paraphrase",
+   "query": "high priority task about entry badges for the premises",
+   "page": "project cascade",
+   "answer": "TODO [#A] Renew the building access cards",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-opening",
+   "kind": "paraphrase",
+   "query": "what did we decide to release initially at the opening session",
+   "page": "Jan 6th, 2025",
+   "answer": "Ship the read-only view first",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-leisure",
+   "kind": "paraphrase",
+   "query": "what outdoor leisure activity did I do at midday",
+   "page": "Jan 2nd, 2025",
+   "answer": "Went [[bird watching]] at lunch.",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-showcase",
+   "kind": "paraphrase",
+   "query": "who presented the data loader across the building levels at the showcase",
+   "page": "Jan 15th, 2025",
+   "answer": "showed the importer on three floors",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-season",
+   "kind": "paraphrase",
+   "query": "which time of year did we select for the relocation",
+   "page": "project borealis/meetings",
+   "answer": "Picked a moving week in spring",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-greenery",
+   "kind": "paraphrase",
+   "query": "which chore involving greenery is due on the twentieth",
+   "page": "schedule cases",
+   "answer": "Water the plants on the balcony",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-membership",
+   "kind": "paraphrase",
+   "query": "which borrowing membership must be extended before the twenty-second",
+   "page": "schedule cases",
+   "answer": "Renew the library card",
+   "distractors": []
+  },
+  {
+   "id": "fx-para-photo",
+   "kind": "paraphrase",
+   "query": "what do I need to snap a picture of prior to erasing it",
+   "page": "deep outline",
+   "answer": "Level 6: photograph the whiteboard before it is wiped",
+   "distractors": []
+  },
+  {
+   "id": "fx-exact-row",
+   "kind": "exact",
+   "query": "Row 046",
+   "page": "quartz outline",
+   "answer": "Row 046 orchid walnut",
+   "distractors": []
+  },
+  {
+   "id": "fx-exact-level",
+   "kind": "exact",
+   "query": "Level 6",
+   "page": "deep outline",
+   "answer": "Level 6: photograph the whiteboard",
+   "distractors": []
+  },
+  {
+   "id": "fx-exact-coffee",
+   "kind": "exact",
+   "query": "coffee machine",
+   "page": "project cascade",
+   "answer": "CANCELED Replace the coffee machine",
+   "distractors": []
+  },
+  {
+   "id": "fx-exact-picnic",
+   "kind": "exact",
+   "query": "summer picnic",
+   "page": "project cascade",
+   "answer": "LATER Plan the summer picnic",
+   "distractors": []
+  },
+  {
+   "id": "fx-near-twoofthree",
+   "kind": "near-miss",
+   "query": "which page says the importer works for two floors out of three",
+   "page": "project atlas/meetings",
+   "answer": "The importer works for two floors out of three",
+   "distractors": [
+    {
+     "page": "Jan 15th, 2025",
+     "answer": "showed the importer on three floors"
+    }
+   ]
+  },
+  {
+   "id": "fx-near-showed",
+   "kind": "near-miss",
+   "query": "who showed the importer on three floors at the demo",
+   "page": "Jan 15th, 2025",
+   "answer": "showed the importer on three floors",
+   "distractors": [
+    {
+     "page": "project atlas/meetings",
+     "answer": "The importer works for two floors out of three"
+    }
+   ]
+  },
+  {
+   "id": "fx-near-van-todo",
+   "kind": "near-miss",
+   "query": "the moving van still has to be booked",
+   "page": "Jan 8th, 2025",
+   "answer": "TODO Book the moving van for [[project borealis]]",
+   "distractors": [
+    {
+     "page": "Jan 15th, 2025",
+     "answer": "DONE Book the moving van for [[project borealis]]"
+    }
+   ]
+  },
+  {
+   "id": "fx-near-design-done",
+   "kind": "near-miss",
+   "query": "finished drafting the importer design for atlas",
+   "page": "Jan 8th, 2025",
+   "answer": "DONE Draft the importer design for [[project atlas]]",
+   "distractors": [
+    {
+     "page": "Jan 2nd, 2025",
+     "answer": "TODO Draft the importer design for [[project atlas]]"
+    },
+    {
+     "page": "Jan 6th, 2025",
+     "answer": "DOING Draft the importer design for [[project atlas]]"
+    }
+   ]
+  },
+  {
+   "id": "fx-near-maintenance",
+   "kind": "near-miss",
+   "query": "weekly review says atlas is in maintenance",
+   "page": "Feb 3rd, 2025",
+   "answer": "[[project atlas]] is in maintenance",
+   "distractors": [
+    {
+     "page": "Jan 10th, 2025",
+     "answer": "[[project atlas]]: importer design done, test plan started"
+    }
+   ]
+  },
+  {
+   "id": "fx-near-owner",
+   "kind": "near-miss",
+   "query": "kickoff note that says who owns the importer",
+   "page": "Jan 6th, 2025",
+   "answer": "[[Bob]] owns the importer",
+   "distractors": [
+    {
+     "page": "Bob",
+     "answer": "Bob builds the importer for [[project atlas]]."
+    }
+   ]
+  }
+ ]
+}
