@@ -13,14 +13,16 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{MockLogseq, client, methods, mock_logseq_answering};
+use common::{MockLogseq, Reply, client, methods, mock_logseq_answering, mock_logseq_replying};
 use logseq_mcp_server::dates::Clock;
 use logseq_mcp_server::semantic::boot::{self, Setup, Start};
 use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
 use logseq_mcp_server::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbedder};
 use logseq_mcp_server::semantic::reconcile::{PassReport, Settings};
+use logseq_mcp_server::client::LogseqClient;
+use logseq_mcp_server::config::Config;
 use logseq_mcp_server::semantic::search::SemanticSearch;
-use logseq_mcp_server::semantic::status::{State, StatusCell, Unavailable};
+use logseq_mcp_server::semantic::status::{PassEnd, State, StatusCell, Unavailable};
 use logseq_mcp_server::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, PathRefusal, StoreError, WriterOptions};
 use serde_json::{Value, json};
 
@@ -51,6 +53,18 @@ struct Graph {
     other_graph_after: Option<usize>,
     /// The n-th `getCurrentGraph` answer takes this long (a LogSeq that is busy).
     slow_graph_call: Option<(usize, Duration)>,
+    /// How the blocks queries fail (a LogSeq that is busy), when they do.
+    stall: Option<Stall>,
+}
+
+/// A blocks query that LogSeq does not answer in time, or answers with an error.
+struct Stall {
+    /// A query for more than this many pages is the one that fails.
+    over: usize,
+    /// A query that asks for any of these pages fails, whatever its size (a page too large to read in time).
+    pages: Vec<i64>,
+    /// Answer with this HTTP status instead of leaving the request unanswered.
+    status: Option<u16>,
 }
 
 fn uuid(n: i64) -> String {
@@ -64,7 +78,7 @@ fn paragraph(label: &str) -> String {
 
 impl Graph {
     fn new(dir: &Path) -> Graph {
-        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None }
+        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None, stall: None }
     }
 
     fn add_page(&mut self, title: &str, file_time: Option<&str>, blocks: &[String]) -> i64 {
@@ -90,6 +104,22 @@ impl Graph {
         let start = query.find("[(ground [").expect("a grounded query") + "[(ground [".len();
         let end = query[start..].find(']').unwrap() + start;
         query[start..end].split(' ').map(|n| n.parse().unwrap()).collect()
+    }
+
+    /// How a mock LogSeq that may stall answers: the blocks queries that match the stall hang (or fail), the rest are answered.
+    fn reply(&mut self, request: &Value) -> Reply {
+        if request["method"] == "logseq.DB.datascriptQuery" {
+            let query = request["args"][0].as_str().unwrap();
+            if query.contains("(pull ?b [") {
+                let ids = Graph::ids_in(query);
+                if let Some(stall) = &self.stall {
+                    if ids.len() > stall.over || ids.iter().any(|id| stall.pages.contains(id)) {
+                        return stall.status.map_or(Reply::Hang, Reply::Status);
+                    }
+                }
+            }
+        }
+        Reply::Answer(self.answer(request))
     }
 
     fn answer(&mut self, request: &Value) -> Value {
@@ -215,6 +245,13 @@ impl Embedder for Recording {
 
 // ---- the world a test runs in ----
 
+#[derive(Clone, Copy)]
+enum Mock {
+    Plain,
+    OwnThread,
+    Stalling,
+}
+
 static COUNT: AtomicU32 = AtomicU32::new(0);
 
 struct World {
@@ -235,15 +272,20 @@ impl Drop for World {
 
 impl World {
     async fn new() -> World {
-        World::build(false).await
+        World::build(Mock::Plain).await
     }
 
     /// The same, with the mock LogSeq on a thread and runtime of its own.
     async fn on_its_own_thread() -> World {
-        World::build(true).await
+        World::build(Mock::OwnThread).await
     }
 
-    async fn build(own_thread: bool) -> World {
+    /// The same, with a mock LogSeq that can leave a blocks query unanswered or answer it with an error (`Graph::stall`).
+    async fn stalling() -> World {
+        World::build(Mock::Stalling).await
+    }
+
+    async fn build(mock: Mock) -> World {
         let root = std::env::temp_dir().join(format!("logseq-mcp-reconcile-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst)));
         let graph_dir = root.join("graph");
         std::fs::create_dir_all(&graph_dir).unwrap();
@@ -251,7 +293,9 @@ impl World {
         let graph_dir = graph_dir.canonicalize().unwrap();
         let graph = Arc::new(Mutex::new(Graph::new(&graph_dir)));
         let seen = Arc::clone(&graph);
-        let logseq = if own_thread {
+        let logseq = if matches!(mock, Mock::Stalling) {
+            mock_logseq_replying(move |request| seen.lock().unwrap().reply(request)).await
+        } else if matches!(mock, Mock::OwnThread) {
             let (sent, received) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -277,6 +321,20 @@ impl World {
     /// One boot of the reconciler with this world's embedder.
     async fn boot(&self) -> Option<PassReport> {
         boot::run_with(Arc::clone(&self.embedder), &self.setup(), &self.status).await
+    }
+
+    /// The setup for a stalling LogSeq: one batch holds `page_batch` pages, and a call is given up on after `timeout_ms`.
+    fn stalling_setup(&self, page_batch: usize, timeout_ms: u64) -> Setup {
+        let mut setup = self.setup();
+        setup.client = Arc::new(LogseqClient::new(&Config { api_url: self.logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(timeout_ms), tips: None, semantic: None }));
+        setup.settings.page_batch = page_batch;
+        setup
+    }
+
+    /// The pages (by id) each blocks query asked for, in the order the queries were made.
+    fn blocks_queries(&self) -> Vec<Vec<i64>> {
+        let queries: Vec<String> = self.logseq.seen.lock().unwrap().iter().filter_map(|call| call["args"][0].as_str().map(str::to_owned)).collect();
+        queries.iter().filter(|q| q.contains("(pull ?b [")).map(|q| Graph::ids_in(q)).collect()
     }
 
     fn manifest(&self) -> Manifest {
@@ -818,6 +876,118 @@ async fn the_lease_is_kept_while_logseq_is_slow_to_answer() {
     let (outcome, stolen) = tokio::join!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status), stealing);
     assert_eq!(stolen, Some(StoreError::LeaseHeld), "a writer that is only waiting on LogSeq keeps its lease");
     assert!(outcome.is_some());
+}
+
+// ---- a blocks query that times out is halved (#803) ----
+
+/// Eight pages with a file and one chunk each, ids 100 to 107.
+fn eight_pages(world: &World) -> Vec<i64> {
+    let mut graph = world.graph.lock().unwrap();
+    (0..8).map(|n| graph.add_page(&format!("Page {n}"), Some(&format!("2025-01-0{}T00:00:00.000Z", n + 1)), &[paragraph(&format!("word{n}"))])).collect()
+}
+
+fn ids(range: std::ops::Range<usize>) -> Vec<i64> {
+    range.map(|n| 100 + n as i64).collect()
+}
+
+#[tokio::test]
+async fn a_batch_that_times_out_is_asked_again_in_halves_until_every_page_is_read() {
+    let world = World::stalling().await;
+    eight_pages(&world);
+    // LogSeq cannot answer a query for more than one page in time (a busy LogSeq, or large pages).
+    world.graph.lock().unwrap().stall = Some(Stall { over: 1, pages: Vec::new(), status: None });
+    let setup = world.stalling_setup(8, 100);
+    let report = boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.expect("the pass finishes");
+    assert_eq!((report.pages_listed, report.pages_written, report.pages_failed), (8, 8, 0));
+    assert_eq!(world.held().0.len(), 8);
+    // The 7 queries for two pages or more each ran out their 3 attempts; the 8 for one page were answered.
+    let queries = world.blocks_queries();
+    assert_eq!(queries.iter().filter(|q| q.len() > 1).count(), 7 * 3, "{queries:?}");
+    assert_eq!(queries.iter().filter(|q| q.len() == 1).count(), 8, "{queries:?}");
+}
+
+#[tokio::test]
+async fn a_page_that_times_out_alone_is_counted_and_left_and_the_rest_of_its_batch_is_written() {
+    let world = World::stalling().await;
+    let pages = eight_pages(&world);
+    let slow = pages[5];
+    world.graph.lock().unwrap().stall = Some(Stall { over: 8, pages: vec![slow], status: None });
+    let setup = world.stalling_setup(8, 100);
+    let report = boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.expect("one page that cannot be read does not stop the pass");
+    assert_eq!((report.pages_listed, report.pages_written, report.pages_failed), (8, 7, 1));
+    let (held, _) = world.held();
+    assert_eq!(held.len(), 7);
+    assert!(!held.contains(&uuid(slow)), "the page that could not be read is not recorded as if it had been");
+    // The halving, exactly: the batch (3 attempts), the half without the page, the half with it (3), its first half (3), the page's neighbour,
+    // the page alone (3), the other half of the half with it.
+    let expected: Vec<Vec<i64>> = [ids(0..8), ids(0..8), ids(0..8), ids(0..4), ids(4..8), ids(4..8), ids(4..8), ids(4..6), ids(4..6), ids(4..6), ids(4..5), ids(5..6), ids(5..6), ids(5..6), ids(6..8)].to_vec();
+    assert_eq!(world.blocks_queries(), expected);
+    // Counted in the status, and the index is not complete for the graph.
+    let status = world.status.snapshot();
+    assert_eq!((status.pages_failed, status.pages_indexed, status.pages_total), (1, 7, Some(8)));
+    assert!(status.coverage().unwrap() < 1.0, "{status:?}");
+
+    // The next boot, with LogSeq answering, finds the page again and writes it.
+    world.graph.lock().unwrap().stall = None;
+    let again = world.boot().await.expect("the next pass");
+    assert_eq!((again.pages_written, again.pages_failed), (1, 0));
+    assert_eq!(world.held().0.len(), 8);
+}
+
+#[tokio::test]
+async fn the_halving_has_a_budget_and_a_pass_that_spends_it_stops_as_a_timeout_does() {
+    let world = World::stalling().await;
+    eight_pages(&world);
+    world.graph.lock().unwrap().stall = Some(Stall { over: 1, pages: Vec::new(), status: None });
+    let mut setup = world.stalling_setup(8, 100);
+    setup.settings.split_budget = 2;
+    assert!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.is_none(), "LogSeq that keeps timing out stops the pass (BR-0003)");
+    // The batch times out (1 handled), its first half times out (2 handled), and that half's first half has no budget left: 3 attempts each.
+    let expected: Vec<Vec<i64>> = [ids(0..8), ids(0..8), ids(0..8), ids(0..4), ids(0..4), ids(0..4), ids(0..2), ids(0..2), ids(0..2)].to_vec();
+    assert_eq!(world.blocks_queries(), expected);
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::LogSeq)));
+    assert_eq!(world.held().0.len(), 0, "nothing of the pages whose blocks were not all read is written");
+}
+
+#[tokio::test]
+async fn only_a_timeout_is_halved_any_other_failure_of_logseq_stops_the_pass_whole() {
+    for (status, attempts) in [(401u16, 1usize), (503, 3)] {
+        let world = World::stalling().await;
+        eight_pages(&world);
+        world.graph.lock().unwrap().stall = Some(Stall { over: 1, pages: Vec::new(), status: Some(status) });
+        let setup = world.stalling_setup(8, 100);
+        assert!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.is_none(), "HTTP {status}");
+        assert_eq!(world.blocks_queries(), vec![ids(0..8); attempts], "HTTP {status}: asked again at most as before, and never in halves");
+        assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::LogSeq)));
+    }
+}
+
+#[tokio::test]
+async fn the_lease_is_kept_while_a_batch_is_retried_and_halved() {
+    let world = World::stalling().await;
+    // Four pages, and LogSeq answers none of the queries for two or more: the batch (3 attempts of 150 ms) and its two halves (the same)
+    // take about 1.4 s, more than four lease terms.
+    {
+        let mut graph = world.graph.lock().unwrap();
+        for n in 0..4 {
+            graph.add_page(&format!("Page {n}"), Some(&format!("2025-01-0{}T00:00:00.000Z", n + 1)), &[paragraph(&format!("word{n}"))]);
+        }
+        graph.stall = Some(Stall { over: 1, pages: Vec::new(), status: None });
+    }
+    let mut setup = world.stalling_setup(4, 150);
+    setup.writer = WriterOptions { lease_ttl: Duration::from_millis(300), clock: Clock::System, ..WriterOptions::default() };
+    setup.settings.heartbeat = Duration::from_millis(50);
+    let manifest = world.manifest();
+    let path = world.index_path();
+    let stealing = async {
+        // While the second half is retried, try to take the lease.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        IndexWriter::open(&path, &manifest, &WriterOptions { lease_ttl: Duration::from_millis(300), ..WriterOptions::default() }).err()
+    };
+    let (outcome, stolen) = tokio::join!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status), stealing);
+    assert_eq!(stolen, Some(StoreError::LeaseHeld), "a writer that is only waiting on LogSeq keeps its lease");
+    let report = outcome.expect("the pass finishes");
+    assert_eq!((report.pages_written, report.pages_failed), (4, 0));
 }
 
 // ---- the index file is deleted under the writer ----
