@@ -335,11 +335,14 @@ async function probeJournalDay(client: LogseqClient) {
  * and its mtime. It leaves block uuids of that page re-parsed, so restart the instance
  * (`stop`, `start` makes a fresh copy) before running the integration tests afterwards.
  *
- * Checked by hand on the same copy, not repeated here (they also write): `Editor.insertBlock`
+ * Checked by hand on the same copy, not repeated here (they also write, or need a typed block or
+ * a restart): `Editor.insertBlock`
  * moves the file's last-modified-at but not the page's `:block/updated-at`, `Editor.updateBlock`
  * moves both; deleting a page file removes the page entity (referenced or not); renaming a file
  * makes the old name disappear and the new name appear with the old last-modified-at (a rename
- * keeps the disk mtime); a new file appears as a page within a few seconds.
+ * keeps the disk mtime); a new file appears as a page within a few seconds; the page that has no
+ * file but one block gets one when that block is typed into (unchecked: see the docs). Never
+ * tried: an edit made while LogSeq is closed.
  */
 async function probeChangeSignals(client: LogseqClient) {
   const query = <T = any>(q: string, ...inputs: unknown[]) =>
@@ -399,10 +402,11 @@ async function probeChangeSignals(client: LogseqClient) {
   const newest = await raw(client, 'logseq.DB.datascriptQuery', [`[:find (count ?p) . :in $ ?since :where [?b :block/content _ ?t] [(> ?t ?since)] [?b :block/page ?p]]`, String(Math.max(0, ...tx.map(([t]) => t)) - 1)]);
   report('a tx-id range query (pages with a block datom at the max tx)', newest);
 
-  // (d) does the HTTP API report changes? Names a change feed would plausibly have; getters only.
+  // (d) does the HTTP API report changes? Names a change feed would plausibly have. Only getters:
+  // `DB.onChanged` and `DB.onBlockChanged` register a listener when they exist, so they are left out.
   console.log('-- HTTP API methods that might report changes (MethodNotExist = absent)');
   const methods = [
-    'logseq.DB.onChanged', 'logseq.DB.onBlockChanged', 'logseq.DB.getChanges', 'logseq.DB.getChangesSince',
+    'logseq.DB.getChanges', 'logseq.DB.getChangesSince',
     'logseq.DB.getTxReport', 'logseq.DB.getLatestTx', 'logseq.DB.getModifiedPages', 'logseq.App.getRecentChanges',
     'logseq.App.getGraphChanges', 'logseq.App.getGraphDigest', 'logseq.Editor.getChangedPages',
     'logseq.Editor.getRecentlyModifiedPages', 'logseq.App.getCurrentGraphRecent', 'logseq.App.getStateFromStore'
@@ -447,8 +451,8 @@ async function probeChangeEdit(
     const [updated, lmt, content] = rows[0] ?? [];
     return { updated, lmt, content: content as string | undefined, tx };
   };
-  const settle = async (path: string, done: (s: Awaited<ReturnType<typeof signals>>) => boolean) => {
-    for (let i = 0; i < 40; i++) {
+  const settle = async (path: string, done: (s: Awaited<ReturnType<typeof signals>>) => boolean, timeoutMs = 10_000) => {
+    for (let i = 0; i < Math.ceil(timeoutMs / 250); i++) {
       const s = await signals(path);
       if (done(s)) return s;
       await new Promise(r => setTimeout(r, 250));
@@ -474,12 +478,13 @@ async function probeChangeEdit(
     console.log(`${'external edit: max tx id of the page blocks moved'.padEnd(58)} ${edited.tx !== start.tx}`);
     console.log(`${'external edit: last-modified-at is the disk mtime'.padEnd(58)} ${Math.abs(lmtMs(edited) - (await stat(file)).mtimeMs) < 2000}`);
 
-    // Same content, new mtime: does the signal move?
+    // Same content, new mtime: does the signal move? Poll up to 15 s (the watcher takes seconds), so
+    // "no" means it did not move in that window, not that the watcher was slow. The next step, an
+    // edit that is picked up, shows the watcher was live.
     const future = new Date(Date.now() + 3_600_000);
     await utimes(file, future, future);
-    await new Promise(r => setTimeout(r, 3000));
-    const touched = await signals(rel);
-    console.log(`${'touch only (same content): last-modified-at moved'.padEnd(58)} ${touched.lmt !== edited.lmt}`);
+    const touched = await settle(rel, s => s.lmt !== edited.lmt, 15_000);
+    console.log(`${'touch only: last-modified-at moved within 15 s'.padEnd(58)} ${touched.lmt !== edited.lmt}`);
 
     // Content change with a past mtime: the signal follows the disk, so it can go backwards
     await writeFile(file, original + '\n- change probe line two\n');
