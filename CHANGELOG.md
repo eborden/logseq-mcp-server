@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note.
 
+## [2.2.0] - 2026-12-12
+
+One contract change, and it is additive (ADR-0039, BR-0004): `logseq_check_links` can read its two texts from files. Nothing else in `tools/list` changed. The rest is fixes to what the tools return, listed by tool. Several fixes change a recorded result, so a caller that pins an exact value (a cut count, a week key) may see a different number. Each such change is marked "result changes" below.
+
+### Added
+
+- `logseq_check_links` takes `before_path` and `after_path`, each exclusive with `before` and `after` (exactly one of each pair). They save the caller from passing a long text through its context twice. A file must be an absolute path to a regular `.md`, `.org` or `.txt` file of at most 50,000 characters, inside the platform temp directory, the current graph's directory (not its `logseq/` folder), or a directory named in the new optional `LOGSEQ_MCP_FILE_DIRS` environment variable (a path list; it only adds directories). The checks and the result are the same as for inline text. `before` and `after` are no longer in the schema's `required` list, so a call with neither of a pair gets the "exactly one of" error instead of "missing" (ADR-0039, #760, #768, #769, #770).
+- A block that lost unfetched children to the depth or size bound in `logseq_get_current` carries `childrenTruncated`, so a parent no longer reads as a leaf (#655). Result changes.
+- A body nested too deep to read (about 60 levels) is reported as the depth limit, named, on `logseq_get_page`, `logseq_get_block` and the page resource, not as an invalid body (#665).
+
+### Changed
+
+- The `concept-linking` and summary skills use `before_path` / `after_path` for the link gate, and the summary skills find open items with `logseq_find_blocks` instead of a shell grep (#758, #770).
+- `logseq_explore_timeline` with `group_by: "week"` uses ISO weeks (Monday to Sunday, 53-week years included) (#660). Result changes: the week keys.
+- `summary.totalBlocks` of `logseq_explore_timeline` counts the same blocks as `totals.blocks`, nested blocks included, in the outline too (#659). Result changes.
+- `logseq_explore_network` counts a page cut at two depths once in `dropped`, and derives `dropped` from the pages still outside the network at the end of the walk, so it no longer overstates (#666). Result changes.
+- `logseq_check_links` counts closed `[[refs]]` in `totals.refsBefore` and `refsAfter`, duplicates included, not raw `[[` openers (#658). Result changes.
+- The Markdown renderer no longer carries a CRLF carriage return into a line, and an ancestor with a blank first line is left out of the `[under: ]` line (#667, part). A value over a narrow count's largest is refused as "at most N" (#667, part). Result changes: one carriage return in four recorded outputs.
+- `logseq_explore_context` orders a page's blocks in document order before `max_blocks` cuts them, so the cut keeps the page's first N and not an arbitrary N (#652). Result changes.
+- The tag grammar: a `#` inside a word or a URL (`foo#bar`, a fragment, `&#39;`) is not a tag, a tag starts after an opening bracket or quote, trailing sentence punctuation is dropped, and a task priority `[#A]` is no tag (#641, #662).
+- The timeline range read and the context page read are documented, and pinned by tests, as unbounded by design (#663).
+
+### Fixed
+
+- `logseq_check_links` skips `[[refs]]` inside code spans and fenced blocks, and requires each `]]` to follow its own `[[`, so mis-ordered brackets no longer pass (#654, #657).
+- `logseq_explore_timeline` in page mode no longer lists a nested block that mentions its own page twice (#653).
+- `logseq_get_block` normalises its `uuid` argument (trim, lowercase) and names the normalised uuid when a block is not found (#664).
+- The block tree roots the blocks of a parent cycle, and keeps a cycle whose blocks have no page, instead of dropping them (#661).
+- A bad `apiUrl` (whitespace, a query or a fragment) or `authToken` is refused when the config loads, not reported later as "LogSeq is not running". The page-name suggestion lookup that runs on a miss propagates a failed page list instead of reading it as no suggestions (#656).
+- The server's runtime is built by hand and gives blocking tasks a short grace period at exit, so a pending file read does not hold the process open (ADR-0039 point 16).
+
 ## [2.1.0] - 2026-10-16
 
 No tool, parameter or result changes. Two protocol-level changes that clients see in `tools/list` and in the list and read results, and one reworded prompt.
@@ -223,6 +254,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[2.2.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/eborden/logseq-mcp-server/compare/v1.0.0...v2.0.0
