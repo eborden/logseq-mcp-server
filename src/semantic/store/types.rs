@@ -218,6 +218,9 @@ pub struct PageEntry {
     pub page: PageUuid,
     pub signal: PageSignal,
     pub content_hash: ContentHash,
+    /// When the page was last written or last found unchanged by the reconciler's content-hash sweep (#802), in milliseconds. The sweep reads
+    /// the pages with the smallest value first. It is the `indexed_at_ms` column: a write sets it, and so does [`super::IndexWriter::touch_pages`].
+    pub checked_at_ms: i64,
 }
 
 /// How an index was opened for writing.

@@ -45,6 +45,7 @@ CREATE TABLE page (
     signal TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     chunk_count INTEGER NOT NULL,
+    -- When the page was written, or last found unchanged by the sweep (#802): the sweep reads the smallest first. Same layout as before the sweep.
     indexed_at_ms INTEGER NOT NULL
 ) WITHOUT ROWID;
 -- id is the rowid FTS5 points at, and unlike an implicit rowid it is kept when the file is vacuumed.

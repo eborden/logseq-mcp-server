@@ -14,7 +14,7 @@ use logseq_mcp_server::edn::BlockUuid;
 use logseq_mcp_server::env::Env;
 use logseq_mcp_server::semantic::embedder::{Embedder, EmbedderIdentity, FakeEmbedder};
 use logseq_mcp_server::semantic::store::{
-    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_TOP_K, Manifest, ManifestField, OpenOutcome, PageRecord, PageSignal,
+    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_TOP_K, MAX_TOUCHED_PAGES, Manifest, ManifestField, OpenOutcome, PageRecord, PageSignal,
     PageUuid, PathRefusal, RebuildReason, SCHEMA_VERSION, StoreError, WriterOptions, default_index_path,
 };
 use rusqlite::Connection;
@@ -869,4 +869,64 @@ async fn a_stored_vector_is_found_by_its_block_and_hash_wherever_it_is_and_a_new
     assert_eq!(writer.stored_vectors_within(Duration::from_secs(5), vec![apple.clone()]).await.unwrap().len(), 1);
     writer.heartbeat_within(Duration::from_secs(5)).await.unwrap();
     assert_eq!(writer.coverage_within(Duration::from_secs(5)).await.unwrap().chunks, 2);
+}
+
+// ---- marking pages as checked (#802) ----
+
+#[tokio::test]
+async fn touching_pages_moves_their_check_time_and_nothing_they_hold() {
+    let scratch = Scratch::new();
+    let (writer, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000)).unwrap();
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    writer.replace_page(&record(2, "s2", BOAT_PAGE).await).unwrap();
+    let before = dump(&scratch);
+    let times = |writer: &IndexWriter| -> Vec<(String, i64)> {
+        let mut entries: Vec<(String, i64)> = writer.indexed_pages().unwrap().into_iter().map(|e| (e.page.as_str().to_owned(), e.checked_at_ms)).collect();
+        entries.sort();
+        entries
+    };
+    assert_eq!(times(&writer), vec![(uuid(1, 1), 1_000), (uuid(1, 2), 1_000)]);
+    drop(writer);
+    let (writer, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(5_000)).unwrap();
+    // A page the index does not hold is skipped, and not counted.
+    assert_eq!(writer.touch_pages(&[page_uuid(1), page_uuid(99)]).unwrap(), 1);
+    assert_eq!(times(&writer), vec![(uuid(1, 1), 5_000), (uuid(1, 2), 1_000)], "only the page named moved, to the time of the call");
+    assert_eq!(dump(&scratch), before, "chunks, signals and hashes are as they were");
+    fts_is_consistent(&scratch);
+}
+
+#[tokio::test]
+async fn a_clock_set_back_does_not_leave_the_pages_just_checked_the_oldest() {
+    let scratch = Scratch::new();
+    let (writer, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(9_000)).unwrap();
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    writer.replace_page(&record(2, "s2", BOAT_PAGE).await).unwrap();
+    drop(writer);
+    // The clock is now earlier than the pages' times: a touch at 100 must still sort after both.
+    let (writer, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(100)).unwrap();
+    writer.touch_pages(&[page_uuid(1)]).unwrap();
+    let mut entries = writer.indexed_pages().unwrap();
+    entries.sort_by_key(|entry| entry.checked_at_ms);
+    assert_eq!(entries.last().unwrap().page, page_uuid(1), "the page just checked is the newest, so the sweep reads the other first");
+    assert!(entries.last().unwrap().checked_at_ms > entries[0].checked_at_ms);
+}
+
+#[tokio::test]
+async fn touching_more_pages_than_the_bound_is_refused_and_touches_none() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    let many: Vec<PageUuid> = (0..=MAX_TOUCHED_PAGES as u32).map(page_uuid).collect();
+    assert!(matches!(writer.touch_pages(&many), Err(StoreError::TooLarge(_))));
+    // At the bound it is fine.
+    assert_eq!(writer.touch_pages(&many[..MAX_TOUCHED_PAGES]).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_writer_that_lost_its_lease_marks_nothing() {
+    let scratch = Scratch::new();
+    let (first, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000)).unwrap();
+    first.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    let (_second, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000 + 30_001)).unwrap();
+    assert_eq!(first.touch_pages(&[page_uuid(1)]).unwrap_err(), StoreError::LeaseLost);
 }

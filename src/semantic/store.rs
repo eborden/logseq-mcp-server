@@ -54,6 +54,8 @@ pub use writer::{IndexWriter, WriterOptions};
 
 /// The most pages [`IndexWriter::indexed_pages`] lists. More is an error: a short list taken for the whole would be worse.
 pub const MAX_INDEXED_PAGES: usize = 200_000;
+/// The most pages one [`IndexWriter::touch_pages`] call marks as checked.
+pub const MAX_TOUCHED_PAGES: usize = 1_000;
 /// The most chunks one vector search compares with the query. A search that stops here says so ([`TopK::complete`]).
 pub const MAX_SCAN_CHUNKS: usize = 500_000;
 /// The most hits one vector search returns.
