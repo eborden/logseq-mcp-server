@@ -13,7 +13,8 @@ use crate::semantic::embedder::EmbedderIdentity;
 use super::{GraphId, Manifest, OpenOutcome, RebuildReason, StoreError, sql};
 
 /// The layout this build writes (`PRAGMA user_version`). Any other value is emptied and built again.
-pub const SCHEMA_VERSION: i64 = 1;
+/// 2 (#801): `page.page_name`, so the reconciler can tell a page it holds from the same page under a new uuid; the layout of 1 has no such column.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Every table the schema makes, with the shadow tables FTS5 keeps for `chunk_fts`. A table not in this list means the file isn't ours.
 const OWN_TABLES: [&str; 9] = ["lease", "meta", "page", "chunk", "chunk_fts", "chunk_fts_data", "chunk_fts_idx", "chunk_fts_docsize", "chunk_fts_config"];
@@ -42,10 +43,12 @@ CREATE TABLE meta (
 );
 CREATE TABLE page (
     page_uuid TEXT PRIMARY KEY,
+    -- The lowercase page name, as the listing gave it (#801). Graph data: it never leaves this file, and a log or an error never carries it.
+    page_name TEXT NOT NULL,
     signal TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     chunk_count INTEGER NOT NULL,
-    -- When the page was written, or last found unchanged by the sweep (#802): the sweep reads the smallest first. Same layout as before the sweep.
+    -- When the page was written, or last found unchanged by the sweep (#802): the sweep reads the smallest first.
     indexed_at_ms INTEGER NOT NULL
 ) WITHOUT ROWID;
 -- id is the rowid FTS5 points at, and unlike an implicit rowid it is kept when the file is vacuumed.
@@ -66,7 +69,8 @@ END;
 CREATE TRIGGER chunk_after_delete AFTER DELETE ON chunk BEGIN
     INSERT INTO chunk_fts (chunk_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
-CREATE TRIGGER chunk_after_update AFTER UPDATE ON chunk BEGIN
+-- Only a change to the text touches the full-text index: moving a chunk to another page (a page that came back under a new uuid, #801) does not.
+CREATE TRIGGER chunk_after_update AFTER UPDATE OF text ON chunk BEGIN
     INSERT INTO chunk_fts (chunk_fts, rowid, text) VALUES ('delete', old.id, old.text);
     INSERT INTO chunk_fts (rowid, text) VALUES (new.id, new.text);
 END;

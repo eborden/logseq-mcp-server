@@ -9,7 +9,7 @@ use logseq_mcp_server::edn::BlockUuid;
 use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
 use logseq_mcp_server::semantic::embedder::EmbedderIdentity;
 use logseq_mcp_server::semantic::hash::hash_text;
-use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageRecord, PageSignal, PageUuid, WriterOptions};
+use logseq_mcp_server::semantic::store::{Chunk, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageLabel, PageRecord, PageSignal, PageUuid, WriterOptions};
 use serde_json::{Value, json};
 
 struct Lcg(u64);
@@ -85,7 +85,7 @@ pub fn run(sizes: &[usize], dimension: usize) -> Result<Value, String> {
                 let vector: Vec<f32> = (0..dimension).map(|_| rng.next()).collect();
                 chunks.push(Chunk::new(BlockUuid::parse(&uuid(page, block + 1)).map_err(|e| e.to_string())?, hash_text(&text), &text, vector).map_err(|e| e.to_string())?);
             }
-            let record = PageRecord::new(PageUuid::parse(&uuid(page, 0)).map_err(|e| e.to_string())?, PageSignal::parse("scan").map_err(|e| e.to_string())?, hash_text(&format!("page {page}")), chunks)
+            let record = PageRecord::new(PageUuid::parse(&uuid(page, 0)).map_err(|e| e.to_string())?, PageLabel::new(&format!("page {page}")).map_err(|e| e.to_string())?, PageSignal::parse("scan").map_err(|e| e.to_string())?, hash_text(&format!("page {page}")), chunks)
                 .map_err(|e| e.to_string())?;
             writer.replace_page(&record).map_err(|e| e.to_string())?;
             made += count;

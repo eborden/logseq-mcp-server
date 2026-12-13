@@ -24,6 +24,7 @@ use logseq_mcp_server::config::Config;
 use logseq_mcp_server::semantic::search::SemanticSearch;
 use logseq_mcp_server::semantic::status::{PassEnd, State, StatusCell, Unavailable};
 use logseq_mcp_server::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, PathRefusal, StoreError, WriterOptions};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 const DIMENSION: usize = 32;
@@ -37,6 +38,8 @@ struct FakeBlock {
 
 struct FakePage {
     id: i64,
+    /// The number the page's `:block/uuid` is made from. It starts as the id; `Graph::move_uuid` changes it, as LogSeq does to a page that an edit elsewhere touched (#801).
+    uuid_number: i64,
     title: String,
     file_time: Option<String>,
     blocks: Vec<FakeBlock>,
@@ -46,6 +49,8 @@ struct Graph {
     dir: String,
     pages: Vec<FakePage>,
     next_block: i64,
+    /// The next number a moved page's uuid is made from (above every page id and block id).
+    next_uuid: i64,
     /// Answer `null` to every Datalog query, as LogSeq does with no graph open.
     no_answer: bool,
     /// How many `getCurrentGraph` calls were made. After the n-th, LogSeq says another graph is open (the user switched).
@@ -53,6 +58,8 @@ struct Graph {
     other_graph_after: Option<usize>,
     /// The n-th `getCurrentGraph` answer takes this long (a LogSeq that is busy).
     slow_graph_call: Option<(usize, Duration)>,
+    /// Run when the n-th `getCurrentGraph` is asked, before it is answered (something else happens to the index while the pass waits on LogSeq).
+    on_graph_call: Option<(usize, Box<dyn FnMut() + Send>)>,
     /// How the blocks queries fail (a LogSeq that is busy), when they do.
     stall: Option<Stall>,
 }
@@ -78,12 +85,12 @@ fn paragraph(label: &str) -> String {
 
 impl Graph {
     fn new(dir: &Path) -> Graph {
-        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None, stall: None }
+        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, next_uuid: 50_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None, on_graph_call: None, stall: None }
     }
 
     fn add_page(&mut self, title: &str, file_time: Option<&str>, blocks: &[String]) -> i64 {
         let id = 100 + self.pages.len() as i64;
-        let mut page = FakePage { id, title: title.to_owned(), file_time: file_time.map(str::to_owned), blocks: Vec::new() };
+        let mut page = FakePage { id, uuid_number: id, title: title.to_owned(), file_time: file_time.map(str::to_owned), blocks: Vec::new() };
         for content in blocks {
             self.next_block += 1;
             page.blocks.push(FakeBlock { id: self.next_block, content: content.clone() });
@@ -96,8 +103,17 @@ impl Graph {
         self.pages.iter_mut().find(|page| page.id == id).unwrap()
     }
 
+    /// Give the page a new `:block/uuid`, with the same id, name, file time and blocks (#801): what LogSeq did to a page that an edit to a page linking to it touched.
+    /// Returns the new uuid.
+    fn move_uuid(&mut self, id: i64) -> String {
+        self.next_uuid += 1;
+        let number = self.next_uuid;
+        self.page_mut(id).uuid_number = number;
+        uuid(number)
+    }
+
     fn pull(page: &FakePage) -> Value {
-        json!({"id": page.id, "uuid": uuid(page.id), "name": page.title.to_lowercase(), "original-name": page.title, "journal?": false})
+        json!({"id": page.id, "uuid": uuid(page.uuid_number), "name": page.title.to_lowercase(), "original-name": page.title, "journal?": false})
     }
 
     fn ids_in(query: &str) -> Vec<i64> {
@@ -126,6 +142,11 @@ impl Graph {
         match request["method"].as_str().unwrap() {
             "logseq.App.getCurrentGraph" => {
                 self.graph_calls += 1;
+                if let Some((n, hook)) = &mut self.on_graph_call {
+                    if *n == self.graph_calls {
+                        hook();
+                    }
+                }
                 if let Some((n, delay)) = self.slow_graph_call {
                     if self.graph_calls == n {
                         // The thread that waits is LogSeq's own (`World::on_its_own_thread`), never the reconciler's.
@@ -541,6 +562,302 @@ async fn a_deleted_page_and_a_page_that_lost_its_text_are_removed_from_the_index
     let (pages, chunks) = world.held();
     assert_eq!((pages.len(), chunks), (3, 4));
     assert!(!pages.contains(&uuid(a)));
+}
+
+// ---- a page that comes back under a new uuid (#801) ----
+
+/// The pages the index holds now, as (uuid, lowercase name's presence is not asked: the name never leaves the store), sorted by uuid.
+fn held_entries(world: &World) -> Vec<logseq_mcp_server::semantic::store::PageEntry> {
+    let (writer, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
+    let mut entries = writer.indexed_pages().unwrap();
+    entries.sort_by(|a, b| a.page.as_str().cmp(b.page.as_str()));
+    entries
+}
+
+#[tokio::test]
+async fn an_edit_that_moves_the_uuids_of_the_pages_it_links_to_rewrites_only_the_edited_page() {
+    let world = World::new().await;
+    let (a, b, c, d) = standard(&world);
+    world.boot().await.unwrap();
+    world.embedder.reset();
+    let (new_a, new_b, new_c) = {
+        let mut graph = world.graph.lock().unwrap();
+        // The live finding on #800: one edit to a page that links to two others gave the edited page and the pages it links to new uuids, and moved the time of
+        // the edited page's file only.
+        let page = graph.page_mut(a);
+        page.blocks[1].content = paragraph("bravoedited");
+        page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        (graph.move_uuid(a), graph.move_uuid(b), graph.move_uuid(c))
+    };
+    let seen = world.blocks_queries().len();
+    let calls_before = world.logseq_calls();
+    let report = world.boot().await.unwrap();
+    // The boot's graph, the three listings, the graph check before the pages are moved, and the batches: the edited page with the draft (a blocks query and a check), and the
+    // journal (a blocks query: nothing of it changed, so no check). The old entry of the edited page went with its write, so there is no removal and no check for one.
+    assert_eq!(world.logseq_calls() - calls_before, 1 + 3 + 1 + 2 + 1);
+    assert_eq!((report.pages_written, report.pages_removed), (1, 1), "only the edited page is written (its old entry goes); the pages it links to are kept, not read and written again");
+    assert_eq!((report.chunks_embedded, report.chunks_reused), (1, 1));
+    let texts = world.embedder.texts.lock().unwrap().clone();
+    assert_eq!(texts.len(), 1, "one chunk is embedded: the edited one");
+    let read: Vec<i64> = queries_since(&world, seen).into_iter().flatten().collect();
+    assert!(read.contains(&a) && !read.contains(&b) && !read.contains(&c), "the blocks of the edited page were read, and the pages it links to were not: {read:?}");
+    let held = held_entries(&world).into_iter().map(|entry| entry.page.as_str().to_owned()).collect::<Vec<_>>();
+    let mut expected = vec![new_a, new_b, new_c, uuid(d), uuid(d + 1)];
+    expected.sort();
+    assert_eq!(held, expected, "each page is held once, under its new uuid, and no old uuid is left");
+    assert_eq!(world.held().1, 7, "the old chunk of the edited page is gone and nothing is duplicated");
+    // The next pass finds nothing to do.
+    let again = world.boot().await.unwrap();
+    assert_eq!((again.pages_written, again.pages_unchanged), (0, 5));
+}
+
+#[tokio::test]
+async fn pages_that_only_moved_their_uuid_are_moved_in_the_index_with_no_block_read_and_nothing_embedded() {
+    let world = World::new().await;
+    let (a, b, c, d) = standard(&world);
+    world.boot().await.unwrap();
+    let before = held_entries(&world);
+    let chunks_before = world.held().1;
+    world.embedder.reset();
+    let (new_a, new_b, new_c) = {
+        let mut graph = world.graph.lock().unwrap();
+        (graph.move_uuid(a), graph.move_uuid(b), graph.move_uuid(c))
+    };
+    let calls_before = world.logseq_calls();
+    let seen = world.blocks_queries().len();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_rekeyed, report.pages_written, report.pages_removed, report.pages_failed), (3, 0, 0, 0));
+    assert_eq!((report.pages_listed, report.pages_unchanged, report.chunks_embedded, report.chunks_reused), (5, 5, 0, 0));
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0, "nothing is embedded");
+    // The boot's getCurrentGraph, the pages with files, the pages with blocks, the pages with blocks and no file and their blocks (the two told by their content),
+    // and one more graph check before the rekey, which is a write. A page moved to its new uuid is read by no blocks query of its own.
+    assert_eq!(world.logseq_calls() - calls_before, 6);
+    let read: Vec<i64> = queries_since(&world, seen).into_iter().flatten().collect();
+    assert!(!read.contains(&a) && !read.contains(&b) && !read.contains(&c), "{read:?}");
+    // What the index holds: the same pages under the new uuids with the same signals, hashes and check times, and the same chunks.
+    let after = held_entries(&world);
+    assert_eq!(after.len(), before.len());
+    let key = |entry: &logseq_mcp_server::semantic::store::PageEntry| (entry.signal.clone(), entry.content_hash.clone(), entry.checked_at_ms, entry.label.clone());
+    for (old, new) in [(a, &new_a), (b, &new_b), (c, &new_c)] {
+        let was = before.iter().find(|entry| entry.page.as_str() == uuid(old)).unwrap();
+        let is = after.iter().find(|entry| entry.page.as_str() == new).expect("held under its new uuid");
+        assert_eq!(key(was), key(is));
+        assert!(after.iter().all(|entry| entry.page.as_str() != uuid(old)), "nothing under the old uuid");
+    }
+    assert!(after.iter().any(|entry| entry.page.as_str() == uuid(d)), "a page that kept its uuid is as it was");
+    assert_eq!(world.held().1, chunks_before);
+    let again = world.boot().await.unwrap();
+    assert_eq!((again.pages_rekeyed, again.pages_written, again.pages_unchanged), (0, 0, 5));
+}
+
+#[tokio::test]
+async fn the_edited_page_under_a_new_uuid_replaces_its_old_entry_and_is_never_held_twice() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let new_a = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.page_mut(a).blocks[1].content = paragraph("bravoedited");
+        graph.page_mut(a).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        graph.move_uuid(a)
+    };
+    let calls_before = world.logseq_calls();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_written, report.pages_rekeyed, report.pages_removed), (1, 0, 1), "written under the new uuid, and the old entry went with it");
+    let held = world.held().0;
+    assert!(held.contains(&new_a) && !held.contains(&uuid(a)));
+    assert_eq!(held.len(), 5);
+    assert_eq!(world.held().1, 7);
+    // The boot's graph, the three listings, a blocks query and a graph check for the batch of the edited page and the draft, and a blocks query for the journal
+    // (nothing of it changed, so no check). The old entry went with the page, so there is no removal left at the end of the pass, and so no graph check for one.
+    assert_eq!(world.logseq_calls() - calls_before, 1 + 3 + 2 + 1);
+}
+
+#[tokio::test]
+async fn the_old_entry_of_a_rewritten_page_goes_with_the_write_and_not_at_the_end_of_a_pass_that_may_not_get_there() {
+    let world = World::new().await;
+    let (a, _, c, d) = standard(&world);
+    world.boot().await.unwrap();
+    let new_a = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.page_mut(d).blocks[0].content = "a draft with other words".to_owned();
+        graph.page_mut(a).blocks[1].content = paragraph("bravoedited");
+        graph.page_mut(a).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        graph.page_mut(c).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        graph.move_uuid(a)
+    };
+    // Two batches: the edited page and another changed page, then the changed draft and the journal. The graph switches before the second batch writes, so the pass stops
+    // before the end, where the pages the listing no longer has are removed.
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.other_graph_after = Some(graph.graph_calls + 2);
+    }
+    assert!(world.boot().await.is_none());
+    let held = world.held().0;
+    assert!(held.contains(&new_a), "the edited page is held under its new uuid");
+    assert!(!held.contains(&uuid(a)), "and its old entry is not held beside it, though the pass stopped before its removals");
+}
+
+#[tokio::test]
+async fn a_page_told_by_its_content_that_comes_back_under_a_new_uuid_is_written_and_its_old_entry_removed() {
+    let world = World::new().await;
+    let (_, _, _, draft) = standard(&world);
+    world.boot().await.unwrap();
+    world.embedder.reset();
+    let new_draft = world.graph.lock().unwrap().move_uuid(draft);
+    let report = world.boot().await.unwrap();
+    // It has no file, so nothing says it is the page it was but its content: it is read and written as a new page, with its chunk reused, and the old entry goes.
+    assert_eq!((report.pages_rekeyed, report.pages_written, report.pages_removed, report.chunks_embedded, report.chunks_reused), (0, 1, 1, 0, 1));
+    let held = world.held().0;
+    assert!(held.contains(&new_draft) && !held.contains(&uuid(draft)) && held.len() == 5);
+}
+
+/// Two pages with this made-up name, listed at once or held at once, are not told apart by it.
+#[tokio::test]
+async fn two_stored_pages_with_one_name_are_not_told_apart_and_the_page_is_written_normally() {
+    let world = World::new().await;
+    let (first, second) = {
+        let mut graph = world.graph.lock().unwrap();
+        let first = graph.add_page("Twin Page", Some("2025-01-01T00:00:00.000Z"), &[paragraph("alpha")]);
+        let second = graph.add_page("Twin Page", Some("2025-01-02T00:00:00.000Z"), &[paragraph("bravo")]);
+        (first, second)
+    };
+    world.boot().await.unwrap();
+    assert_eq!(world.held().0.len(), 2, "the index holds two pages of the one name");
+    world.embedder.reset();
+    // One of them goes, and the other comes back under a new uuid with the file time it had.
+    let new_first = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.pages.retain(|page| page.id != second);
+        graph.move_uuid(first)
+    };
+    let report = world.boot().await.unwrap();
+    assert_eq!(report.pages_rekeyed, 0, "which of the two it is cannot be told by the name");
+    assert_eq!((report.pages_written, report.pages_removed, report.chunks_embedded, report.chunks_reused), (1, 2, 0, 1), "it is written as a page and both old entries go");
+    assert_eq!(world.held().0, vec![new_first], "one page is held, once");
+}
+
+#[tokio::test]
+async fn two_listed_pages_with_one_name_are_not_taken_for_a_page_that_moved() {
+    let world = World::new().await;
+    let first = world.graph.lock().unwrap().add_page("Twin Page", Some("2025-01-01T00:00:00.000Z"), &[paragraph("alpha")]);
+    world.boot().await.unwrap();
+    world.embedder.reset();
+    // The page comes back under a new uuid with its file time, and a second page of the same name is listed beside it (not a page LogSeq lists twice, but a name
+    // the pass must not guess about if it ever does). Which of the two the indexed page is cannot be told by the name.
+    let (new_first, second) = {
+        let mut graph = world.graph.lock().unwrap();
+        let second = graph.add_page("Twin Page", Some("2025-01-02T00:00:00.000Z"), &[paragraph("bravo")]);
+        (graph.move_uuid(first), second)
+    };
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_rekeyed, report.pages_written, report.pages_removed), (0, 2, 1));
+    let mut expected = vec![new_first, uuid(second)];
+    expected.sort();
+    assert_eq!(world.held().0, expected, "each is held once, and the old uuid is not held");
+}
+
+#[tokio::test]
+async fn a_new_page_with_the_old_name_of_a_page_that_is_still_listed_is_not_a_page_that_moved() {
+    let world = World::new().await;
+    let (a, b, ..) = standard(&world);
+    world.boot().await.unwrap();
+    world.embedder.reset();
+    // An indexed page is renamed (it is still listed under its own uuid), and a new page takes the name it had, with the same file time. Another page is gone, so the
+    // pass does have a page the listing no longer has, and it is not the one to move.
+    let new = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.pages.retain(|page| page.id != b);
+        graph.page_mut(a).title = "Alice Renamed".to_owned();
+        graph.add_page("Alice Notes", Some("2025-01-01T00:00:00.000Z"), &[paragraph("alpha"), paragraph("bravo")])
+    };
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_rekeyed, report.pages_written, report.pages_removed), (0, 2, 1), "the renamed page and the new one are written; the page that is gone is removed");
+    let held = world.held().0;
+    assert!(held.contains(&uuid(a)) && held.contains(&uuid(new)) && !held.contains(&uuid(b)));
+}
+
+#[tokio::test]
+async fn a_move_the_store_does_not_make_leaves_the_page_to_be_written_as_a_changed_one() {
+    let world = World::new().await;
+    let (a, b, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let (new_a, new_b) = {
+        let mut graph = world.graph.lock().unwrap();
+        (graph.move_uuid(a), graph.move_uuid(b))
+    };
+    // The entry of one page is gone from the file between the listing and the move (something else removed it): the store has nothing to move.
+    let asked = world.graph.lock().unwrap().graph_calls;
+    let path = world.index_path();
+    let doomed = uuid(a);
+    world.graph.lock().unwrap().on_graph_call = Some((
+        asked + 2,
+        Box::new(move || {
+            let connection = Connection::open(path.as_path()).unwrap();
+            connection.execute("DELETE FROM chunk WHERE page_uuid = ?1", [&doomed]).unwrap();
+            connection.execute("DELETE FROM page WHERE page_uuid = ?1", [&doomed]).unwrap();
+        }),
+    ));
+    world.embedder.reset();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_rekeyed, report.pages_written, report.pages_failed), (1, 1, 0), "the page that could not be moved is written, the other was moved");
+    assert_eq!(world.embedder.texts_asked(), 2, "its chunks were gone with its entry, so they are embedded again");
+    let held = world.held().0;
+    assert!(held.contains(&new_a) && held.contains(&new_b) && !held.contains(&uuid(a)) && !held.contains(&uuid(b)) && held.len() == 5);
+}
+
+#[tokio::test]
+async fn a_graph_switched_before_a_page_is_moved_moves_nothing() {
+    let world = World::new().await;
+    let (a, b, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let before = held_entries(&world);
+    let asked = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.move_uuid(a);
+        graph.move_uuid(b);
+        graph.graph_calls
+    };
+    // The boot asks which graph is open, and the check before the move asks next: that answer is another graph's, whose listing is what the pass holds.
+    world.graph.lock().unwrap().other_graph_after = Some(asked + 1);
+    assert!(world.boot().await.is_none());
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::GraphUnknown)));
+    assert_eq!(held_entries(&world), before, "no page was moved on the say-so of a listing of another graph");
+}
+
+#[tokio::test]
+async fn a_writer_that_lost_its_lease_moves_no_page_and_the_pass_stops_as_a_writer_that_stopped() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let before = held_entries(&world);
+    let asked = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.move_uuid(a);
+        graph.graph_calls
+    };
+    // The lease runs out in a millisecond, and another process takes it while the pass waits on LogSeq's answer to the check made before the move
+    // (the boot's call is the next one, then this).
+    let taker: Arc<Mutex<Option<IndexWriter>>> = Arc::new(Mutex::new(None));
+    {
+        let (path, manifest, slot) = (world.index_path(), world.manifest(), Arc::clone(&taker));
+        world.graph.lock().unwrap().on_graph_call = Some((
+            asked + 2,
+            Box::new(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                let (writer, _) = IndexWriter::open(&path, &manifest, &WriterOptions::default()).expect("the lease had run out");
+                *slot.lock().unwrap() = Some(writer);
+            }),
+        ));
+    }
+    let mut setup = world.setup();
+    setup.writer = WriterOptions { lease_ttl: Duration::from_millis(1), clock: Clock::System, ..WriterOptions::default() };
+    assert!(world.boot_with(&setup).await.is_none());
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::WriterStopped)));
+    let taker = taker.lock().unwrap().take().expect("the other writer took the lease");
+    let mut after = taker.indexed_pages().unwrap();
+    after.sort_by(|x, y| x.page.as_str().cmp(y.page.as_str()));
+    assert_eq!(after, before, "the writer that lost the lease moved nothing");
 }
 
 // ---- the embedder fails, and the pass is killed ----
@@ -1435,12 +1752,26 @@ async fn a_page_indexed_with_blocks_that_comes_back_with_none_under_the_same_fil
     // LogSeq answers no blocks for one page whose file is as it was (it is being parsed, or the answer is bad).
     let blocks = std::mem::take(&mut world.graph.lock().unwrap().page_mut(pages[1]).blocks);
     world.embedder.reset();
+    let before = held_entries(&world);
     let report = world.boot_with(&setup).await.unwrap();
     assert_eq!((report.pages_written, report.sweep_read, report.sweep_differed, report.sweep_unread, report.pages_failed), (0, 3, 0, 1, 0));
     assert_eq!(world.held().1, 8, "its chunks are still in the index");
     assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
     let status = world.status.snapshot();
     assert_eq!((status.sweep_read, status.sweep_differed, status.sweep_unread, status.last_pass), (3, 0, 1, Some(PassEnd::Finished)));
+    // The page that answered with no blocks is marked checked, as the pages that matched are (#812 review): it goes to the back of the sweep's order, and
+    // nothing else of it changed.
+    let after = held_entries(&world);
+    let key = |entries: &[logseq_mcp_server::semantic::store::PageEntry], page: i64| entries.iter().find(|entry| entry.page.as_str() == uuid(page)).cloned().unwrap();
+    let (was, is) = (key(&before, pages[1]), key(&after, pages[1]));
+    assert!(is.checked_at_ms > was.checked_at_ms, "{} then {}", was.checked_at_ms, is.checked_at_ms);
+    assert_eq!((is.signal, is.content_hash), (was.signal, was.content_hash), "marking it checked changed nothing it holds");
+    // The sweep's counts in the status are of the pass that ran: a pass that stops before its sweep starts them from 0 (#812 review).
+    world.graph.lock().unwrap().no_answer = true;
+    assert!(world.boot_with(&setup).await.is_none());
+    let status = world.status.snapshot();
+    assert_eq!((status.sweep_read, status.sweep_differed, status.sweep_unread), (0, 0, 0), "the last pass's sweep counts are not shown for this one");
+    world.graph.lock().unwrap().no_answer = false;
     // The blocks come back: nothing differs from what the index recorded, so nothing is embedded.
     world.graph.lock().unwrap().page_mut(pages[1]).blocks = blocks;
     let report = world.boot_with(&setup).await.unwrap();

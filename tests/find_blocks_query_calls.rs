@@ -23,7 +23,7 @@ use logseq_mcp_server::semantic::config::SemanticConfig;
 use logseq_mcp_server::semantic::embedder::{Embedder, FakeEmbedder};
 use logseq_mcp_server::semantic::search::SemanticSearch;
 use logseq_mcp_server::semantic::status::{IndexSite, PassEnd, State, StatusCell, Unavailable};
-use logseq_mcp_server::semantic::store::{Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageRecord, PageSignal, PageUuid, WriterOptions};
+use logseq_mcp_server::semantic::store::{Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageLabel, PageRecord, PageSignal, PageUuid, WriterOptions};
 use logseq_mcp_server::snapshots::Snapshots;
 use logseq_mcp_server::tools::find_blocks;
 use serde_json::{Value, json};
@@ -141,7 +141,7 @@ async fn index_of(blocks: &[(i64, i64, &str)], graph: &str) -> Index {
             let vector = fake().embed_documents(&[(*text).to_owned()]).await.unwrap().remove(0);
             chunks.push(Chunk::new(BlockUuid::parse(&uuid(*id)).unwrap(), ContentHash::parse(&format!("{:016x}", fnv(text))).unwrap(), text, vector).unwrap());
         }
-        let record = PageRecord::new(page_uuid(*page), PageSignal::parse("s").unwrap(), ContentHash::parse(&format!("{:016x}", fnv("page"))).unwrap(), chunks).unwrap();
+        let record = PageRecord::new(page_uuid(*page), PageLabel::new(&format!("made up page {page}")).unwrap(), PageSignal::parse("s").unwrap(), ContentHash::parse(&format!("{:016x}", fnv("page"))).unwrap(), chunks).unwrap();
         writer.replace_page(&record).unwrap();
     }
     writer.mark_reconciled().unwrap();

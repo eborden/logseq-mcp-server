@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
-use crate::edn::BlockUuid;
+use crate::edn::{BlockUuid, PageName};
 use crate::semantic::embedder::EmbedderIdentity;
 
 use super::StoreError;
@@ -17,6 +17,8 @@ pub const MAX_SIGNAL_CHARS: usize = 128;
 pub const MAX_HASH_CHARS: usize = 128;
 /// The shortest content hash, in characters. A hash this short is no more than a checksum, and is still kept as given.
 pub const MIN_HASH_CHARS: usize = 8;
+/// The longest page name the index keeps, in characters.
+pub const MAX_PAGE_NAME_CHARS: usize = 1024;
 /// The most chunks one page may hold. A chunker that goes over this has a bug, and the page is refused rather than cut.
 pub const MAX_CHUNKS_PER_PAGE: usize = 2_000;
 /// The most bytes of text one chunk may hold.
@@ -122,6 +124,35 @@ impl PageUuid {
     }
 }
 
+/// A page's name as the index keeps it (#801): lowercase, as [`PageName`] makes it, beside the page's uuid. It is how the reconciler
+/// knows a page it sees under a new uuid is a page it holds. It is graph data, like a chunk's text, so it lives in the index file
+/// and nowhere else: `Debug` prints nothing of it, no error carries it and nothing logs it (ADR-0004, BR-0001).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PageLabel(PageName);
+
+impl PageLabel {
+    /// `name` lowercased, when it is not blank and at most [`MAX_PAGE_NAME_CHARS`] characters.
+    pub fn new(name: &str) -> Result<PageLabel, StoreError> {
+        if name.trim().is_empty() {
+            return Err(StoreError::Invalid("a page's name must not be blank"));
+        }
+        if name.chars().count() > MAX_PAGE_NAME_CHARS {
+            return Err(StoreError::TooLarge("a page's name is over 1024 characters"));
+        }
+        Ok(PageLabel(PageName::new(name)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for PageLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PageLabel(<redacted>)")
+    }
+}
+
 /// A hash of some content, as lowercase hex of [`MIN_HASH_CHARS`] to [`MAX_HASH_CHARS`] characters. Which hash is the chunker's choice.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContentHash(String);
@@ -189,6 +220,7 @@ impl Chunk {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRecord {
     pub(super) page: PageUuid,
+    pub(super) label: PageLabel,
     pub(super) signal: PageSignal,
     pub(super) content_hash: ContentHash,
     pub(super) chunks: Vec<Chunk>,
@@ -198,13 +230,13 @@ impl PageRecord {
     /// A page with at most [`MAX_CHUNKS_PER_PAGE`] chunks. A chunk that repeats an earlier one's block and hash is dropped: same block and
     /// same hash is the same text, so nothing is lost, and the index could not hold both. A page with no chunks is valid: it records
     /// that the page was looked at and has nothing to search.
-    pub fn new(page: PageUuid, signal: PageSignal, content_hash: ContentHash, chunks: Vec<Chunk>) -> Result<PageRecord, StoreError> {
+    pub fn new(page: PageUuid, label: PageLabel, signal: PageSignal, content_hash: ContentHash, chunks: Vec<Chunk>) -> Result<PageRecord, StoreError> {
         if chunks.len() > MAX_CHUNKS_PER_PAGE {
             return Err(StoreError::TooLarge("a page has more than 2000 chunks"));
         }
         let mut seen = HashSet::new();
         let chunks = chunks.into_iter().filter(|chunk| seen.insert((chunk.block.clone(), chunk.hash.clone()))).collect();
-        Ok(PageRecord { page, signal, content_hash, chunks })
+        Ok(PageRecord { page, label, signal, content_hash, chunks })
     }
 
     pub fn page(&self) -> &PageUuid {
@@ -216,6 +248,8 @@ impl PageRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageEntry {
     pub page: PageUuid,
+    /// The page's name when it was written (#801), to tell the same page under another uuid. Never printed.
+    pub label: PageLabel,
     pub signal: PageSignal,
     pub content_hash: ContentHash,
     /// When the page was last written or last found unchanged by the reconciler's content-hash sweep (#802), in milliseconds. The sweep reads

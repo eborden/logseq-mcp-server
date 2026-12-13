@@ -14,7 +14,7 @@ use logseq_mcp_server::edn::BlockUuid;
 use logseq_mcp_server::env::Env;
 use logseq_mcp_server::semantic::embedder::{Embedder, EmbedderIdentity, FakeEmbedder};
 use logseq_mcp_server::semantic::store::{
-    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_TOP_K, MAX_TOUCHED_PAGES, Manifest, ManifestField, OpenOutcome, PageRecord, PageSignal,
+    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_REKEYED_PAGES, MAX_TOP_K, MAX_TOUCHED_PAGES, Manifest, ManifestField, OpenOutcome, PageLabel, PageRecord, PageSignal,
     PageUuid, PathRefusal, RebuildReason, SCHEMA_VERSION, StoreError, WriterOptions, default_index_path,
 };
 use rusqlite::Connection;
@@ -90,7 +90,7 @@ async fn record(page: u32, signal: &str, chunks: &[(u32, &str)]) -> PageRecord {
             Chunk::new(BlockUuid::parse(&uuid(2, *block)).unwrap(), ContentHash::parse(&format!("{:016x}", fnv(text))).unwrap(), text, vector).unwrap()
         })
         .collect();
-    PageRecord::new(page_uuid(page), PageSignal::parse(signal).unwrap(), ContentHash::parse(&format!("{:016x}", fnv(signal))).unwrap(), chunks).unwrap()
+    PageRecord::new(page_uuid(page), PageLabel::new(&format!("Made Up Page {page}")).unwrap(), PageSignal::parse(signal).unwrap(), ContentHash::parse(&format!("{:016x}", fnv(signal))).unwrap(), chunks).unwrap()
 }
 
 async fn query(text: &str) -> Vec<f32> {
@@ -115,6 +115,18 @@ fn dump(scratch: &Scratch) -> (Vec<(String, String, String, String, Vec<u8>)>, V
         .collect::<Result<_, _>>()
         .unwrap();
     (chunks, pages)
+}
+
+/// The full-text index's own tables, as bytes: they change when a chunk's text is written to it and not otherwise.
+fn full_text_index(scratch: &Scratch) -> Vec<(String, i64, Vec<u8>)> {
+    let connection = Connection::open(scratch.index().as_path()).unwrap();
+    let mut rows = Vec::new();
+    for table in ["chunk_fts_data", "chunk_fts_docsize", "chunk_fts_idx"] {
+        let column = if table == "chunk_fts_idx" { "segid" } else { "id" };
+        let mut statement = connection.prepare(&format!("SELECT {column}, 0, CAST({} AS BLOB) FROM {table} ORDER BY 1, 2", if table == "chunk_fts_data" { "block" } else if table == "chunk_fts_docsize" { "sz" } else { "term" })).unwrap();
+        rows.extend(statement.query_map([], |row| Ok((table.to_owned(), row.get::<_, i64>(0).unwrap_or(0), row.get::<_, Vec<u8>>(2).unwrap_or_default()))).unwrap().map(Result::unwrap));
+    }
+    rows
 }
 
 fn fts_is_consistent(scratch: &Scratch) {
@@ -273,6 +285,7 @@ async fn a_page_with_a_vector_that_does_not_fit_is_refused_before_anything_is_wr
     writer.replace_page(&good).unwrap();
     let bad_length = PageRecord::new(
         page_uuid(1),
+        PageLabel::new("made up page 1").unwrap(),
         PageSignal::parse("s2").unwrap(),
         ContentHash::parse("0123456789abcdef").unwrap(),
         vec![Chunk::new(BlockUuid::parse(&uuid(2, 9)).unwrap(), ContentHash::parse("0123456789abcdef").unwrap(), "text", vec![1.0; DIMENSION - 1]).unwrap()],
@@ -281,6 +294,7 @@ async fn a_page_with_a_vector_that_does_not_fit_is_refused_before_anything_is_wr
     assert!(matches!(writer.replace_page(&bad_length), Err(StoreError::Invalid(_))));
     let zero = PageRecord::new(
         page_uuid(1),
+        PageLabel::new("made up page 1").unwrap(),
         PageSignal::parse("s2").unwrap(),
         ContentHash::parse("0123456789abcdef").unwrap(),
         vec![Chunk::new(BlockUuid::parse(&uuid(2, 9)).unwrap(), ContentHash::parse("0123456789abcdef").unwrap(), "text", vec![0.0; DIMENSION]).unwrap()],
@@ -307,9 +321,13 @@ fn the_values_that_go_in_are_parsed_at_the_boundary() {
     let chunk = Chunk::new(block, hash.clone(), "text", vec![1.0]).unwrap();
     // Too many chunks is refused, and a repeated block and hash is kept once.
     let page = page_uuid(1);
+    let label = PageLabel::new("Made Up").unwrap();
+    assert_eq!(label.as_str(), "made up", "a name is kept lowercase, as PageName makes it");
+    assert!(PageLabel::new("   ").is_err() && PageLabel::new("").is_err());
+    assert!(PageLabel::new(&"x".repeat(1024)).is_ok() && PageLabel::new(&"x".repeat(1025)).is_err());
     let signal = PageSignal::parse("s").unwrap();
-    assert!(PageRecord::new(page.clone(), signal.clone(), hash.clone(), vec![chunk.clone(); 2001]).is_err());
-    assert_eq!(PageRecord::new(page, signal, hash, vec![chunk.clone(), chunk]).unwrap().page().as_str(), uuid(1, 1));
+    assert!(PageRecord::new(page.clone(), label.clone(), signal.clone(), hash.clone(), vec![chunk.clone(); 2001]).is_err());
+    assert_eq!(PageRecord::new(page, label, signal, hash, vec![chunk.clone(), chunk]).unwrap().page().as_str(), uuid(1, 1));
 }
 
 // ---- idempotency and transactions ----
@@ -929,4 +947,199 @@ async fn a_writer_that_lost_its_lease_marks_nothing() {
     first.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
     let (_second, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000 + 30_001)).unwrap();
     assert_eq!(first.touch_pages(&[page_uuid(1)]).unwrap_err(), StoreError::LeaseLost);
+}
+
+// ---- the page's name, and a page that comes back under a new uuid (#801) ----
+
+/// A page row as a raw read sees it: (uuid, name, signal, content hash, chunk count, checked time).
+fn page_rows(scratch: &Scratch) -> Vec<(String, String, String, String, i64, i64)> {
+    Connection::open(scratch.index().as_path())
+        .unwrap()
+        .prepare("SELECT page_uuid, page_name, signal, content_hash, chunk_count, indexed_at_ms FROM page ORDER BY page_uuid")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_page_is_stored_with_its_lowercase_name_and_the_name_comes_back_with_the_entry() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    let entries = writer.indexed_pages().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].label.as_str(), "made up page 1");
+    assert_eq!(page_rows(&scratch)[0].1, "made up page 1");
+    // Writing the page again with another name replaces it: a rename is the page's own row changing.
+    let renamed = PageRecord::new(page_uuid(1), PageLabel::new("Another Name").unwrap(), PageSignal::parse("s2").unwrap(), ContentHash::parse("0123456789abcdef").unwrap(), Vec::new()).unwrap();
+    writer.replace_page(&renamed).unwrap();
+    assert_eq!(writer.indexed_pages().unwrap()[0].label.as_str(), "another name");
+}
+
+#[tokio::test]
+async fn the_name_of_a_page_is_never_printed_by_the_store() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    let name = "Secret Project Atlas Notes";
+    let record = PageRecord::new(page_uuid(1), PageLabel::new(name).unwrap(), PageSignal::parse("s").unwrap(), ContentHash::parse("0123456789abcdef").unwrap(), Vec::new()).unwrap();
+    writer.replace_page(&record).unwrap();
+    let entries = writer.indexed_pages().unwrap();
+    let printed = format!("{record:?} {entries:?} {:?} {:?}", PageLabel::new(name).unwrap(), entries[0].label);
+    assert!(!printed.to_lowercase().contains("secret") && !printed.to_lowercase().contains("atlas"), "{printed}");
+    // An error about a name says what is wrong and not the name.
+    let blank = PageLabel::new("   ").unwrap_err().to_string();
+    let long = PageLabel::new(&format!("secret{}", "x".repeat(2000))).unwrap_err().to_string();
+    assert!(!blank.contains("secret") && !long.contains("secret") && !long.contains("xxx"), "{blank} / {long}");
+}
+
+#[tokio::test]
+async fn re_keying_a_page_moves_its_row_and_chunks_and_changes_nothing_else() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    writer.replace_page(&record(2, "s2", BOAT_PAGE).await).unwrap();
+    let (chunks_before, _) = dump(&scratch);
+    let rows_before = page_rows(&scratch);
+    let held_before = writer.indexed_pages().unwrap();
+    let full_text_before = full_text_index(&scratch);
+
+    assert_eq!(writer.rekey_pages(&[(page_uuid(1), page_uuid(10))]).unwrap(), vec![true]);
+
+    let (chunks_after, _) = dump(&scratch);
+    let rows_after = page_rows(&scratch);
+    // The chunks are the same rows with the new page, and the vectors, text and hashes are as they were.
+    let expected: Vec<_> = chunks_before.iter().map(|(b, h, page, t, v)| (b.clone(), h.clone(), if *page == uuid(1, 1) { uuid(1, 10) } else { page.clone() }, t.clone(), v.clone())).collect();
+    assert_eq!(chunks_after, expected);
+    // The page row is the same under its new key: name, signal, hash, chunk count and the time it was last checked.
+    let moved = rows_after.iter().find(|row| row.0 == uuid(1, 10)).expect("the page is held under its new uuid");
+    let old = rows_before.iter().find(|row| row.0 == uuid(1, 1)).unwrap();
+    assert_eq!((&moved.1, &moved.2, &moved.3, moved.4, moved.5), (&old.1, &old.2, &old.3, old.4, old.5));
+    assert!(rows_after.iter().all(|row| row.0 != uuid(1, 1)), "nothing is held under the old uuid");
+    assert_eq!(rows_after.len(), 2);
+    assert_eq!(writer.indexed_pages().unwrap().iter().map(|e| (e.signal.clone(), e.checked_at_ms)).collect::<Vec<_>>().len(), held_before.len());
+    fts_is_consistent(&scratch);
+    assert_eq!(full_text_index(&scratch), full_text_before, "moving a chunk to another page does not rewrite the full-text index: the text is the same");
+
+    // What a search reads is under the new uuid: both the ranking and the keywords.
+    let reader = IndexReader::open(&scratch.index(), &manifest(), BUSY).unwrap();
+    let top = reader.top_k(&query("apples grow on trees in the orchard").await, 2, None).unwrap();
+    assert_eq!(top.hits[0].page, page_uuid(10), "the nearest chunk is the moved page's");
+    assert!(top.hits.iter().all(|hit| hit.page == if hit.text.contains("boat") { page_uuid(2) } else { page_uuid(10) }), "no chunk is left under the old uuid");
+    let keywords = reader.keywords("orchard", 5).unwrap();
+    assert_eq!(keywords.hits.len(), 1);
+    assert_eq!(keywords.hits[0].page, page_uuid(10));
+}
+
+#[tokio::test]
+async fn re_keying_is_idempotent_and_leaves_alone_what_is_not_a_move() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    writer.replace_page(&record(2, "s2", BOAT_PAGE).await).unwrap();
+    let before = (dump(&scratch), page_rows(&scratch));
+    // The new uuid is held as well as the old: two pages, so not a move. The old one is not held: nothing to move. Old and new the same: nothing.
+    let moves = [(page_uuid(1), page_uuid(2)), (page_uuid(7), page_uuid(8)), (page_uuid(1), page_uuid(1))];
+    assert_eq!(writer.rekey_pages(&moves).unwrap(), vec![false, false, false]);
+    assert_eq!((dump(&scratch), page_rows(&scratch)), before, "a refused move changes nothing");
+    // A move done twice (a repeat after a timeout) reads as done and changes nothing the second time.
+    assert_eq!(writer.rekey_pages(&[(page_uuid(1), page_uuid(10))]).unwrap(), vec![true]);
+    let once = (dump(&scratch), page_rows(&scratch));
+    assert_eq!(writer.rekey_pages(&[(page_uuid(1), page_uuid(10))]).unwrap(), vec![true]);
+    assert_eq!((dump(&scratch), page_rows(&scratch)), once);
+    // An empty list is a call that writes nothing.
+    assert_eq!(writer.rekey_pages(&[]).unwrap(), Vec::<bool>::new());
+}
+
+#[tokio::test]
+async fn re_keying_more_pages_than_the_bound_is_refused_and_moves_none() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    let many: Vec<(PageUuid, PageUuid)> = (0..=MAX_REKEYED_PAGES as u32).map(|n| (page_uuid(1), page_uuid(100 + n))).collect();
+    assert!(matches!(writer.rekey_pages(&many), Err(StoreError::TooLarge(_))));
+    assert_eq!(page_rows(&scratch)[0].0, uuid(1, 1));
+}
+
+#[tokio::test]
+async fn a_writer_that_lost_its_lease_moves_nothing() {
+    let scratch = Scratch::new();
+    let (first, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000)).unwrap();
+    first.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    let (_second, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000 + 30_001)).unwrap();
+    assert_eq!(first.rekey_pages(&[(page_uuid(1), page_uuid(10))]).unwrap_err(), StoreError::LeaseLost);
+    assert_eq!(page_rows(&scratch)[0].0, uuid(1, 1), "the page is under the uuid it had");
+}
+
+/// The layout of version 1, before the page's name (#801): what an index built by the build before this one holds.
+const LAYOUT_1: &str = "
+CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK (id = 1), embedder_name TEXT NOT NULL, model_digest TEXT NOT NULL, dimension INTEGER NOT NULL CHECK (dimension > 0),
+    query_prefix TEXT NOT NULL, document_prefix TEXT NOT NULL, chunker_version INTEGER NOT NULL, graph_id TEXT NOT NULL, last_reconciled_ms INTEGER);
+CREATE TABLE page (page_uuid TEXT PRIMARY KEY, signal TEXT NOT NULL, content_hash TEXT NOT NULL, chunk_count INTEGER NOT NULL, indexed_at_ms INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE chunk (id INTEGER PRIMARY KEY, block_uuid TEXT NOT NULL, content_hash TEXT NOT NULL, page_uuid TEXT NOT NULL, text TEXT NOT NULL, vector BLOB NOT NULL, UNIQUE (block_uuid, content_hash));
+CREATE INDEX chunk_page ON chunk (page_uuid);
+CREATE VIRTUAL TABLE chunk_fts USING fts5(text, content = 'chunk', content_rowid = 'id');
+CREATE TRIGGER chunk_after_insert AFTER INSERT ON chunk BEGIN INSERT INTO chunk_fts (rowid, text) VALUES (new.id, new.text); END;
+CREATE TRIGGER chunk_after_delete AFTER DELETE ON chunk BEGIN INSERT INTO chunk_fts (chunk_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+CREATE TRIGGER chunk_after_update AFTER UPDATE ON chunk BEGIN
+    INSERT INTO chunk_fts (chunk_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO chunk_fts (rowid, text) VALUES (new.id, new.text);
+END;
+";
+
+/// An index file as the build before this one left it: the layout of version 1, for `manifest()`, with one page and one chunk.
+fn write_layout_1(scratch: &Scratch) {
+    let index = scratch.index();
+    std::fs::create_dir_all(index.as_path().parent().unwrap()).unwrap();
+    let manifest = manifest();
+    let connection = Connection::open(index.as_path()).unwrap();
+    connection.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE lease (id INTEGER PRIMARY KEY CHECK (id = 1), holder TEXT NOT NULL, expires_at_ms INTEGER NOT NULL);").unwrap();
+    connection.execute_batch(LAYOUT_1).unwrap();
+    let e = &manifest.embedder;
+    connection
+        .execute(
+            "INSERT INTO meta VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+            rusqlite::params![e.name, e.digest, e.dimension.get() as i64, e.query_prefix, e.document_prefix, i64::from(manifest.chunker_version), manifest.graph.as_str()],
+        )
+        .unwrap();
+    connection.execute("INSERT INTO page VALUES (?1, 's', '0123456789abcdef', 1, 5)", [uuid(1, 1)]).unwrap();
+    connection
+        .execute("INSERT INTO chunk (block_uuid, content_hash, page_uuid, text, vector) VALUES (?1, '0123456789abcdef', ?2, 'an old chunk', x'00')", [uuid(2, 1), uuid(1, 1)])
+        .unwrap();
+    connection.pragma_update(None, "user_version", 1).unwrap();
+}
+
+#[tokio::test]
+async fn an_index_of_the_layout_before_the_page_name_is_emptied_and_built_again_and_not_read() {
+    let scratch = Scratch::new();
+    write_layout_1(&scratch);
+    // A reader that finds it refuses it, and reads nothing.
+    assert_eq!(IndexReader::open(&scratch.index(), &manifest(), BUSY).err(), Some(StoreError::SchemaVersion));
+    // The writer empties it: no page of it is read as a page of the new layout, and the file is the new layout after.
+    let (writer, outcome) = open(&scratch, &manifest());
+    assert_eq!(outcome, OpenOutcome::Rebuilt(RebuildReason::SchemaVersion));
+    let coverage = writer.coverage().unwrap();
+    assert_eq!((coverage.pages, coverage.chunks), (0, 0));
+    assert_eq!(Connection::open(scratch.index().as_path()).unwrap().pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    assert_eq!(page_rows(&scratch)[0].1, "made up page 1");
+    fts_is_consistent(&scratch);
+    drop(writer);
+    assert_eq!(open(&scratch, &manifest()).1, OpenOutcome::Reused, "and the new layout is kept");
+}
+
+#[test]
+fn a_database_with_a_page_table_of_its_own_is_still_refused_untouched() {
+    let scratch = Scratch::new();
+    let index = scratch.index();
+    std::fs::create_dir_all(index.as_path().parent().unwrap()).unwrap();
+    {
+        // Somebody else's database that happens to have a table called `page`, beside tables of its own.
+        let other = Connection::open(index.as_path()).unwrap();
+        other.execute_batch("CREATE TABLE page (id INTEGER PRIMARY KEY, title TEXT); CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me'); PRAGMA user_version = 1;").unwrap();
+    }
+    let before = std::fs::read(index.as_path()).unwrap();
+    assert_eq!(IndexWriter::open(&index, &manifest(), &WriterOptions::default()).err(), Some(StoreError::NotAnIndex));
+    assert_eq!(std::fs::read(index.as_path()).unwrap(), before);
 }

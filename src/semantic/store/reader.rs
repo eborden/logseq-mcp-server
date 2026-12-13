@@ -159,7 +159,7 @@ mod tests {
         let reader = IndexReader::open(&path, &manifest, DEFAULT_BUSY_TIMEOUT).unwrap();
         {
             let connection = reader.shared.connection.lock().unwrap();
-            for statement in ["DELETE FROM chunk", "UPDATE meta SET graph_id = 'x'", "INSERT INTO page VALUES ('a', 'b', 'c', 0, 0)", "DROP TABLE chunk", "UPDATE lease SET holder = 'me'"] {
+            for statement in ["DELETE FROM chunk", "UPDATE meta SET graph_id = 'x'", "INSERT INTO page VALUES ('a', 'n', 'b', 'c', 0, 0)", "DROP TABLE chunk", "UPDATE lease SET holder = 'me'"] {
                 let error = connection.execute(statement, []).expect_err(statement);
                 assert!(error.to_string().contains("readonly") || error.to_string().contains("read-only") || error.to_string().contains("query_only"), "{statement}: {error}");
             }

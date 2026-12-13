@@ -130,6 +130,35 @@ impl IndexWriter {
         })
     }
 
+    /// Move pages to the uuid LogSeq gives them now (#801): each `(old, new)` is the page the index holds under `old`, seen again under `new`. The page's
+    /// row and its chunks change their key and nothing else: the signal, the content hash, the vectors, the text and the time it was last checked stay, and
+    /// nothing is embedded. All the moves are one transaction. The answer is one flag per pair, in order: true when the page is under `new` after the call
+    /// (moved now, or already there and `old` gone, so a repeat after a [`StoreError::Timeout`] reads the same), false when it is left as it was
+    /// (`old` is not held, or `new` is held as well as `old`: two pages, which is not a move). At most [`super::MAX_REKEYED_PAGES`] pairs.
+    pub fn rekey_pages(&self, moves: &[(PageUuid, PageUuid)]) -> Result<Vec<bool>, StoreError> {
+        if moves.len() > super::MAX_REKEYED_PAGES {
+            return Err(StoreError::TooLarge("more than 1000 pages were re-keyed at once"));
+        }
+        self.core.write(|tx, _| {
+            let held = |uuid: &PageUuid| -> Result<bool, StoreError> {
+                tx.query_row("SELECT EXISTS (SELECT 1 FROM page WHERE page_uuid = ?1)", [uuid.as_str()], |row| row.get(0)).map_err(sql)
+            };
+            let mut moved = Vec::with_capacity(moves.len());
+            for (old, new) in moves {
+                moved.push(match (old == new, held(old)?, held(new)?) {
+                    (false, true, false) => {
+                        tx.execute("UPDATE chunk SET page_uuid = ?1 WHERE page_uuid = ?2", [new.as_str(), old.as_str()]).map_err(sql)?;
+                        tx.execute("UPDATE page SET page_uuid = ?1 WHERE page_uuid = ?2", [new.as_str(), old.as_str()]).map_err(sql)?;
+                        true
+                    }
+                    (false, false, true) => true,
+                    _ => false,
+                });
+            }
+            Ok(moved)
+        })
+    }
+
     /// Mark pages as checked now without changing what the index holds of them: their `checked_at_ms` moves to the time of the call, or to one
     /// millisecond past the latest any page has when the clock is behind it (a clock set back must not leave the pages just checked the
     /// oldest ones, or the sweep would read them again and never reach the rest). A page the index does not hold is skipped. Returns the
@@ -198,6 +227,12 @@ impl IndexWriter {
     pub async fn touch_pages_within(&self, timeout: Duration, pages: Vec<PageUuid>) -> Result<u64, StoreError> {
         let writer = self.clone();
         within(timeout, self.core.interrupt.clone(), move || writer.touch_pages(&pages)).await
+    }
+
+    /// [`IndexWriter::rekey_pages`] on the blocking pool, given up after `timeout`. Repeat it after a [`StoreError::Timeout`]: a move that landed reads as done.
+    pub async fn rekey_pages_within(&self, timeout: Duration, moves: Vec<(PageUuid, PageUuid)>) -> Result<Vec<bool>, StoreError> {
+        let writer = self.clone();
+        within(timeout, self.core.interrupt.clone(), move || writer.rekey_pages(&moves)).await
     }
 
     /// [`IndexWriter::mark_reconciled`] on the blocking pool, given up after `timeout`.
@@ -319,10 +354,10 @@ fn replace(tx: &Transaction, record: &PageRecord, packed: &[Vec<u8>], now: i64) 
     }
     // Step 3: the row that says what the page was built from.
     tx.execute(
-        "INSERT INTO page (page_uuid, signal, content_hash, chunk_count, indexed_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (page_uuid) DO UPDATE SET signal = excluded.signal, content_hash = excluded.content_hash,
+        "INSERT INTO page (page_uuid, page_name, signal, content_hash, chunk_count, indexed_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (page_uuid) DO UPDATE SET page_name = excluded.page_name, signal = excluded.signal, content_hash = excluded.content_hash,
              chunk_count = excluded.chunk_count, indexed_at_ms = excluded.indexed_at_ms",
-        params![page, record.signal.as_str(), record.content_hash.as_str(), record.chunks.len() as i64, now],
+        params![page, record.label.as_str(), record.signal.as_str(), record.content_hash.as_str(), record.chunks.len() as i64, now],
     )
     .map_err(sql)?;
     Ok(())
