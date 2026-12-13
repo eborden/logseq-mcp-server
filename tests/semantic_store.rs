@@ -788,3 +788,28 @@ fn a_refused_path_creates_nothing() {
     assert!(IndexPath::parse(&wanted, std::slice::from_ref(&graph)).is_err());
     assert!(!wanted.exists());
 }
+
+// ---- stored vectors, for a reconciler that embeds only what is new (#788) ----
+
+#[tokio::test]
+async fn a_stored_vector_is_found_by_its_block_and_hash_wherever_it_is_and_a_new_key_has_none() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    writer.replace_page(&record(1, "s1", APPLE_PAGE).await).unwrap();
+    let key = |block: u32, text: &str| (BlockUuid::parse(&uuid(2, block)).unwrap(), ContentHash::parse(&format!("{:016x}", fnv(text))).unwrap());
+    let apple = key(1, APPLE_PAGE[0].1);
+    let edited = key(1, "an apple that was edited");
+    let found = writer.stored_vectors(&[apple.clone(), edited.clone()]).unwrap();
+    assert_eq!(found.len(), 1, "the same block with other text is a new chunk");
+    let expected = embedder().embed_documents(&[APPLE_PAGE[0].1.to_owned()]).await.unwrap().remove(0);
+    let stored = &found[&apple];
+    assert_eq!(stored.len(), DIMENSION);
+    let dot: f32 = stored.iter().zip(&expected).map(|(a, b)| a * b).sum();
+    assert!(dot > 0.999, "the stored vector is the unit vector it was given, to half precision: {dot}");
+    assert!(writer.stored_vectors(&[]).unwrap().is_empty());
+    let too_many: Vec<_> = (0..2001).map(|n| key(n, "x")).collect();
+    assert!(matches!(writer.stored_vectors(&too_many), Err(StoreError::TooLarge(_))));
+    assert_eq!(writer.stored_vectors_within(Duration::from_secs(5), vec![apple.clone()]).await.unwrap().len(), 1);
+    writer.heartbeat_within(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(writer.coverage_within(Duration::from_secs(5)).await.unwrap().chunks, 2);
+}

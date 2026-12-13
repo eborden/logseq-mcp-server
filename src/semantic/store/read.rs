@@ -1,15 +1,15 @@
 //! The reads, over a connection or a transaction. The reader runs them on a snapshot, so each answer is of one moment.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use rusqlite::{Connection, params};
 
 use crate::edn::BlockUuid;
 
-use super::vector::{dot_packed, to_unit};
+use super::vector::{BYTES_PER_COORDINATE, dot_packed, f16_bits_to_f32, to_unit};
 use super::{
-    ContentHash, Coverage, Hit, KeywordHit, Keywords, MAX_CANDIDATE_PAGES, MAX_FTS_LIMIT, MAX_INDEXED_PAGES, MAX_KEYWORDS, MAX_SCAN_CHUNKS, MAX_TOP_K, PageEntry,
+    ContentHash, Coverage, Hit, KeywordHit, Keywords, MAX_CANDIDATE_PAGES, MAX_CHUNKS_PER_PAGE, MAX_FTS_LIMIT, MAX_INDEXED_PAGES, MAX_KEYWORDS, MAX_SCAN_CHUNKS, MAX_TOP_K, PageEntry,
     PageSignal, PageUuid, StoreError, TopK, sql,
 };
 
@@ -38,6 +38,30 @@ pub(super) fn coverage(conn: &Connection) -> Result<Coverage, StoreError> {
     };
     let last_reconciled_ms = conn.query_row("SELECT last_reconciled_ms FROM meta WHERE id = 1", [], |row| row.get::<_, Option<i64>>(0)).map_err(sql)?;
     Ok(Coverage { pages: count("page")?, chunks: count("chunk")?, last_reconciled_ms })
+}
+
+/// The stored vector of each of `keys` that the index holds, as unit vectors of `dimension` coordinates. A key the index does not hold
+/// has no entry. At most [`MAX_CHUNKS_PER_PAGE`] keys: a caller asks about one page's chunks at a time.
+pub(super) fn stored_vectors(conn: &Connection, dimension: usize, keys: &[(BlockUuid, ContentHash)]) -> Result<HashMap<(BlockUuid, ContentHash), Vec<f32>>, StoreError> {
+    if keys.len() > MAX_CHUNKS_PER_PAGE {
+        return Err(StoreError::TooLarge("more than 2000 chunk keys were asked for at once"));
+    }
+    let mut statement = conn.prepare("SELECT vector FROM chunk WHERE block_uuid = ?1 AND content_hash = ?2").map_err(sql)?;
+    let mut found = HashMap::with_capacity(keys.len());
+    for (block, hash) in keys {
+        let blob: Option<Vec<u8>> = match statement.query_row(params![block.as_str(), hash.as_str()], |row| row.get(0)) {
+            Ok(blob) => Some(blob),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => return Err(sql(error)),
+        };
+        let Some(blob) = blob else { continue };
+        if blob.len() != dimension * BYTES_PER_COORDINATE {
+            return Err(StoreError::Internal("the index holds a vector of another length than its manifest says"));
+        }
+        let vector = blob.chunks_exact(BYTES_PER_COORDINATE).map(|pair| f16_bits_to_f32(u16::from_le_bytes([pair[0], pair[1]]))).collect();
+        found.insert((block.clone(), hash.clone()), vector);
+    }
+    Ok(found)
 }
 
 /// A stored value that no longer parses means the file was changed by something else.
