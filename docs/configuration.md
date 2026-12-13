@@ -27,7 +27,11 @@ An optional `semantic` section names an embedding endpoint you run yourself (an 
 }
 ```
 
-A section that is present must be valid, or the server stops at startup with a configuration error that names the field (`semantic.endpoint`), never its value. `endpoint` and `model` are required, and the server hard-codes no model. Unknown keys are ignored, as in the rest of the file.
+A section that is present must be valid, or the server stops at startup with a configuration error that names the field (`semantic.endpoint`), never its value. `endpoint` and `model` are required, and the server hard-codes no model. Unknown keys are ignored, as in the rest of the file, so a misspelled key inside the section (`batchsize` for `batchSize`, say) is silently ignored and the default is used: check the spelling against the table below.
+
+A config file that already has a `semantic` key of any kind, `null`, `true` or a string included, now stops the server at startup with a validation error (`Configuration validation failed: semantic must be an object`, or a field error). The message does not say the key is new. Remove the key or make it a valid section.
+
+Semantic settings are read from the config file only, not from environment variables.
 
 | Setting | Default | What it does |
 |---|---|---|
