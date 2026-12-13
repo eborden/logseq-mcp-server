@@ -950,6 +950,63 @@ async fn the_halving_has_a_budget_and_a_pass_that_spends_it_stops_as_a_timeout_d
 }
 
 #[tokio::test]
+async fn an_indexed_page_that_is_edited_and_then_times_out_alone_keeps_its_old_entry_and_is_read_again_next_boot() {
+    let world = World::stalling().await;
+    let pages = eight_pages(&world);
+    let slow = pages[5];
+    world.boot().await.expect("a first pass");
+    let entry = |world: &World| {
+        let (writer, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
+        let entries = writer.indexed_pages().unwrap();
+        let found = entries.iter().find(|entry| entry.page.as_str() == uuid(slow)).expect("the page is indexed");
+        (found.signal.as_str().to_owned(), found.content_hash.as_str().to_owned())
+    };
+    let before = entry(&world);
+    let (_, chunks_before) = world.held();
+    // The page is edited (its file moves, its text changes), and then LogSeq cannot read it in time.
+    {
+        let mut graph = world.graph.lock().unwrap();
+        let page = graph.page_mut(slow);
+        page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        page.blocks[0].content = paragraph("edited");
+        graph.stall = Some(Stall { over: 8, pages: vec![slow], status: None });
+    }
+    let report = boot::run_with(Arc::clone(&world.embedder), &world.stalling_setup(8, 100), &world.status).await.expect("the pass finishes");
+    assert_eq!((report.pages_written, report.pages_failed, report.pages_unchanged), (0, 1, 7));
+    assert_eq!(entry(&world), before, "the old entry and its signal are kept, so the next boot reads the page again");
+    assert_eq!(world.held(), ((0..8).map(|n| uuid(100 + n)).collect::<Vec<_>>(), chunks_before));
+    assert_eq!(world.status.snapshot().pages_failed, 1);
+
+    world.graph.lock().unwrap().stall = None;
+    let again = world.boot().await.expect("the next pass");
+    assert_eq!((again.pages_written, again.pages_failed), (1, 0));
+    assert_ne!(entry(&world), before, "the edited page is written on the next boot");
+}
+
+#[tokio::test]
+async fn the_budget_is_the_pass_s_and_not_each_batch_s() {
+    let world = World::stalling().await;
+    eight_pages(&world);
+    world.graph.lock().unwrap().stall = Some(Stall { over: 1, pages: Vec::new(), status: None });
+    let mut setup = world.stalling_setup(4, 100);
+    setup.settings.split_budget = 3;
+    assert!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.is_none());
+    // The first batch of 4 spends the 3 (its batch and its two halves); the second batch's own query times out with none left.
+    let expected: Vec<Vec<i64>> = [
+        vec![ids(0..4); 3],
+        vec![ids(0..2); 3],
+        vec![ids(0..1), ids(1..2)],
+        vec![ids(2..4); 3],
+        vec![ids(2..3), ids(3..4)],
+        vec![ids(4..8); 3],
+    ]
+    .concat();
+    assert_eq!(world.blocks_queries(), expected);
+    assert_eq!(world.held().0.len(), 4, "the first batch is written, the second is not");
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::LogSeq)));
+}
+
+#[tokio::test]
 async fn only_a_timeout_is_halved_any_other_failure_of_logseq_stops_the_pass_whole() {
     for (status, attempts) in [(401u16, 1usize), (503, 3)] {
         let world = World::stalling().await;
