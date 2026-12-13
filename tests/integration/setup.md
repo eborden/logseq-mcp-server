@@ -55,6 +55,24 @@ How it works (`helpers/server-under-test.ts` and `helpers/tools.ts`, over `scrip
 - **There is no suite on the old TypeScript internals** (the resolver, `DatalogQueryBuilder`, `resolveBlockRefs`): their promises are held at the tool (`datalog-inputs`, `page-resolution`, `resolve-refs`).
 - `LOGSEQ_MCP_NOW` is how a test that passes a `now` to `exploreTimeline` fixes the server's clock. A release build ignores it, so such a test needs the debug build.
 
+### Semantic search suite (#813)
+
+`semantic-query.test.ts` runs `find_blocks` with `query` through the real Rust binary on the fixture instance, with the `semantic` config section on and a **stub embedder** in place of Ollama. It needs no Ollama, no model and no network beyond loopback. To run only it, with the instance started and the binary built as above:
+
+```bash
+npm run test:integration -- tests/integration/semantic-query.test.ts
+```
+
+It takes about a minute: one test waits out the 15 seconds the server gives an embedder that never answers, and each server builds its index of the fixture (about 2 seconds).
+
+How it differs from the other suites (`helpers/semantic-setup.ts`):
+
+- **Its own config, outside the repo.** The index is kept next to the config file (`semantic-index.sqlite`) and the server refuses a path inside the repository it was started from or inside the graph directory. The instance's config, `.logseq-instance/config.json`, is inside the repository, so the suite would get no index from it. Each server therefore gets a fresh `mkdtemp` directory under the OS temp directory, holding a config with the instance's `apiUrl` and `authToken` (copied from `connectFixture()`, mode 0600) and a `semantic` section, passed to the server in `LOGSEQ_MCP_CONFIG`. A directory inside the checkout or the fixture graph is refused before anything is written. Every directory is its own, so two files, workers or runs never share an index or its lease, and each is removed when its tests are done. No new config key moves the index.
+- **No forwarder.** This suite's server talks to the fixture instance itself with that copied config, not through the `LogseqClient` forwarder of the other suites, because the config file is the thing under test. The fixture check still happens in `connectFixture()`, which refuses port 12315 before any call.
+- **The stub** is plain Node `http` on `127.0.0.1` answering `POST /api/embed` and `GET /api/tags` like Ollama. Its vectors are made up and deterministic (each word hashed into one of 64 coordinates), so texts that share words are near each other and nothing more is claimed. It records every request, so a test counts what was embedded, and it can be told while the server runs to refuse (HTTP 403), hang (never answer) or answer with vectors of another length.
+- **Ready is read from the result, never slept for.** `waitUntilReady` polls `query` until `meta.ranking.index.state` is `idle` (the first pass is over) and there is no `index_partial` warning, within a bound (90 seconds), and fails with the last status and the server's last stderr lines. A fallback that comes after boot is polled for the same way (`waitForFallback`).
+- **After a run**, `git status` shows nothing under `tests/fixtures/graph/` (the last test checks it and a hash of the files), and no `logseq-mcp-semantic-*` directory is left under the temp directory. If a run was killed, delete any left over by hand.
+
 ### Without the instance (not recommended)
 
 **Use the instance script when you can.** The fallback below writes to the committed fixture and needs a LogSeq whose API is not on port 12315, because the tests refuse that port: it is LogSeq's default, so it is taken to be your personal LogSeq. It is for machines where the instance script cannot run (it is macOS-only). On such a machine, use a separate LogSeq install or profile, not the one with your own graph:
