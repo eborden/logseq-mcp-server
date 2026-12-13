@@ -1,5 +1,6 @@
 //! The writer: the one handle that can change the index, held by the reconciler (ADR-0040 point 4).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,11 +9,12 @@ use std::time::Duration;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::dates::Clock;
+use crate::edn::BlockUuid;
 
 use super::schema::{self, ensure_lease_table};
 use super::vector::pack_unit;
 use super::{
-    Coverage, DEFAULT_BUSY_TIMEOUT, DEFAULT_LEASE_TTL, FileId, IndexPath, Manifest, OpenOutcome, PageEntry, PageRecord, PageUuid, StoreError, leave_wal_alone, read, sql, within,
+    ContentHash, Coverage, DEFAULT_BUSY_TIMEOUT, DEFAULT_LEASE_TTL, FileId, IndexPath, Manifest, OpenOutcome, PageEntry, PageRecord, PageUuid, StoreError, leave_wal_alone, read, sql, within,
 };
 
 /// How a writer is opened. The default is what the server uses; tests change the clock and the lease.
@@ -144,6 +146,15 @@ impl IndexWriter {
         read::indexed_pages(&connection)
     }
 
+    /// The vector the index already holds for each of `keys` (a block and the hash of its chunk's text), as the unit vector it stores, so
+    /// the reconciler embeds only the chunks that are new. A key the index does not hold has no entry. The same block and hash is the same
+    /// text, so a stored vector is as good as a new one, wherever in the index it is (a block moved to another page keeps it).
+    /// At most [`super::MAX_CHUNKS_PER_PAGE`] keys.
+    pub fn stored_vectors(&self, keys: &[(BlockUuid, ContentHash)]) -> Result<HashMap<(BlockUuid, ContentHash), Vec<f32>>, StoreError> {
+        let connection = self.core.live()?;
+        read::stored_vectors(&connection, self.core.manifest.dimension().get(), keys)
+    }
+
     /// What the index holds.
     pub fn coverage(&self) -> Result<Coverage, StoreError> {
         let connection = self.core.live()?;
@@ -166,6 +177,24 @@ impl IndexWriter {
     pub async fn mark_reconciled_within(&self, timeout: Duration) -> Result<(), StoreError> {
         let writer = self.clone();
         within(timeout, self.core.interrupt.clone(), move || writer.mark_reconciled()).await
+    }
+
+    /// [`IndexWriter::heartbeat`] on the blocking pool, given up after `timeout`.
+    pub async fn heartbeat_within(&self, timeout: Duration) -> Result<(), StoreError> {
+        let writer = self.clone();
+        within(timeout, self.core.interrupt.clone(), move || writer.heartbeat()).await
+    }
+
+    /// [`IndexWriter::stored_vectors`] on the blocking pool, given up after `timeout`.
+    pub async fn stored_vectors_within(&self, timeout: Duration, keys: Vec<(BlockUuid, ContentHash)>) -> Result<HashMap<(BlockUuid, ContentHash), Vec<f32>>, StoreError> {
+        let writer = self.clone();
+        within(timeout, self.core.interrupt.clone(), move || writer.stored_vectors(&keys)).await
+    }
+
+    /// [`IndexWriter::coverage`] on the blocking pool, given up after `timeout`.
+    pub async fn coverage_within(&self, timeout: Duration) -> Result<Coverage, StoreError> {
+        let writer = self.clone();
+        within(timeout, self.core.interrupt.clone(), move || writer.coverage()).await
     }
 
     /// [`IndexWriter::indexed_pages`] on the blocking pool, given up after `timeout`.
