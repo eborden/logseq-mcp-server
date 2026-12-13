@@ -1,12 +1,14 @@
 //! The semantic-search seam (#784, plan #781): the opt-in `semantic` config section and the
-//! deterministic fake embedder (below). No network, no model, no LogSeq.
+//! deterministic fake embedder. No network, no model, no LogSeq.
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use logseq_mcp_server::config::{Config, ConfigError, parse_config};
 use logseq_mcp_server::semantic::config::{
     DEFAULT_BATCH_SIZE, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, MAX_BATCH_SIZE, MAX_DIMENSION, SemanticConfig,
 };
+use logseq_mcp_server::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FAKE_DIGEST, FAKE_NAME, FakeEmbedder};
 
 fn config_with(section: &str) -> String {
     format!(r#"{{"authToken":"x","semantic":{section}}}"#)
@@ -213,4 +215,134 @@ fn a_refusal_never_shows_a_value_from_the_file() {
         assert!(message.starts_with("Configuration validation failed: semantic"), "{message}");
         assert!(!message.contains(SECRET), "{message}");
     }
+}
+
+// ---- the fake embedder ----
+
+fn fake(dimension: usize) -> FakeEmbedder {
+    FakeEmbedder::new(NonZeroUsize::new(dimension).unwrap())
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn texts(items: &[&str]) -> Vec<String> {
+    items.iter().map(|text| (*text).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn equal_text_is_the_same_vector_across_instances_and_calls() {
+    let batch = texts(&["Project Atlas kickoff notes", "a second block", "Project Atlas kickoff notes"]);
+    let first = fake(64).embed_documents(&batch).await.unwrap();
+    let second = fake(64).embed_documents(&batch).await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first[0], first[2]);
+    assert_ne!(first[0], first[1]);
+    // A query is embedded as a document is: the same text, the same vector.
+    assert_eq!(fake(64).embed_query("Project Atlas kickoff notes").await.unwrap(), first[0]);
+}
+
+#[tokio::test]
+async fn the_vectors_are_pinned_so_a_change_to_the_algorithm_is_seen() {
+    // FNV-1a of "alice" is 0x508b2abb65a03907: coordinate 7 of 8, top bit clear, so +1.
+    assert_eq!(fake(8).embed_query("alice").await.unwrap(), vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+}
+
+#[tokio::test]
+async fn every_vector_has_the_identity_dimension_and_unit_length() {
+    for dimension in [1, 2, 7, 64, 768] {
+        let embedder = fake(dimension);
+        assert_eq!(embedder.identity().dimension.get(), dimension);
+        let batch = texts(&["alpha beta", "gamma", "!!!", "ünïcode wörds", "x"]);
+        let mut vectors = embedder.embed_documents(&batch).await.unwrap();
+        vectors.push(embedder.embed_query("a query").await.unwrap());
+        for vector in vectors {
+            assert_eq!(vector.len(), dimension);
+            let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-5, "dimension {dimension}: norm {norm}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn similar_texts_are_nearer_than_unrelated_ones() {
+    let embedder = fake(256);
+    let near = cosine(
+        &embedder.embed_query("meeting notes for project atlas").await.unwrap(),
+        &embedder.embed_query("project atlas meeting").await.unwrap(),
+    );
+    let far = cosine(
+        &embedder.embed_query("meeting notes for project atlas").await.unwrap(),
+        &embedder.embed_query("grocery list with apples and bread").await.unwrap(),
+    );
+    assert!(near > 0.5, "near {near}");
+    assert!(far < near / 2.0, "far {far}, near {near}");
+    // Case and punctuation do not matter: the words do.
+    let same = cosine(
+        &embedder.embed_query("Project, ATLAS!").await.unwrap(),
+        &embedder.embed_query("project atlas").await.unwrap(),
+    );
+    assert!((same - 1.0).abs() < 1e-5, "same {same}");
+}
+
+#[tokio::test]
+async fn text_with_no_words_still_gets_a_distinct_unit_vector() {
+    let embedder = fake(64);
+    let dots = embedder.embed_query("...").await.unwrap();
+    let dashes = embedder.embed_query("---").await.unwrap();
+    assert_ne!(dots, dashes);
+    assert!((dots.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
+}
+
+#[tokio::test]
+async fn an_empty_batch_is_an_empty_answer() {
+    assert_eq!(fake(16).embed_documents(&[]).await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn a_batch_of_one_and_a_large_batch_keep_their_order() {
+    let embedder = fake(32);
+    assert_eq!(embedder.embed_documents(&texts(&["solo"])).await.unwrap(), vec![embedder.embed_query("solo").await.unwrap()]);
+    let many: Vec<String> = (0..500).map(|i| format!("block number {i}")).collect();
+    let vectors = embedder.embed_documents(&many).await.unwrap();
+    assert_eq!(vectors.len(), 500);
+    for (i, vector) in vectors.iter().enumerate() {
+        assert_eq!(vector, &embedder.embed_query(&many[i]).await.unwrap(), "position {i}");
+    }
+}
+
+#[tokio::test]
+async fn empty_or_blank_text_is_a_permanent_error_that_does_not_quote_the_text() {
+    let embedder = fake(16);
+    for blank in ["", " ", "\n\t "] {
+        match embedder.embed_query(blank).await {
+            Err(EmbedError::Permanent(message)) => assert_eq!(message, "the query text is empty"),
+            other => panic!("expected Permanent for {blank:?}, got {other:?}"),
+        }
+    }
+    // One blank text fails the batch, and names its position, never a text.
+    match embedder.embed_documents(&texts(&["fine", "also fine", "  "])).await {
+        Err(EmbedError::Permanent(message)) => assert_eq!(message, "text 2 is empty"),
+        other => panic!("expected Permanent, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_identity_names_the_fake() {
+    assert_eq!(
+        fake(12).identity(),
+        EmbedderIdentity { name: FAKE_NAME.into(), digest: FAKE_DIGEST.into(), dimension: NonZeroUsize::new(12).unwrap() }
+    );
+}
+
+#[test]
+fn errors_say_what_to_do_and_carry_no_text() {
+    assert_eq!(
+        EmbedError::RateLimited { retry_after: Some(Duration::from_millis(1500)) }.to_string(),
+        "the embedding endpoint is rate-limiting requests; it asked to wait 1500 ms"
+    );
+    assert_eq!(EmbedError::RateLimited { retry_after: None }.to_string(), "the embedding endpoint is rate-limiting requests");
+    assert!(EmbedError::Transient("timed out".into()).to_string().contains("may work again"));
+    assert!(EmbedError::Permanent("unknown model".into()).to_string().contains("cannot succeed"));
 }

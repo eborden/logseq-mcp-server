@@ -11,3 +11,4 @@
 //! Nothing here makes a network call, and nothing in the server calls it yet.
 
 pub mod config;
+pub mod embedder;
