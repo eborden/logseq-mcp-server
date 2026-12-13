@@ -206,6 +206,15 @@ describe('ADR-0035: release.yml is manual, main-only, dry-run by default and dra
     expect(scripts).toContain('cargo test --release --locked --target "$TARGET" --lib');
   });
 
+  it('installs musl-tools on the Linux leg before it builds, because the bundled SQLite is C (ADR-0041)', () => {
+    const steps = stepsOf(at(parseWorkflowYaml(source), 'jobs', 'build'));
+    const install = steps.findIndex(step => /\bapt-get install\b[^\n]*\bmusl-tools\b/.test(step.map.get('run')?.value ?? ''));
+    const build = steps.findIndex(step => (step.map.get('run')?.value ?? '').includes('cargo build --release'));
+    expect(install, 'no step installs musl-tools').toBeGreaterThanOrEqual(0);
+    expect(install, 'musl-tools has to be installed before the build').toBeLessThan(build);
+    expect(steps[install].map.get('if')?.value, 'only the Linux leg installs it').toBe("runner.os == 'Linux'");
+  });
+
   describe('fails when it is broken', () => {
     /** The source with `needle` replaced, and a check that it was there, so a rewritten workflow can't make a case vacuous. */
     const changed = (needle: string, replacement: string) => {
