@@ -1,0 +1,676 @@
+//! The reconciler (#788, ADR-0040): the calls a pass makes to LogSeq and what it embeds, a first index, a pass with nothing to do, an
+//! edit, a deletion, a failing embedder, a killed pass resumed, two reconcilers on one index, and where the index may be.
+//!
+//! LogSeq is `common::mock_logseq_answering` over a made-up graph (`Graph` below), so every call is counted and nothing touches a real
+//! graph or LogSeq's own port. The embedder is the deterministic fake, wrapped to count what it is asked and to fail on cue. Every page,
+//! block and word here is made up (BR-0001).
+
+mod common;
+
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{MockLogseq, client, methods, mock_logseq_answering};
+use logseq_mcp_server::dates::Clock;
+use logseq_mcp_server::semantic::boot::{self, Setup, Start};
+use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
+use logseq_mcp_server::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbedder};
+use logseq_mcp_server::semantic::reconcile::{PassReport, Settings};
+use logseq_mcp_server::semantic::status::{State, StatusCell, Unavailable};
+use logseq_mcp_server::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, PathRefusal, StoreError, WriterOptions};
+use serde_json::{Value, json};
+
+const DIMENSION: usize = 32;
+
+// ---- a made-up graph, answering as LogSeq does ----
+
+struct FakeBlock {
+    id: i64,
+    content: String,
+}
+
+struct FakePage {
+    id: i64,
+    title: String,
+    file_time: Option<String>,
+    blocks: Vec<FakeBlock>,
+}
+
+struct Graph {
+    dir: String,
+    pages: Vec<FakePage>,
+    next_block: i64,
+    /// Answer `null` to every Datalog query, as LogSeq does with no graph open.
+    no_answer: bool,
+}
+
+fn uuid(n: i64) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+/// A block of about 800 characters of its own words (a label of up to 11 characters keeps it in one chunk, under 1600): two of them never merge into one chunk (the target is 800).
+fn paragraph(label: &str) -> String {
+    format!("{label} {}", format!("{label}word ").repeat(80))
+}
+
+impl Graph {
+    fn new(dir: &Path) -> Graph {
+        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, no_answer: false }
+    }
+
+    fn add_page(&mut self, title: &str, file_time: Option<&str>, blocks: &[String]) -> i64 {
+        let id = 100 + self.pages.len() as i64;
+        let mut page = FakePage { id, title: title.to_owned(), file_time: file_time.map(str::to_owned), blocks: Vec::new() };
+        for content in blocks {
+            self.next_block += 1;
+            page.blocks.push(FakeBlock { id: self.next_block, content: content.clone() });
+        }
+        self.pages.push(page);
+        id
+    }
+
+    fn page_mut(&mut self, id: i64) -> &mut FakePage {
+        self.pages.iter_mut().find(|page| page.id == id).unwrap()
+    }
+
+    fn pull(page: &FakePage) -> Value {
+        json!({"id": page.id, "uuid": uuid(page.id), "name": page.title.to_lowercase(), "original-name": page.title, "journal?": false})
+    }
+
+    fn ids_in(query: &str) -> Vec<i64> {
+        let start = query.find("[(ground [").expect("a grounded query") + "[(ground [".len();
+        let end = query[start..].find(']').unwrap() + start;
+        query[start..end].split(' ').map(|n| n.parse().unwrap()).collect()
+    }
+
+    fn answer(&self, request: &Value) -> Value {
+        match request["method"].as_str().unwrap() {
+            "logseq.App.getCurrentGraph" => json!({"name": "made up", "path": self.dir, "url": "logseq_local_made_up"}),
+            "logseq.DB.datascriptQuery" => {
+                if self.no_answer {
+                    return Value::Null;
+                }
+                let query = request["args"][0].as_str().unwrap();
+                if query.contains("file/last-modified-at") {
+                    Value::Array(self.pages.iter().filter_map(|page| page.file_time.as_ref().map(|time| json!([Graph::pull(page), time]))).collect())
+                } else if query.starts_with("[:find ?p :where [?b :block/page ?p]") {
+                    Value::Array(self.pages.iter().filter(|page| page.blocks.iter().any(|b| !b.content.is_empty())).map(|page| json!([page.id])).collect())
+                } else if query.contains("(pull ?p [") {
+                    let ids = Graph::ids_in(query);
+                    Value::Array(self.pages.iter().filter(|page| ids.contains(&page.id)).map(|page| json!([Graph::pull(page)])).collect())
+                } else if query.contains("(pull ?b [") {
+                    let ids = Graph::ids_in(query);
+                    let mut rows = Vec::new();
+                    for page in self.pages.iter().filter(|page| ids.contains(&page.id)) {
+                        let mut left = page.id;
+                        for block in &page.blocks {
+                            rows.push(json!([{"id": block.id, "uuid": uuid(block.id), "content": block.content, "parent": {"id": page.id}, "left": {"id": left}, "page": {"id": page.id}}]));
+                            left = block.id;
+                        }
+                    }
+                    Value::Array(rows)
+                } else {
+                    panic!("a query the made-up graph does not answer: {query}")
+                }
+            }
+            other => panic!("a method the made-up graph does not answer: {other}"),
+        }
+    }
+}
+
+// ---- an embedder that counts, and fails on cue ----
+
+type FailRule = Box<dyn Fn(&[String], usize) -> Option<EmbedError> + Send + Sync>;
+
+struct Recording {
+    inner: FakeEmbedder,
+    /// How many `embed_documents` calls, and every text asked for, in order.
+    calls: AtomicUsize,
+    texts: Mutex<Vec<String>>,
+    fail: Mutex<Option<FailRule>>,
+    delay: Mutex<Duration>,
+    /// Run before the n-th call (1-based).
+    hook: Mutex<Option<(usize, Box<dyn Fn() + Send + Sync>)>>,
+}
+
+impl Recording {
+    fn new() -> Arc<Recording> {
+        Arc::new(Recording {
+            inner: FakeEmbedder::new(NonZeroUsize::new(DIMENSION).unwrap()),
+            calls: AtomicUsize::new(0),
+            texts: Mutex::new(Vec::new()),
+            fail: Mutex::new(None),
+            delay: Mutex::new(Duration::ZERO),
+            hook: Mutex::new(None),
+        })
+    }
+
+    fn failing(&self, rule: impl Fn(&[String], usize) -> Option<EmbedError> + Send + Sync + 'static) {
+        *self.fail.lock().unwrap() = Some(Box::new(rule));
+    }
+
+    fn healthy(&self) {
+        *self.fail.lock().unwrap() = None;
+    }
+
+    fn texts_asked(&self) -> usize {
+        self.texts.lock().unwrap().len()
+    }
+
+    fn reset(&self) {
+        self.calls.store(0, Ordering::SeqCst);
+        self.texts.lock().unwrap().clear();
+    }
+}
+
+impl Embedder for Recording {
+    async fn embed_documents(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some((at, hook)) = &*self.hook.lock().unwrap() {
+            if *at == call {
+                hook();
+            }
+        }
+        let delay = *self.delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        if let Some(rule) = &*self.fail.lock().unwrap() {
+            if let Some(error) = rule(texts, call) {
+                return Err(error);
+            }
+        }
+        self.texts.lock().unwrap().extend(texts.iter().cloned());
+        self.inner.embed_documents(texts).await
+    }
+
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        self.inner.embed_query(text).await
+    }
+
+    fn identity(&self) -> EmbedderIdentity {
+        self.inner.identity()
+    }
+}
+
+// ---- the world a test runs in ----
+
+static COUNT: AtomicU32 = AtomicU32::new(0);
+
+struct World {
+    root: PathBuf,
+    graph_dir: PathBuf,
+    config_path: PathBuf,
+    graph: Arc<Mutex<Graph>>,
+    logseq: MockLogseq,
+    embedder: Arc<Recording>,
+    status: Arc<StatusCell>,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl World {
+    async fn new() -> World {
+        let root = std::env::temp_dir().join(format!("logseq-mcp-reconcile-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst)));
+        let graph_dir = root.join("graph");
+        std::fs::create_dir_all(&graph_dir).unwrap();
+        let root = root.canonicalize().unwrap();
+        let graph_dir = graph_dir.canonicalize().unwrap();
+        let graph = Arc::new(Mutex::new(Graph::new(&graph_dir)));
+        let seen = Arc::clone(&graph);
+        let logseq = mock_logseq_answering(move |request| seen.lock().unwrap().answer(request)).await;
+        World { config_path: root.join("config").join("config.json"), root, graph_dir, graph, logseq, embedder: Recording::new(), status: Arc::new(StatusCell::new()) }
+    }
+
+    fn setup(&self) -> Setup {
+        let mut setup = Setup::new(Arc::new(client(&self.logseq)), self.config_path.clone(), None);
+        setup.settings = Settings { page_batch: 2, ..Settings::default() }.without_waits();
+        setup.start = Start::default().without_waits();
+        setup
+    }
+
+    /// One boot of the reconciler with this world's embedder.
+    async fn boot(&self) -> Option<PassReport> {
+        boot::run_with(Arc::clone(&self.embedder), &self.setup(), &self.status).await
+    }
+
+    fn manifest(&self) -> Manifest {
+        Manifest { embedder: self.embedder.identity(), chunker_version: CHUNKER_VERSION, graph: GraphId::parse(self.graph_dir.to_str().unwrap()).unwrap() }
+    }
+
+    fn index_path(&self) -> IndexPath {
+        IndexPath::parse(&self.config_path.parent().unwrap().join("semantic-index.sqlite"), &[]).unwrap()
+    }
+
+    /// What the index holds now: its pages (by uuid, sorted) and its chunk count.
+    fn held(&self) -> (Vec<String>, u64) {
+        let (writer, _) = IndexWriter::open(&self.index_path(), &self.manifest(), &WriterOptions::default()).unwrap();
+        let mut pages: Vec<String> = writer.indexed_pages().unwrap().iter().map(|entry| entry.page.as_str().to_owned()).collect();
+        pages.sort();
+        (pages, writer.coverage().unwrap().chunks)
+    }
+
+    fn logseq_calls(&self) -> usize {
+        methods(&self.logseq).len()
+    }
+}
+
+/// Three pages with two chunks each (told by their files) and one page with one block and no file.
+fn standard(world: &World) -> (i64, i64, i64, i64) {
+    let mut graph = world.graph.lock().unwrap();
+    let a = graph.add_page("Alice Notes", Some("2025-01-01T00:00:00.000Z"), &[paragraph("alpha"), paragraph("bravo")]);
+    let b = graph.add_page("Bob Notes", Some("2025-01-02T00:00:00.000Z"), &[paragraph("charlie"), paragraph("delta")]);
+    let c = graph.add_page("Carol Notes", Some("2025-01-03T00:00:00.000Z"), &[paragraph("echo"), paragraph("foxtrot")]);
+    let d = graph.add_page("Dave Draft", None, &["a single block of a page with no file".to_owned()]);
+    // A page that has neither a file nor a block, as LogSeq makes for a link target: it is not listed and not indexed.
+    graph.add_page("Empty Target", None, &[]);
+    (a, b, c, d)
+}
+
+// ---- a first index, and a pass with nothing to do ----
+
+#[tokio::test]
+async fn a_first_index_lists_in_a_fixed_number_of_calls_and_fetches_blocks_per_batch_of_pages() {
+    let world = World::new().await;
+    standard(&world);
+    let report = world.boot().await.expect("the pass runs");
+    assert_eq!((report.pages_listed, report.pages_written, report.pages_unchanged, report.pages_failed), (4, 4, 0, 0));
+    assert_eq!(report.chunks_embedded, 7);
+    assert_eq!(world.embedder.texts_asked(), 7);
+    let (pages, chunks) = world.held();
+    assert_eq!((pages.len(), chunks), (4, 7));
+    // getCurrentGraph (boot), the two listings, the pages with blocks and no file, 4 pages in batches of 2, and the graph check before the end.
+    let calls = methods(&world.logseq);
+    assert_eq!(calls.len(), 1 + 2 + 1 + 2 + 1, "{calls:?}");
+    assert_eq!(calls.iter().filter(|m| *m == "logseq.App.getCurrentGraph").count(), 2);
+    let queries: Vec<String> = world.logseq.seen.lock().unwrap().iter().filter_map(|call| call["args"][0].as_str().map(str::to_owned)).collect();
+    assert_eq!(queries.iter().filter(|q| q.contains("(pull ?b [")).count(), 2, "one blocks query per batch, never one per page");
+    assert!(queries.iter().all(|q| !q.contains("updated-at")), "`:block/updated-at` is not a change signal");
+    let status = world.status.snapshot();
+    assert_eq!((status.state, status.pages_total, status.pages_indexed, status.chunks), (State::Idle, Some(4), 4, 7));
+    assert_eq!(status.coverage(), Some(1.0));
+    assert!(status.last_reconciled_ms.is_some());
+}
+
+#[tokio::test]
+async fn a_pass_with_nothing_to_do_embeds_nothing_and_makes_a_fixed_small_number_of_calls() {
+    let world = World::new().await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        // 30 pages with files, so a pass that asked per page would show.
+        for n in 0..30 {
+            graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}"))]);
+        }
+    }
+    world.boot().await.expect("the first pass runs");
+    world.embedder.reset();
+    let before = world.logseq_calls();
+    let report = world.boot().await.expect("the second pass runs");
+    assert_eq!((report.pages_listed, report.pages_unchanged, report.pages_written, report.chunks_embedded), (30, 30, 0, 0));
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0, "nothing is embedded");
+    // getCurrentGraph, the pages with files, the pages with blocks: three calls for 30 pages.
+    assert_eq!(world.logseq_calls() - before, 3);
+    assert_eq!(report.logseq_calls, 2, "the pass itself made two calls; the third was the boot's");
+}
+
+#[tokio::test]
+async fn a_page_with_no_file_is_read_every_pass_and_embedded_only_when_its_content_changed() {
+    let world = World::new().await;
+    let (_, _, _, draft) = standard(&world);
+    world.boot().await.unwrap();
+    world.embedder.reset();
+    let before = world.logseq_calls();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_unchanged, report.pages_written, report.chunks_embedded), (4, 0, 0));
+    // graph, files, blocks, the pages with blocks and no file (1), and their blocks (1).
+    assert_eq!(world.logseq_calls() - before, 5);
+    world.graph.lock().unwrap().page_mut(draft).blocks[0].content = "the same page with other words".to_owned();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_written, report.chunks_embedded), (1, 1));
+}
+
+// ---- an edit, a deletion ----
+
+#[tokio::test]
+async fn an_edited_page_embeds_only_its_changed_chunk() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    world.embedder.reset();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        let page = graph.page_mut(a);
+        page.blocks[1].content = paragraph("bravoedited");
+        page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    }
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_written, report.pages_unchanged, report.chunks_embedded, report.chunks_reused), (1, 3, 1, 1));
+    let texts = world.embedder.texts.lock().unwrap().clone();
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains("bravoedited"), "only the edited block's chunk was embedded");
+    assert_eq!(world.held().1, 7, "the old chunk is gone and the new one is in: no duplicate");
+}
+
+#[tokio::test]
+async fn a_touched_file_with_the_same_content_moves_the_signal_and_embeds_nothing() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    world.embedder.reset();
+    world.graph.lock().unwrap().page_mut(a).file_time = Some("2025-03-01T00:00:00.000Z".to_owned());
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_written, report.chunks_embedded, report.chunks_reused), (1, 0, 2));
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
+    let again = world.boot().await.unwrap();
+    assert_eq!((again.pages_written, again.pages_unchanged), (0, 4), "the new signal is recorded");
+}
+
+#[tokio::test]
+async fn a_renamed_page_is_a_change_though_its_file_time_is_the_same() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    world.graph.lock().unwrap().page_mut(a).title = "Alice Renamed".to_owned();
+    let report = world.boot().await.unwrap();
+    assert_eq!(report.pages_written, 1);
+}
+
+#[tokio::test]
+async fn a_deleted_page_and_a_page_that_lost_its_text_are_removed_from_the_index() {
+    let world = World::new().await;
+    let (a, _, _, draft) = standard(&world);
+    world.boot().await.unwrap();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.pages.retain(|page| page.id != a);
+        graph.page_mut(draft).blocks.clear();
+    }
+    let report = world.boot().await.unwrap();
+    assert_eq!(report.pages_removed, 2);
+    let (pages, chunks) = world.held();
+    assert_eq!((pages.len(), chunks), (2, 4));
+    assert!(!pages.contains(&uuid(a)));
+}
+
+// ---- the embedder fails, and the pass is killed ----
+
+#[tokio::test]
+async fn an_embedder_that_fails_past_its_retries_stops_the_pass_and_the_next_boot_finishes_it() {
+    let world = World::new().await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        for n in 0..8 {
+            graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}")), paragraph(&format!("other{n}"))]);
+        }
+    }
+    // Healthy for the first batch (2 pages), then down.
+    world.embedder.failing(|_, call| (call > 1).then(|| EmbedError::Transient("down".to_owned())));
+    let outcome = world.boot().await;
+    assert!(outcome.is_none(), "the pass stopped early");
+    let status = world.status.snapshot();
+    assert_eq!(status.state, State::Idle);
+    assert!(matches!(status.last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::Embedder))));
+    let attempts = Settings::default().embed_attempts as usize;
+    let max_failures = Settings::default().max_consecutive_failures as usize;
+    // One batch embedded, then `max_consecutive_failures` batches that each used all their attempts, and no more.
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 1 + attempts * max_failures);
+    let (pages, _) = world.held();
+    assert_eq!(pages.len(), 2, "what was written stays written, and nothing half-written is there");
+    assert_eq!(world.status.snapshot().last_reconciled_ms, None, "a pass that did not finish is not recorded as one");
+
+    world.embedder.healthy();
+    world.embedder.reset();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_unchanged, report.pages_written), (2, 6));
+    // The end state is the one a run that was never interrupted reaches: 8 pages, 16 chunks, none twice.
+    let (pages, chunks) = world.held();
+    assert_eq!((pages.len(), chunks), (8, 16));
+    assert_eq!(world.embedder.texts_asked(), 12, "only what was missing was embedded");
+}
+
+#[tokio::test]
+async fn a_rate_limit_is_waited_out_and_a_long_ask_is_not() {
+    let world = World::new().await;
+    standard(&world);
+    world.embedder.failing(|_, call| (call == 1).then(|| EmbedError::RateLimited { retry_after: Some(Duration::from_millis(5)) }));
+    let report = world.boot().await.unwrap();
+    assert_eq!(report.pages_written, 4);
+    let world = World::new().await;
+    standard(&world);
+    world.embedder.failing(|_, _| Some(EmbedError::RateLimited { retry_after: Some(Duration::from_secs(3600)) }));
+    let report = world.boot().await.expect("two batches failed, which is under the limit in a row, so the pass goes on to its end");
+    // An ask past the limit ends the attempts at once: 1 request per batch, not 3. The pages are counted as failed, not dropped.
+    assert_eq!((world.embedder.calls.load(Ordering::SeqCst), report.pages_failed, report.pages_written), (2, 4, 0));
+    assert_eq!(world.status.snapshot().pages_failed, 4);
+}
+
+#[tokio::test]
+async fn a_chunk_the_model_refuses_costs_that_chunk_and_not_its_page_or_its_batch() {
+    let world = World::new().await;
+    standard(&world);
+    world.graph.lock().unwrap().pages[1].blocks[1].content = paragraph("refusedtext");
+    world.embedder.failing(|texts, _| texts.iter().any(|t| t.contains("refusedtext")).then(|| EmbedError::Permanent("longer than the context".to_owned())));
+    let report = world.boot().await.expect("one refused chunk does not stop the pass");
+    assert_eq!((report.pages_written, report.chunks_skipped, report.pages_failed), (4, 1, 0));
+    assert_eq!(world.held().1, 6, "every other chunk is in, and the page it belongs to is searched without that one");
+    assert_eq!(world.status.snapshot().chunks_skipped, 1);
+
+    // The page is looked at again on the next boot, and only its refused chunk is asked for again.
+    world.embedder.reset();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_written, report.pages_unchanged, report.chunks_skipped), (1, 3, 1));
+    assert!(world.embedder.texts.lock().unwrap().is_empty(), "the refused text never succeeds, and the others are reused");
+}
+
+#[tokio::test]
+async fn killing_a_pass_at_any_batch_and_running_again_converges_to_the_same_end_state() {
+    // The reference: an uninterrupted pass.
+    let reference = World::new().await;
+    {
+        let mut graph = reference.graph.lock().unwrap();
+        for n in 0..8 {
+            graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}")), paragraph(&format!("other{n}"))]);
+        }
+    }
+    reference.boot().await.unwrap();
+    let (reference_pages, reference_chunks) = reference.held();
+
+    // Killed after each batch in turn: the embedder fails for good from call `k` on.
+    for k in 2..=3 {
+        let world = World::new().await;
+        {
+            let mut graph = world.graph.lock().unwrap();
+            for n in 0..8 {
+                graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}")), paragraph(&format!("other{n}"))]);
+            }
+        }
+        world.embedder.failing(move |_, call| (call >= k).then(|| EmbedError::Transient("killed".to_owned())));
+        // k = 2 stops the pass (three batches in a row fail); k = 3 leaves two pages undone and finishes. Either way, what is done stays done.
+        world.boot().await;
+        world.embedder.healthy();
+        world.boot().await.unwrap();
+        let (pages, chunks) = world.held();
+        assert_eq!((pages, chunks), (reference_pages.clone(), reference_chunks), "killed at call {k}");
+    }
+}
+
+// ---- LogSeq answers badly ----
+
+#[tokio::test]
+async fn a_null_answer_is_not_an_empty_graph_and_nothing_is_removed_by_it() {
+    let world = World::new().await;
+    standard(&world);
+    world.boot().await.unwrap();
+    world.graph.lock().unwrap().no_answer = true;
+    let outcome = world.boot().await;
+    assert!(outcome.is_none());
+    assert_eq!(world.held().0.len(), 4, "a pass that could not list the graph removes nothing");
+    assert!(matches!(world.status.snapshot().last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::LogSeq))));
+}
+
+#[tokio::test]
+async fn logseq_not_running_is_retried_a_bounded_number_of_times_and_then_reported() {
+    let world = World::new().await;
+    let mut setup = world.setup();
+    // Nothing listens here.
+    let dead = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    setup.client = Arc::new(logseq_mcp_server::client::LogseqClient::new(&logseq_mcp_server::config::Config {
+        api_url: dead,
+        auth_token: "t".into(),
+        timeout_ms: Some(500),
+        tips: None,
+        semantic: None,
+    }));
+    let outcome = boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await;
+    assert!(outcome.is_none());
+    assert_eq!(world.status.snapshot().state, State::Unavailable(Unavailable::LogSeq));
+    assert!(!world.index_path().as_path().exists(), "no index file without a graph to index");
+}
+
+// ---- two reconcilers, one index ----
+
+#[tokio::test]
+async fn a_second_reconciler_does_not_write_while_the_first_holds_the_lease() {
+    let world = World::new().await;
+    standard(&world);
+    let (held, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
+    let before = world.logseq_calls();
+    let outcome = world.boot().await;
+    assert!(outcome.is_none());
+    assert_eq!(world.status.snapshot().state, State::OtherWriter);
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0, "it embedded nothing");
+    assert_eq!(world.logseq_calls() - before, 1, "it asked LogSeq only which graph is open");
+    drop(held);
+    assert!(world.boot().await.is_some(), "with the lease free it indexes");
+}
+
+#[tokio::test]
+async fn two_reconcilers_booting_together_index_once() {
+    let world = World::new().await;
+    standard(&world);
+    let (first, second) = tokio::join!(world.boot(), world.boot());
+    // Either one held the lease throughout, or the second came after the first had let it go and found nothing to do.
+    let reports: Vec<PassReport> = [first, second].into_iter().flatten().collect();
+    assert!(!reports.is_empty());
+    assert_eq!(world.embedder.texts_asked(), 7, "each chunk was embedded once, in all");
+    assert_eq!(reports.iter().map(|r| r.chunks_embedded).sum::<u64>(), 7);
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn the_lease_is_kept_while_the_embedder_is_slow() {
+    let world = World::new().await;
+    standard(&world);
+    *world.embedder.delay.lock().unwrap() = Duration::from_millis(900);
+    let mut setup = world.setup();
+    setup.writer = WriterOptions { lease_ttl: Duration::from_millis(300), clock: Clock::System, ..WriterOptions::default() };
+    setup.settings.heartbeat = Duration::from_millis(50);
+    let manifest = world.manifest();
+    let path = world.index_path();
+    let stealing = async {
+        // While the first embedding request is in flight for three lease terms, try to take the lease.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        IndexWriter::open(&path, &manifest, &WriterOptions { lease_ttl: Duration::from_millis(300), ..WriterOptions::default() }).err()
+    };
+    let (outcome, stolen) = tokio::join!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status), stealing);
+    assert_eq!(stolen, Some(StoreError::LeaseHeld), "a writer that is only waiting keeps its lease");
+    assert!(outcome.is_some());
+}
+
+// ---- the index file is deleted under the writer ----
+
+#[tokio::test]
+async fn a_deleted_index_file_stops_the_writer_and_the_next_pass_builds_it_again() {
+    let world = World::new().await;
+    standard(&world);
+    let path = world.index_path().as_path().to_path_buf();
+    // The file goes while the first batch is being embedded.
+    *world.embedder.hook.lock().unwrap() = Some((1, Box::new(move || {
+        let _ = std::fs::remove_file(&path);
+    })));
+    let report = world.boot().await.expect("the pass after the rebuild finishes");
+    assert_eq!(report.pages_written, 4, "the new index was built from the start");
+    let (pages, chunks) = world.held();
+    assert_eq!((pages.len(), chunks), (4, 7));
+}
+
+// ---- where the index may be ----
+
+#[tokio::test]
+async fn the_index_is_kept_out_of_the_graph_directory_and_out_of_the_repository() {
+    // The config file, and so the index, would be in the graph directory.
+    let world = World::new().await;
+    standard(&world);
+    let mut setup = world.setup();
+    setup.config_path = world.graph_dir.join("config.json");
+    assert!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.is_none());
+    assert_eq!(world.status.snapshot().state, State::Unavailable(Unavailable::Index));
+    assert!(!world.graph_dir.join("semantic-index.sqlite").exists(), "nothing was written in the graph");
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
+
+    // The config file in a repository: the repository root the caller passes is refused too.
+    let repo = world.root.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("config")).unwrap();
+    let mut setup = world.setup();
+    setup.config_path = repo.join("config").join("config.json");
+    setup.repository_root = Some(repo.clone());
+    assert!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.is_none());
+    assert_eq!(world.status.snapshot().state, State::Unavailable(Unavailable::Index));
+    assert!(!repo.join("config").join("semantic-index.sqlite").exists());
+}
+
+#[test]
+fn the_index_path_is_built_with_both_keep_out_roots() {
+    let root = std::env::temp_dir().join(format!("logseq-mcp-keepout-{}", std::process::id()));
+    let graph = root.join("graph");
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&graph).unwrap();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let root_real = root.canonicalize().unwrap();
+    let (graph, repo, home) = (root_real.join("graph"), root_real.join("repo"), root_real.join("home"));
+
+    // Each root alone is enough to refuse, so a caller that passed only one, or neither, fails one of these two lines.
+    assert_eq!(boot::index_path(&graph.join("config.json"), Some(&repo), &graph).err(), Some(StoreError::Path(PathRefusal::InsideKeepOut)));
+    assert_eq!(boot::index_path(&repo.join("config.json"), Some(&repo), &graph).err(), Some(StoreError::Path(PathRefusal::InsideKeepOut)));
+    // With no repository (the server was not started in one), the graph still keeps it out.
+    assert_eq!(boot::index_path(&graph.join("config.json"), None, &graph).err(), Some(StoreError::Path(PathRefusal::InsideKeepOut)));
+    // A config file elsewhere is fine, and the index is next to it.
+    let path = boot::index_path(&home.join("config.json"), Some(&repo), &graph).unwrap();
+    assert_eq!(path.as_path(), home.join("semantic-index.sqlite"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---- the endpoint ----
+
+#[tokio::test]
+async fn an_endpoint_off_this_machine_is_refused_before_any_request_and_names_the_field() {
+    use logseq_mcp_server::semantic::config::SemanticConfig;
+    for endpoint in ["http://example.invalid:11434", "https://127.0.0.1:11434", "http://10.0.0.5:11434"] {
+        let world = World::new().await;
+        standard(&world);
+        let file = serde_json::json!({"apiUrl": "http://127.0.0.1:12345", "authToken": "t", "semantic": {"endpoint": endpoint, "model": "m"}});
+        let path = world.root.join("c.json");
+        std::fs::write(&path, file.to_string()).unwrap();
+        let config = logseq_mcp_server::config::load_config(&path).unwrap().semantic.expect("the section is valid");
+        let _: &SemanticConfig = &config;
+        let outcome = boot::run(config, world.setup(), Arc::clone(&world.status)).await;
+        assert!(outcome.is_none(), "{endpoint}");
+        assert_eq!(world.status.snapshot().state, State::Unavailable(Unavailable::EndpointNotLocal), "{endpoint}");
+        assert_eq!(world.logseq_calls(), 0, "no request to LogSeq, and none to the endpoint");
+        assert!(!world.index_path().as_path().exists());
+        assert!(Unavailable::EndpointNotLocal.to_string().contains("`semantic.endpoint`"));
+        assert!(!Unavailable::EndpointNotLocal.to_string().contains("example"), "never the value");
+    }
+}

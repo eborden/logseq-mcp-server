@@ -1,0 +1,758 @@
+//! The reconciler (#788): one pass that brings the index in step with the graph, and is safe to stop at any step.
+//!
+//! **What a pass does**, in a bounded number of LogSeq calls (ADR-0011):
+//! 1. Lists every page with the signal #783 found: the last-modified time of the page's file (one call), and the pages that have
+//!    blocks and no file (one call for their ids, and one per 200 of them for the pages), told by the hash of their content.
+//!    `:block/updated-at` is not a change signal and is never read. The HTTP API has no change feed.
+//! 2. Reads what the index holds ([`IndexWriter::indexed_pages`]) and compares. A page is unchanged when the signal it
+//!    was indexed under is the one it has now. The signal includes a token of the page's name, so a rename is a change.
+//! 3. Fetches the blocks of the changed and new pages in batches of [`Settings::page_batch`], one `ground`-batched query each (Pattern 4),
+//!    with a pause between batches. A no-change pass makes no such call, and embeds nothing.
+//! 4. Chunks each page, drops the chunks whose `(block uuid, hash of the chunk's text)` the index already holds (their vectors
+//!    are reused), embeds the rest in one pooled request set per batch, and replaces the page in one transaction.
+//! 5. Removes the pages the graph no longer has, and records when the pass finished.
+//!
+//! **Every step can fail after the one before it succeeded**, and a second server may be doing the same. So:
+//! - A page is written whole or not at all ([`IndexWriter::replace_page`]), and the same record twice leaves the same state, so a
+//!   pass that is killed anywhere and run again ends where an uninterrupted one would, with no chunk twice.
+//! - The writer holds a lease of 30 seconds. Every call that waits on LogSeq, the embedder or a pause is guarded by a
+//!   heartbeat, so a slow model does not let the lease run out under a writer that is only waiting. Two reconcilers on one index: the
+//!   second does not get the lease and does not write ([`StoreError::LeaseHeld`], see [`crate::semantic::boot`]).
+//! - [`StoreError::Timeout`] from a `_within` write means the page **may have been written**: it is whole either way, and the write is
+//!   repeated, never read as "nothing was written".
+//! - A transient or rate-limited embedder failure is retried with backoff, up to [`Settings::embed_attempts`] on top of the embedder's own. Past that the batch's pages are
+//!   left for the next boot (counted, not hidden), and after [`Settings::max_consecutive_failures`] such failures in a row the pass stops,
+//!   since a dead endpoint would otherwise cost the whole retry budget for every batch.
+//! - A text the model refuses for good (longer than its context: `truncate` is sent as `false` and the answer is an error, never a cut
+//!   text) is found by splitting the batch in halves, so one bad chunk costs that chunk and not its page or its batch. A page with a
+//!   skipped chunk is stored with a signal and hash that never match, so the next boot looks at it again, and the count is in
+//!   [`PassReport`] and the status. A page that fails on its own (over a bound, a bad link) is logged by uuid, counted and skipped.
+//!
+//! The pass never writes to stdout and logs nothing but fixed text, counts and page uuids, never a page name, a block or a path (ADR-0004).
+//! A `null` answer from LogSeq is not an empty graph (BR-0011): it stops the pass, and so does any infrastructure error (BR-0003).
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::client::{LogseqClient, LogseqError};
+use crate::edn::{BlockUuid, PageId, Query};
+use crate::semantic::chunker::{self, chunk_page};
+use crate::semantic::embedder::{EmbedError, Embedder};
+use crate::semantic::hash::{Hasher, hash_text, name_token};
+use crate::semantic::outline;
+use crate::semantic::queries;
+use crate::semantic::status::{PassEnd, State, StatusCell, Unavailable};
+use crate::semantic::store::{
+    Chunk, ContentHash, DEFAULT_CALL_TIMEOUT, DEFAULT_LEASE_TTL, IndexWriter, MAX_CHUNKS_PER_PAGE, MAX_INDEXED_PAGES, MAX_SIGNAL_CHARS, PageEntry, PageRecord, PageSignal, PageUuid,
+    StoreError,
+};
+use crate::semantic::wire::{self, BlockRow, FileTime, ListedPage};
+use crate::wire::ResponseError;
+
+/// The pages asked for by id in one call, for the pages that have blocks and no file.
+const IDS_PER_CALL: usize = 200;
+
+/// The bounds of a pass. [`Settings::default`] is what the server runs with; a test shortens the waits.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// Pages whose blocks one query fetches, and whose chunks are embedded together. A fixed bound on the load put on LogSeq.
+    pub page_batch: usize,
+    /// The wait between two batches, so a first index does not hold LogSeq's API busy.
+    pub batch_pause: Duration,
+    /// How long one store call may take.
+    pub call_timeout: Duration,
+    /// Attempts at one LogSeq call or one store write that failed in a way that may pass, the first included.
+    pub attempts: u32,
+    /// Attempts at one embedding request, the first included. Fewer than `attempts`: [`crate::semantic::http_embedder::HttpEmbedder`] already
+    /// retries a request four times with its own backoff, so each attempt here is a whole run of those.
+    pub embed_attempts: u32,
+    /// The wait before the second attempt; it doubles on each later one, up to `max_backoff`.
+    pub backoff: Duration,
+    pub max_backoff: Duration,
+    /// The longest `Retry-After` of the embedder that is waited out. A longer ask ends the attempts.
+    pub max_retry_after: Duration,
+    /// Batches in a row that the embedder failed (past the attempts) before the pass stops.
+    pub max_consecutive_failures: u32,
+    /// How often the lease is renewed while the pass waits.
+    pub heartbeat: Duration,
+    /// The embedding requests spent on finding the chunk a model refuses in one page.
+    pub isolate_budget: usize,
+    /// The pages one pass lists, at most. A graph with more is an error: a pass over a cut list would delete what it did not see.
+    pub max_pages: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            page_batch: 20,
+            batch_pause: Duration::from_millis(250),
+            call_timeout: DEFAULT_CALL_TIMEOUT,
+            attempts: 3,
+            embed_attempts: 2,
+            backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(8),
+            max_retry_after: Duration::from_secs(30),
+            max_consecutive_failures: 3,
+            heartbeat: DEFAULT_LEASE_TTL / 3,
+            isolate_budget: 64,
+            max_pages: MAX_INDEXED_PAGES,
+        }
+    }
+}
+
+impl Settings {
+    /// The same with no waits, for tests.
+    pub fn without_waits(self) -> Settings {
+        Settings { batch_pause: Duration::ZERO, backoff: Duration::ZERO, max_backoff: Duration::ZERO, ..self }
+    }
+}
+
+/// What a LogSeq call failed with, in fixed words (the client's own messages carry the API URL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogseqFailure {
+    NotRunning,
+    Timeout,
+    Auth,
+    Http(u16),
+    Api,
+    InvalidBody,
+    TooDeep,
+}
+
+impl LogseqFailure {
+    pub fn of(error: &LogseqError) -> LogseqFailure {
+        match error {
+            LogseqError::NotRunning { .. } => LogseqFailure::NotRunning,
+            LogseqError::Timeout { .. } => LogseqFailure::Timeout,
+            LogseqError::Auth { .. } => LogseqFailure::Auth,
+            LogseqError::Http { status, .. } => LogseqFailure::Http(*status),
+            LogseqError::Api { .. } => LogseqFailure::Api,
+            LogseqError::InvalidBody { .. } => LogseqFailure::InvalidBody,
+            LogseqError::TooDeep { .. } => LogseqFailure::TooDeep,
+        }
+    }
+
+    /// Might work if asked again soon.
+    pub fn may_pass(self) -> bool {
+        matches!(self, LogseqFailure::NotRunning | LogseqFailure::Timeout | LogseqFailure::Http(500..=599))
+    }
+}
+
+impl std::fmt::Display for LogseqFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LogseqFailure::NotRunning => f.write_str("LogSeq is not reachable"),
+            LogseqFailure::Timeout => f.write_str("LogSeq did not answer in time"),
+            LogseqFailure::Auth => f.write_str("LogSeq rejected the auth token"),
+            LogseqFailure::Http(status) => write!(f, "LogSeq answered with HTTP {status}"),
+            LogseqFailure::Api => f.write_str("LogSeq answered with an error"),
+            LogseqFailure::InvalidBody => f.write_str("LogSeq answered with a body that is not JSON"),
+            LogseqFailure::TooDeep => f.write_str("LogSeq answered with JSON nested deeper than this server reads"),
+        }
+    }
+}
+
+/// Why a pass stopped before it finished. What was written stays written: the pass is safe to repeat.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    Logseq(LogseqFailure),
+    /// LogSeq answered in a shape this server doesn't read.
+    Response(ResponseError),
+    /// LogSeq answered `null` where a list was asked for. `null` is not an empty graph (BR-0011).
+    NoAnswer(&'static str),
+    /// The graph has more pages than a pass lists, or a listing has more than it may.
+    TooMany(&'static str),
+    Store(StoreError),
+    /// The embedder failed past the retries, [`Settings::max_consecutive_failures`] batches in a row.
+    Embedder(EmbedError),
+    /// LogSeq has another graph open than the one the pass began on.
+    GraphChanged,
+}
+
+impl Stop {
+    /// The reason the status carries.
+    pub fn unavailable(&self) -> Unavailable {
+        match self {
+            Stop::Logseq(_) | Stop::Response(_) | Stop::NoAnswer(_) | Stop::TooMany(_) => Unavailable::LogSeq,
+            Stop::Store(StoreError::LeaseLost | StoreError::FileGone | StoreError::LeaseHeld) => Unavailable::WriterStopped,
+            Stop::Store(_) => Unavailable::Index,
+            Stop::Embedder(_) => Unavailable::Embedder,
+            Stop::GraphChanged => Unavailable::GraphUnknown,
+        }
+    }
+}
+
+impl std::fmt::Display for Stop {
+    /// Fixed text and kinds, never a value from the graph or the config.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stop::Logseq(failure) => write!(f, "{failure}"),
+            Stop::Response(error) => write!(f, "LogSeq answered {} in a shape this server can't read ({}: {})", error.method, error.path, error.problem),
+            Stop::NoAnswer(what) => write!(f, "LogSeq gave no answer to the query for {what} (no graph open, or a re-index in progress)"),
+            Stop::TooMany(what) => write!(f, "{what}"),
+            Stop::Store(error) => write!(f, "{error}"),
+            Stop::Embedder(error) => write!(f, "{error}"),
+            Stop::GraphChanged => f.write_str("LogSeq switched to another graph during the pass"),
+        }
+    }
+}
+
+impl std::error::Error for Stop {}
+
+impl From<StoreError> for Stop {
+    fn from(error: StoreError) -> Stop {
+        Stop::Store(error)
+    }
+}
+
+/// What one pass did, in counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassReport {
+    /// Pages the listing counted: those with a file, and those with blocks and no file.
+    pub pages_listed: u64,
+    /// Pages whose signal (or, with no file, whose content) is the one the index was built from.
+    pub pages_unchanged: u64,
+    /// Pages written: new ones and changed ones.
+    pub pages_written: u64,
+    /// Pages the graph no longer has, removed from the index.
+    pub pages_removed: u64,
+    /// Pages left alone for the next boot: a failure that did not pass, or a page over a bound.
+    pub pages_failed: u64,
+    /// Chunks embedded, and chunks whose vector the index already held.
+    pub chunks_embedded: u64,
+    pub chunks_reused: u64,
+    /// Chunks the model refuses, which their pages are searched without.
+    pub chunks_skipped: u64,
+    /// `logseq.DB.datascriptQuery` calls made, and embedding requests made (as the pass asked: the embedder may split one).
+    pub logseq_calls: u64,
+    pub embed_requests: u64,
+}
+
+/// A page the pass has to look at.
+struct Pending {
+    page: ListedPage,
+    /// What the page's file said, `None` for a page told by its content.
+    signal: Option<String>,
+}
+
+/// A page whose blocks were fetched: its chunks, with the key each is stored under.
+struct Work {
+    page: ListedPage,
+    signal: Option<String>,
+    hash: ContentHash,
+    chunks: Vec<(BlockUuid, ContentHash, String)>,
+}
+
+type Key = (BlockUuid, ContentHash);
+
+/// What the index records of a page that is missing a chunk: a hash no page content has, so the page is looked at again.
+fn incomplete(hash: &ContentHash) -> ContentHash {
+    Hasher::new().part(hash.as_str().as_bytes()).part(b"incomplete").finish()
+}
+
+/// The reconciler. It holds the writer, so it holds the lease; dropping it gives the lease up.
+pub struct Reconciler<E: Embedder> {
+    writer: IndexWriter,
+    embedder: Arc<E>,
+    client: Arc<LogseqClient>,
+    settings: Settings,
+    status: Arc<StatusCell>,
+    logseq_calls: AtomicU64,
+    embed_requests: AtomicU64,
+}
+
+impl<E: Embedder + Send + Sync> Reconciler<E> {
+    pub fn new(writer: IndexWriter, embedder: Arc<E>, client: Arc<LogseqClient>, settings: Settings, status: Arc<StatusCell>) -> Reconciler<E> {
+        Reconciler { writer, embedder, client, settings, status, logseq_calls: AtomicU64::new(0), embed_requests: AtomicU64::new(0) }
+    }
+
+    pub fn writer(&self) -> &IndexWriter {
+        &self.writer
+    }
+
+    /// One pass. Records its end in the status, and in the index (the last-reconciled time) when it finished.
+    pub async fn pass(&self) -> Result<PassReport, Stop> {
+        self.status.update(|s| s.state = State::Indexing);
+        let result = self.run().await;
+        match &result {
+            Ok(_) => self.status.update(|s| {
+                s.state = State::Idle;
+                s.last_pass = Some(PassEnd::Finished);
+            }),
+            Err(stop) => {
+                let reason = stop.unavailable();
+                self.status.update(|s| {
+                    s.state = State::Idle;
+                    s.last_pass = Some(PassEnd::Stopped(reason));
+                });
+            }
+        }
+        result
+    }
+
+    async fn run(&self) -> Result<PassReport, Stop> {
+        let mut report = PassReport::default();
+        let before = self.writer.coverage_within(self.settings.call_timeout).await?;
+        self.status.update(|s| {
+            s.pages_indexed = before.pages;
+            s.chunks = before.chunks;
+            s.last_reconciled_ms = before.last_reconciled_ms;
+            s.pages_failed = 0;
+            s.chunks_skipped = 0;
+        });
+
+        let listing = self.list().await?;
+        report.pages_listed = listing.len() as u64;
+        self.status.update(|s| s.pages_total = Some(listing.len() as u64));
+        let stored: HashMap<PageUuid, PageEntry> = self.stored_pages().await?;
+
+        let listed: HashSet<&PageUuid> = listing.iter().map(|pending| &pending.page.uuid).collect();
+        let stale: Vec<PageUuid> = {
+            let mut stale: Vec<PageUuid> = stored.keys().filter(|uuid| !listed.contains(uuid)).cloned().collect();
+            stale.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            stale
+        };
+        let mut pending: Vec<Pending> = Vec::new();
+        for item in listing {
+            // A page told by its file is unchanged when it was indexed under the same signal. A page told by its content has to be read to be told.
+            let unchanged = matches!((&item.signal, stored.get(&item.page.uuid)), (Some(signal), Some(entry)) if entry.signal.as_str() == signal);
+            if unchanged {
+                report.pages_unchanged += 1;
+            } else {
+                pending.push(item);
+            }
+        }
+
+        let mut consecutive = 0;
+        let batches: Vec<&[Pending]> = pending.chunks(self.settings.page_batch.max(1)).collect();
+        for (n, batch) in batches.iter().enumerate() {
+            if n > 0 {
+                self.pause(self.settings.batch_pause).await?;
+                tokio::task::yield_now().await;
+            }
+            let embedder_down = self.batch(batch, &stored, &mut report, &mut consecutive).await?;
+            let coverage = self.writer.coverage_within(self.settings.call_timeout).await?;
+            self.status.update(|s| {
+                s.pages_indexed = coverage.pages;
+                s.chunks = coverage.chunks;
+                s.pages_failed = report.pages_failed;
+                s.chunks_skipped = report.chunks_skipped;
+            });
+            if let Some(error) = embedder_down {
+                return Err(Stop::Embedder(error));
+            }
+        }
+
+        if report.pages_written > 0 || !stale.is_empty() {
+            self.same_graph().await?;
+        }
+        for page in stale {
+            self.remove(page).await?;
+            report.pages_removed += 1;
+        }
+        self.guard(self.writer.mark_reconciled_within(self.settings.call_timeout)).await??;
+        let coverage = self.writer.coverage_within(self.settings.call_timeout).await?;
+        self.status.update(|s| {
+            s.pages_indexed = coverage.pages;
+            s.chunks = coverage.chunks;
+            s.last_reconciled_ms = coverage.last_reconciled_ms;
+            s.pages_failed = report.pages_failed;
+            s.chunks_skipped = report.chunks_skipped;
+        });
+        report.logseq_calls = self.logseq_calls.load(Ordering::SeqCst);
+        report.embed_requests = self.embed_requests.load(Ordering::SeqCst);
+        Ok(report)
+    }
+
+    // ---- the listing ----
+
+    /// Every page with something to index, with the signal its file gives, in the order of the page ids.
+    async fn list(&self) -> Result<Vec<Pending>, Stop> {
+        let answer = self.ask(queries::pages_with_files()).await?;
+        let rows = wire::pages_with_times(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the pages with files"))?;
+        self.check_cap(rows.len())?;
+        let answer = self.ask(queries::pages_with_blocks()).await?;
+        let with_blocks = wire::page_ids(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the pages with blocks"))?;
+        self.check_cap(with_blocks.len())?;
+
+        let mut seen: HashSet<PageUuid> = HashSet::new();
+        let mut listed: Vec<Pending> = Vec::new();
+        let mut with_file: HashSet<PageId> = HashSet::new();
+        for (page, time) in rows {
+            with_file.insert(page.id);
+            if !seen.insert(page.uuid.clone()) {
+                continue;
+            }
+            // A time that is not text, or is more than a signal may be, is no signal: the page is told by its content.
+            let signal = match time {
+                FileTime::Text(time) => {
+                    let signal = format!("{}@{time}", name_token(&page.name));
+                    (signal.chars().count() <= MAX_SIGNAL_CHARS && PageSignal::parse(&signal).is_ok()).then_some(signal)
+                }
+                FileTime::Other => None,
+            };
+            listed.push(Pending { page, signal });
+        }
+        // The pages that have blocks and no file: their blocks are all that says what they hold.
+        let mut missing: Vec<PageId> = with_blocks.into_iter().filter(|id| !with_file.contains(id)).collect();
+        missing.sort();
+        missing.dedup();
+        for ids in missing.chunks(IDS_PER_CALL) {
+            let answer = self.ask(queries::pages_by_id(ids)).await?;
+            for page in wire::pages(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the pages with blocks and no file"))? {
+                if seen.insert(page.uuid.clone()) {
+                    listed.push(Pending { page, signal: None });
+                }
+            }
+        }
+        self.check_cap(listed.len())?;
+        listed.sort_by_key(|pending| pending.page.id);
+        Ok(listed)
+    }
+
+    fn check_cap(&self, count: usize) -> Result<(), Stop> {
+        if count > self.settings.max_pages {
+            return Err(Stop::TooMany("the graph has more pages than one pass lists, so it is not indexed (a list cut short would delete what it did not see)"));
+        }
+        Ok(())
+    }
+
+    async fn stored_pages(&self) -> Result<HashMap<PageUuid, PageEntry>, Stop> {
+        let entries = self.guard(self.writer.indexed_pages_within(self.settings.call_timeout)).await??;
+        Ok(entries.into_iter().map(|entry| (entry.page.clone(), entry)).collect())
+    }
+
+    /// Fails when LogSeq has another graph open than the index was made for.
+    async fn same_graph(&self) -> Result<(), Stop> {
+        let answer = self.ask_method("logseq.App.getCurrentGraph").await?;
+        let graph = wire::current_graph(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the open graph"))?;
+        match graph.id() {
+            Some(id) if id == self.writer.manifest().graph.as_str() => Ok(()),
+            _ => Err(Stop::GraphChanged),
+        }
+    }
+
+    // ---- one batch of pages ----
+
+    /// The batch's pages: fetch their blocks, chunk, reuse and embed, write. Returns the embedder's error when it has failed
+    /// [`Settings::max_consecutive_failures`] batches in a row, after the batch's pages that needed no embedding were written.
+    async fn batch(&self, batch: &[Pending], stored: &HashMap<PageUuid, PageEntry>, report: &mut PassReport, consecutive: &mut u32) -> Result<Option<EmbedError>, Stop> {
+        let ids: Vec<PageId> = batch.iter().map(|pending| pending.page.id).collect();
+        let answer = self.ask(queries::blocks_of_pages(&ids)).await?;
+        let rows = wire::blocks(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the blocks of the pages"))?;
+        let mut by_page: HashMap<i64, Vec<BlockRow>> = HashMap::new();
+        for row in rows {
+            by_page.entry(row.page).or_default().push(row);
+        }
+
+        let mut works: Vec<Work> = Vec::new();
+        for pending in batch {
+            let rows = by_page.remove(&(pending.page.id.get() as i64)).unwrap_or_default();
+            let hash = outline::content_hash(&pending.page.title, &rows);
+            // A page told by its content is unchanged when its stored hash is this one (a page missing a chunk stores another).
+            if pending.signal.is_none() && stored.get(&pending.page.uuid).is_some_and(|entry| entry.signal.as_str().is_empty() && entry.content_hash == hash) {
+                report.pages_unchanged += 1;
+                continue;
+            }
+            let page = outline::page_of(&pending.page.title, pending.page.is_journal, rows);
+            let chunks: Vec<(BlockUuid, ContentHash, String)> = chunk_page(&page).into_iter().map(|chunk: chunker::Chunk| (chunk.block_uuid, hash_text(&chunk.text), chunk.text)).collect();
+            drop(page);
+            works.push(Work { page: pending.page.clone(), signal: pending.signal.clone(), hash, chunks });
+        }
+        tokio::task::yield_now().await;
+
+        // What the index already holds, and what is left to embed, by key.
+        let mut keys: Vec<Key> = Vec::new();
+        let mut known: HashSet<Key> = HashSet::new();
+        for work in &works {
+            for (block, hash, _) in &work.chunks {
+                if known.insert((block.clone(), hash.clone())) {
+                    keys.push((block.clone(), hash.clone()));
+                }
+            }
+        }
+        let mut vectors: HashMap<Key, Vec<f32>> = HashMap::new();
+        for slice in keys.chunks(MAX_CHUNKS_PER_PAGE) {
+            vectors.extend(self.guard(self.writer.stored_vectors_within(self.settings.call_timeout, slice.to_vec())).await??);
+        }
+        let held: HashSet<Key> = vectors.keys().cloned().collect();
+        report.chunks_reused += held.len() as u64;
+        let mut to_embed: Vec<(Key, String)> = Vec::new();
+        let mut queued: HashSet<Key> = HashSet::new();
+        for work in &works {
+            for (block, hash, text) in &work.chunks {
+                let key = (block.clone(), hash.clone());
+                if !held.contains(&key) && queued.insert(key.clone()) {
+                    to_embed.push((key, text.clone()));
+                }
+            }
+        }
+
+        let mut deferred: HashSet<PageUuid> = HashSet::new();
+        let mut last_error: Option<EmbedError> = None;
+        if !to_embed.is_empty() {
+            let texts: Vec<String> = to_embed.iter().map(|(_, text)| text.clone()).collect();
+            match self.embed(&texts).await? {
+                Ok(vs) => {
+                    *consecutive = 0;
+                    report.chunks_embedded += texts.len() as u64;
+                    for ((key, _), vector) in to_embed.iter().zip(vs) {
+                        vectors.insert(key.clone(), vector);
+                    }
+                }
+                Err(EmbedError::Permanent(_)) => {
+                    // Something in the batch is refused for good. Look page by page, and inside a page by halves.
+                    for work in &works {
+                        let mut own: Vec<(Key, String)> = Vec::new();
+                        let mut taken: HashSet<Key> = HashSet::new();
+                        for (block, hash, text) in &work.chunks {
+                            let key = (block.clone(), hash.clone());
+                            if !held.contains(&key) && !vectors.contains_key(&key) && taken.insert(key.clone()) {
+                                own.push((key, text.clone()));
+                            }
+                        }
+                        if own.is_empty() {
+                            continue;
+                        }
+                        let texts: Vec<String> = own.iter().map(|(_, text)| text.clone()).collect();
+                        match self.embed_isolating(&texts).await? {
+                            Ok(found) => {
+                                *consecutive = 0;
+                                for ((key, _), vector) in own.into_iter().zip(found) {
+                                    if let Some(vector) = vector {
+                                        report.chunks_embedded += 1;
+                                        vectors.insert(key, vector);
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                *consecutive += 1;
+                                deferred.insert(work.page.uuid.clone());
+                                last_error = Some(error);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    *consecutive += 1;
+                    last_error = Some(error);
+                    for work in &works {
+                        if work.chunks.iter().any(|(block, hash, _)| !held.contains(&(block.clone(), hash.clone()))) {
+                            deferred.insert(work.page.uuid.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        for work in works {
+            if deferred.contains(&work.page.uuid) {
+                report.pages_failed += 1;
+                eprintln!("semantic index: page {}: the embedder failed past its retries, so the page is left for the next boot", work.page.uuid.as_str());
+                continue;
+            }
+            self.write(work, &vectors, report).await?;
+        }
+        let down = (*consecutive >= self.settings.max_consecutive_failures).then(|| last_error.unwrap_or(EmbedError::Transient("the embedder failed".to_owned())));
+        Ok(down)
+    }
+
+    /// Records one page: its chunks with their vectors, and the signal it was built from.
+    async fn write(&self, work: Work, vectors: &HashMap<Key, Vec<f32>>, report: &mut PassReport) -> Result<(), Stop> {
+        let mut chunks: Vec<Chunk> = Vec::with_capacity(work.chunks.len());
+        let mut missing = 0u64;
+        for (block, hash, text) in &work.chunks {
+            let key = (block.clone(), hash.clone());
+            match vectors.get(&key) {
+                Some(vector) => match Chunk::new(block.clone(), hash.clone(), text, vector.clone()) {
+                    Ok(chunk) => chunks.push(chunk),
+                    Err(error) => return self.page_failed(&work, &error, report),
+                },
+                None => missing += 1,
+            }
+        }
+        let complete = missing == 0;
+        let signal = if complete { work.signal.clone().unwrap_or_default() } else { String::new() };
+        let hash = if complete { work.hash.clone() } else { incomplete(&work.hash) };
+        let record = match PageSignal::parse(&signal).and_then(|signal| PageRecord::new(work.page.uuid.clone(), signal, hash, chunks)) {
+            Ok(record) => record,
+            Err(error) => return self.page_failed(&work, &error, report),
+        };
+        match self.replace(record).await {
+            Ok(()) => {
+                report.pages_written += 1;
+                if missing > 0 {
+                    report.chunks_skipped += missing;
+                    eprintln!("semantic index: page {}: {missing} chunk(s) were refused by the model and are left out; the page is looked at again on the next boot", work.page.uuid.as_str());
+                }
+                Ok(())
+            }
+            Err(Stop::Store(error @ (StoreError::Invalid(_) | StoreError::TooLarge(_)))) => self.page_failed(&work, &error, report),
+            Err(stop) => Err(stop),
+        }
+    }
+
+    /// One page that can't be written as it is: counted, logged by uuid, and left. The rest of the pass goes on.
+    fn page_failed(&self, work: &Work, error: &StoreError, report: &mut PassReport) -> Result<(), Stop> {
+        report.pages_failed += 1;
+        eprintln!("semantic index: page {}: skipped: {error}", work.page.uuid.as_str());
+        Ok(())
+    }
+
+    // ---- the embedder ----
+
+    /// `texts` embedded, retried while the failure may pass. The inner error is the embedder's, after the attempts.
+    async fn embed(&self, texts: &[String]) -> Result<Result<Vec<Vec<f32>>, EmbedError>, Stop> {
+        let mut attempt = 1;
+        loop {
+            self.embed_requests.fetch_add(1, Ordering::SeqCst);
+            let outcome = self.guard(self.embedder.embed_documents(texts)).await?;
+            let error = match outcome {
+                Ok(vectors) if vectors.len() == texts.len() => return Ok(Ok(vectors)),
+                Ok(_) => return Ok(Err(EmbedError::Permanent("the embedder returned another number of vectors than texts".to_owned()))),
+                Err(error) => error,
+            };
+            let wait = match &error {
+                EmbedError::Permanent(_) => return Ok(Err(error)),
+                EmbedError::RateLimited { retry_after: Some(asked) } if *asked > self.settings.max_retry_after => return Ok(Err(error)),
+                EmbedError::RateLimited { retry_after: Some(asked) } => *asked,
+                _ => self.backoff(attempt),
+            };
+            if attempt >= self.settings.embed_attempts {
+                return Ok(Err(error));
+            }
+            self.pause(wait).await?;
+            attempt += 1;
+        }
+    }
+
+    /// `texts` embedded one page's worth, finding what the model refuses by halves: a vector for each text it takes, `None` for
+    /// each it refuses. At most [`Settings::isolate_budget`] requests; a range not tried by then is left out, and counted by the caller.
+    async fn embed_isolating(&self, texts: &[String]) -> Result<Result<Vec<Option<Vec<f32>>>, EmbedError>, Stop> {
+        let mut found: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
+        let mut stack: Vec<std::ops::Range<usize>> = vec![0..texts.len()];
+        let mut requests = 0;
+        while let Some(range) = stack.pop() {
+            if requests >= self.settings.isolate_budget {
+                continue;
+            }
+            requests += 1;
+            match self.embed(&texts[range.clone()]).await? {
+                Ok(vectors) => {
+                    for (slot, vector) in found[range.clone()].iter_mut().zip(vectors) {
+                        *slot = Some(vector);
+                    }
+                }
+                Err(EmbedError::Permanent(_)) if range.len() > 1 => {
+                    let middle = range.start + range.len() / 2;
+                    stack.push(middle..range.end);
+                    stack.push(range.start..middle);
+                }
+                Err(EmbedError::Permanent(_)) => {}
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+        Ok(Ok(found))
+    }
+
+    // ---- the store ----
+
+    /// Replaces a page. A timeout or a lock that does not clear may have left the page written, whole: so it is repeated.
+    async fn replace(&self, record: PageRecord) -> Result<(), Stop> {
+        let mut attempt = 1;
+        loop {
+            match self.guard(self.writer.replace_page_within(self.settings.call_timeout, record.clone())).await? {
+                Ok(()) => return Ok(()),
+                Err(StoreError::Timeout | StoreError::Busy) if attempt < self.settings.attempts => {
+                    self.pause(self.backoff(attempt)).await?;
+                    attempt += 1;
+                }
+                Err(error) => return Err(Stop::Store(error)),
+            }
+        }
+    }
+
+    async fn remove(&self, page: PageUuid) -> Result<(), Stop> {
+        let mut attempt = 1;
+        loop {
+            match self.guard(self.writer.remove_page_within(self.settings.call_timeout, page.clone())).await? {
+                Ok(_) => return Ok(()),
+                Err(StoreError::Timeout | StoreError::Busy) if attempt < self.settings.attempts => {
+                    self.pause(self.backoff(attempt)).await?;
+                    attempt += 1;
+                }
+                Err(error) => return Err(Stop::Store(error)),
+            }
+        }
+    }
+
+    // ---- LogSeq ----
+
+    async fn ask(&self, query: Query) -> Result<Value, Stop> {
+        self.call(|| self.client.execute_datalog_query(&query.text, &query.inputs)).await
+    }
+
+    async fn ask_method(&self, method: &'static str) -> Result<Value, Stop> {
+        self.call(|| self.client.call_api(method, &[])).await
+    }
+
+    /// One LogSeq call, again while it fails in a way that may pass, up to [`Settings::attempts`].
+    async fn call<F, Fut>(&self, make: F) -> Result<Value, Stop>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<Value, LogseqError>>,
+    {
+        let mut attempt = 1;
+        loop {
+            self.logseq_calls.fetch_add(1, Ordering::SeqCst);
+            match self.guard(make()).await? {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    let failure = LogseqFailure::of(&error);
+                    if !failure.may_pass() || attempt >= self.settings.attempts {
+                        return Err(Stop::Logseq(failure));
+                    }
+                    self.pause(self.backoff(attempt)).await?;
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    // ---- waiting, with the lease kept ----
+
+    fn backoff(&self, attempt: u32) -> Duration {
+        let doubled = self.settings.backoff.saturating_mul(1u32.checked_shl(attempt.saturating_sub(1)).unwrap_or(u32::MAX));
+        doubled.min(self.settings.max_backoff)
+    }
+
+    async fn pause(&self, wait: Duration) -> Result<(), Stop> {
+        if wait.is_zero() {
+            return Ok(());
+        }
+        self.guard(tokio::time::sleep(wait)).await
+    }
+
+    /// Await `future`, renewing the lease every [`Settings::heartbeat`] meanwhile. A writer that has lost its lease or its file stops the pass.
+    async fn guard<T>(&self, future: impl Future<Output = T>) -> Result<T, Stop> {
+        tokio::pin!(future);
+        let every = self.settings.heartbeat.max(Duration::from_millis(1));
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                output = &mut future => return Ok(output),
+                _ = ticker.tick() => match self.writer.heartbeat_within(self.settings.call_timeout).await {
+                    Err(error @ (StoreError::LeaseLost | StoreError::FileGone)) => return Err(Stop::Store(error)),
+                    // A lock or a slow disk: the next beat tries again, and a lease that did run out shows at the next write.
+                    Ok(()) | Err(_) => {}
+                },
+            }
+        }
+    }
+}
