@@ -132,6 +132,15 @@ jobs:
           if [ -r /etc/os-release ]; then cat /etc/os-release; else sw_vers; fi
           rustc -vV
 
+      # The musl target links a static binary and compiles the C of rusqlite's bundled SQLite (ADR-0041), which needs
+      # musl-gcc. ubuntu-latest has gcc but not musl-gcc, and without it the build script fails. The macOS runners
+      # have a C compiler, so only the Linux leg installs one.
+      - name: Install musl-tools (the C compiler for the musl target)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
       - name: Build (release)
         id: build
         env:
