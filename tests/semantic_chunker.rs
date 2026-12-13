@@ -4,7 +4,7 @@
 //! chunk) are checked on every page.
 
 use logseq_mcp_server::edn::BlockUuid;
-use logseq_mcp_server::semantic::chunker::{Block, CHUNKER_VERSION, Chunk, MAX_CHUNK_CHARS, Page, TARGET_CHUNK_CHARS, chunk_page};
+use logseq_mcp_server::semantic::chunker::{Block, CHUNKER_VERSION, Chunk, ChunkOptions, MAX_CHUNK_CHARS, Page, TARGET_CHUNK_CHARS, chunk_page, chunk_page_with};
 
 fn uuid(n: usize) -> BlockUuid {
     BlockUuid::parse(&format!("00000000-0000-4000-8000-{n:012}")).unwrap()
@@ -454,4 +454,65 @@ fn the_output_on_a_fixed_page_set_is_pinned_to_the_chunker_version() {
         }
     }
     assert_eq!((CHUNKER_VERSION, total, hash), (1, 18, 3_342_839_530_301_589_520), "the chunker's output changed: bump CHUNKER_VERSION and update this pin");
+}
+
+// ---- the options the retrieval eval turns (#790) ----
+
+/// A page of 40 short sibling blocks under one parent, so the size target decides how they merge.
+fn many_small_blocks() -> Page {
+    let children: Vec<Block> = (2..=41).map(|n| leaf(n, &format!("note {n} about the apple orchard and the cider press, {}", prose(&format!("t{n}"), 40)))).collect();
+    page("Orchard notes", vec![block(1, "Orchard", children)])
+}
+
+#[test]
+fn the_default_options_are_what_the_server_runs_with() {
+    assert_eq!(ChunkOptions::default(), ChunkOptions { target_chars: TARGET_CHUNK_CHARS, breadcrumb: true });
+    let page = many_small_blocks();
+    assert_eq!(chunk_page_with(&page, ChunkOptions::default()), chunk_page(&page));
+}
+
+#[test]
+fn a_smaller_target_makes_more_chunks_none_over_it_and_the_same_text_is_kept() {
+    let page = many_small_blocks();
+    let small = chunk_page_with(&page, ChunkOptions { target_chars: 300, breadcrumb: true });
+    let large = chunk_page_with(&page, ChunkOptions { target_chars: 1600, breadcrumb: true });
+    assert!(small.len() > chunk_page(&page).len() && chunk_page(&page).len() > large.len(), "{} {} {}", small.len(), chunk_page(&page).len(), large.len());
+    assert!(small.iter().all(|chunk| count(&chunk.text) <= 300), "no chunk over the target when each block fits it");
+    // every block's text is in exactly one chunk body, at any size
+    for chunks in [&small, &large] {
+        for n in 2..=41 {
+            let needle = format!("note {n} about");
+            assert_eq!(chunks.iter().filter(|chunk| body(chunk).contains(&needle)).count(), 1, "{needle}");
+        }
+    }
+}
+
+#[test]
+fn without_the_breadcrumb_a_chunk_is_its_text_and_nothing_else() {
+    let page = many_small_blocks();
+    let with = chunk_page_with(&page, ChunkOptions { target_chars: 800, breadcrumb: true });
+    let without = chunk_page_with(&page, ChunkOptions { target_chars: 800, breadcrumb: false });
+    assert!(with.iter().skip(1).all(|chunk| chunk.text.starts_with("Orchard notes > Orchard\n")));
+    assert!(with[0].text.starts_with("Orchard notes\n"));
+    assert!(without.iter().all(|chunk| !chunk.text.contains("Orchard notes") && !chunk.text.contains(" > ")), "{:?}", without.first());
+    assert_eq!(without[0].text, "Orchard", "the parent's own text is a chunk with nothing before it");
+    assert!(without[1].text.starts_with("note 2 about"));
+    // the texts are the same blocks, so the bodies joined are the same
+    let joined = |chunks: &[Chunk]| chunks.iter().map(|chunk| body(chunk).to_owned()).collect::<Vec<_>>().join("\n");
+    let bare = without.iter().map(|chunk| chunk.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(joined(&with).contains("note 2 about") && bare.contains("note 41 about"));
+    // a journal day is a chunk of its text alone too
+    let day = journal("Dec 1st, 2025", vec![leaf(1, "walked to the market"), leaf(2, "bought pears")]);
+    let chunks = chunk_page_with(&day, ChunkOptions { target_chars: 800, breadcrumb: false });
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].text, "walked to the market\nbought pears");
+}
+
+#[test]
+fn a_target_over_the_cap_counts_as_the_cap_and_a_chunk_is_never_over_the_cap() {
+    let page = many_small_blocks();
+    let at_cap = chunk_page_with(&page, ChunkOptions { target_chars: MAX_CHUNK_CHARS, breadcrumb: true });
+    let over = chunk_page_with(&page, ChunkOptions { target_chars: 100_000, breadcrumb: true });
+    assert_eq!(at_cap, over);
+    assert!(over.iter().all(|chunk| count(&chunk.text) <= MAX_CHUNK_CHARS));
 }
