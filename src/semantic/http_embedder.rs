@@ -11,7 +11,9 @@
 //! - **Every call is bounded.** A connect timeout and a request timeout on every request, at most
 //!   [`RetryPolicy::max_attempts`] attempts, exponential backoff with jitter between them, `Retry-After`
 //!   honoured up to [`RetryPolicy::max_retry_after`] (a longer ask is returned as [`EmbedError::RateLimited`] at
-//!   once, not slept through), a response body read up to a size bound, and at most [`CONCURRENCY`] requests in flight.
+//!   once, not slept through), a response body read up to a size bound, and at most [`CONCURRENCY`] requests in flight. A run of batches stops
+//!   starting new ones once the endpoint has failed past its retries, so a dead endpoint costs one retry sequence per request in
+//!   flight, not one per batch. `truncate` is sent as `false`: an input longer than the model's context is an error, never a silent cut.
 //! - **No text, endpoint or credential in an error or a log line.** Errors are fixed text, status codes and
 //!   counts. This module writes nothing to stdout or stderr.
 //!
@@ -26,6 +28,8 @@ use std::hash::{BuildHasher, Hasher};
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -119,6 +123,20 @@ struct TagModel {
     digest: Option<String>,
 }
 
+/// One group's request: a vector per text, or why not.
+type GroupAnswer = Result<Vec<Vec<f32>>, EmbedError>;
+
+/// What became of one group of texts in [`HttpEmbedder::embed_batches`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum BatchOutcome {
+    /// One vector per text of the group, in order.
+    Embedded(Vec<Vec<f32>>),
+    /// The group's request failed, after the retries.
+    Failed(EmbedError),
+    /// The group was never sent, because an earlier failure stopped the run. It is not a success, and it is not known to fail.
+    NotAttempted,
+}
+
 /// What one HTTP exchange answered, once it is not a retryable failure.
 struct Reply {
     status: StatusCode,
@@ -192,25 +210,63 @@ impl HttpEmbedder {
         Ok(embedder)
     }
 
-    /// The documents in groups of the configured batch size, one request per group, at most [`CONCURRENCY`] at a time.
+    /// The documents in groups of the configured batch size, one request per group, with [`CONCURRENCY`] requests in
+    /// flight at a time (a group is started as soon as one finishes, so a slow group does not hold up the next).
     /// The answer has one entry per group in the order of the texts, so a group that failed for good (a bad text, say)
     /// does not hide the vectors of the others. [`Embedder::embed_documents`] is this, flattened, with the first error.
-    pub async fn embed_batches(&self, texts: &[String]) -> Vec<Result<Vec<Vec<f32>>, EmbedError>> {
-        let groups: Vec<&[String]> = texts.chunks(self.batch_size).collect();
-        let mut answers = Vec::with_capacity(groups.len());
-        for window in groups.chunks(CONCURRENCY) {
-            let pending: Vec<Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, EmbedError>> + Send + '_>>> =
-                window.iter().map(|group| Box::pin(self.embed_group(group)) as _).collect();
-            answers.extend(join_all(pending).await);
-        }
-        answers
+    ///
+    /// A failure that says the endpoint is the problem (a [`EmbedError::Transient`] or [`EmbedError::RateLimited`]
+    /// that outlasted the retries) stops the run: no further group is started, and each group that was never sent is
+    /// [`BatchOutcome::NotAttempted`], not a success and not dropped. Without this a dead endpoint would cost one full
+    /// retry sequence for every group.
+    pub async fn embed_batches(&self, texts: &[String]) -> Vec<BatchOutcome> {
+        self.run_batches(texts, false).await
     }
 
-    async fn embed_group(&self, group: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+    /// `stop_on_permanent`: also stop after a [`EmbedError::Permanent`] group, for a caller that wants one answer for
+    /// the whole list and gains nothing from the groups after a bad one.
+    async fn run_batches(&self, texts: &[String], stop_on_permanent: bool) -> Vec<BatchOutcome> {
+        let groups: Vec<&[String]> = texts.chunks(self.batch_size).collect();
+        let next = AtomicUsize::new(0);
+        let stopped = AtomicBool::new(false);
+        let outcomes: Mutex<Vec<Option<GroupAnswer>>> = Mutex::new(groups.iter().map(|_| None).collect());
+        // CONCURRENCY workers, each taking the next unstarted group until none is left or the run is stopped.
+        let worker = || async {
+            while !stopped.load(Ordering::SeqCst) {
+                let index = next.fetch_add(1, Ordering::SeqCst);
+                let Some(group) = groups.get(index) else { break };
+                let answer = self.embed_group(group, index * self.batch_size).await;
+                let stop = match &answer {
+                    Ok(_) => false,
+                    Err(EmbedError::Permanent(_)) => stop_on_permanent,
+                    Err(EmbedError::Transient(_) | EmbedError::RateLimited { .. }) => true,
+                };
+                if stop {
+                    stopped.store(true, Ordering::SeqCst);
+                }
+                outcomes.lock().unwrap_or_else(PoisonError::into_inner)[index] = Some(answer);
+            }
+        };
+        let workers: Vec<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = (0..CONCURRENCY).map(|_| Box::pin(worker()) as _).collect();
+        join_all(workers).await;
+        outcomes
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_iter()
+            .map(|answer| match answer {
+                Some(Ok(vectors)) => BatchOutcome::Embedded(vectors),
+                Some(Err(error)) => BatchOutcome::Failed(error),
+                None => BatchOutcome::NotAttempted,
+            })
+            .collect()
+    }
+
+    /// `offset` is the position of the group's first text in the caller's list, so an error names the caller's index.
+    async fn embed_group(&self, group: &[String], offset: usize) -> GroupAnswer {
         let inputs = group
             .iter()
             .enumerate()
-            .map(|(i, text)| self.prefixed(text, &self.identity.document_prefix, || format!("text {i}")))
+            .map(|(i, text)| self.prefixed(text, &self.identity.document_prefix, || format!("text {}", offset + i)))
             .collect::<Result<Vec<_>, _>>()?;
         self.embed_inputs(inputs, Some(self.identity.dimension.get())).await
     }
@@ -229,10 +285,21 @@ impl HttpEmbedder {
             return Ok(Vec::new());
         }
         let count = inputs.len();
-        let body = json!({ "model": self.model, "input": inputs });
+        // `truncate: false`: the endpoint's default cuts an input longer than the model's context and embeds only its
+        // head, a silent cut (BR-0006). Refused instead, the over-long input fails its request with a 400.
+        let longest = inputs.iter().map(String::len).max().unwrap_or(0);
+        let body = json!({ "model": self.model, "input": inputs, "truncate": false });
         let url = format!("{}/api/embed", self.endpoint);
         let max_bytes = count.saturating_mul(expected.unwrap_or(MAX_DIMENSION)).saturating_mul(BYTES_PER_COORDINATE).saturating_add(RESPONSE_SLACK_BYTES);
         let reply = self.send(|| self.client.post(&url).json(&body), max_bytes).await?;
+        if reply.status == StatusCode::BAD_REQUEST {
+            // The usual 400 is an input longer than the model's context. The answer's text is never read (it may echo the
+            // input), so say what is known: the lengths of what was sent.
+            return Err(EmbedError::Permanent(format!(
+                "the embedding request was refused with status 400 (an input longer than the model's context is refused, not cut; \
+                 {count} in the request, the longest {longest} bytes)"
+            )));
+        }
         if !reply.status.is_success() {
             return Err(permanent_status("the embedding request", reply.status));
         }
@@ -281,6 +348,8 @@ impl HttpEmbedder {
                 Ok((reply, _)) if !is_retryable(reply.status) => return Ok(reply),
                 Ok((reply, retry_after)) if reply.status == StatusCode::TOO_MANY_REQUESTS => (EmbedError::RateLimited { retry_after }, retry_after),
                 Ok((reply, retry_after)) => (EmbedError::Transient(format!("the endpoint answered {}", reply.status.as_u16())), retry_after),
+                // A permanent failure while reading the answer (one over the size bound) will not change on a retry.
+                Err(error @ EmbedError::Permanent(_)) => return Err(error),
                 Err(error) => (error, None),
             };
             let (error, retry_after) = failure;
@@ -322,8 +391,13 @@ impl HttpEmbedder {
 impl Embedder for HttpEmbedder {
     async fn embed_documents(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
         let mut vectors = Vec::with_capacity(texts.len());
-        for answer in self.embed_batches(texts).await {
-            vectors.extend(answer?);
+        for outcome in self.run_batches(texts, true).await {
+            match outcome {
+                BatchOutcome::Embedded(batch) => vectors.extend(batch),
+                BatchOutcome::Failed(error) => return Err(error),
+                // Groups are only left unsent after a failed one, which is returned first. Never a success if it is not.
+                BatchOutcome::NotAttempted => return Err(EmbedError::Transient("a batch was not sent after an earlier one failed".to_owned())),
+            }
         }
         Ok(vectors)
     }
