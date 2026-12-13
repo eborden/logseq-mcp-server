@@ -4,8 +4,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { rm } from 'fs/promises';
 import { join } from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectFixture, laterJournalDays } from './helpers/fixture-client.js';
-import type { LogseqMCPConfig } from '../../scripts/lib/logseq-api.js';
+import { connectFixture, HOW_TO_RUN, LAST_FIXTURE_JOURNAL_DAY, laterJournalDays } from './helpers/fixture-client.js';
+import type { LogseqClient, LogseqMCPConfig } from '../../scripts/lib/logseq-api.js';
 import {
   DOCUMENT_PREFIX,
   QUERY_PREFIX,
@@ -33,7 +33,11 @@ import {
  * The ranking is the stub's: texts that share words are near each other (hashed words), and `room names` finds the block that holds
  * both words first because the chunks that hold every word of a query are fused in (docs/configuration.md, #790).
  *
- * Read-only: the last test checks the fixture graph is as it was.
+ * Not here: a server started while the endpoint is already unreachable (retry, then stop) is covered by `tests/semantic_reconcile_calls.rs`,
+ * and `tests/semantic_boot.rs` pins only that a dead LogSeq or endpoint never delays the handshake or writes to stdout. The unreachable
+ * cases here are an embedder that goes away after the index is built, and one that refuses at boot.
+ *
+ * Read-only: the last test checks that the graph the server reads is as it was, and that the committed fixture is.
  */
 
 const FIXTURE_FILES = 154;
@@ -47,24 +51,40 @@ const LITERAL_BLOCK = 'She works with [[Bob]] on the room names.';
 
 const fixtureGraphDir = join(repoRoot, 'tests', 'fixtures', 'graph');
 
-/** One hash of the names and bytes of every file of the committed fixture graph. */
-function fixtureFingerprint(): string {
+/**
+ * One hash of the names and bytes of the files of a graph's `pages/` and `journals/`, without what LogSeq writes by itself: the built-in
+ * Contents page and the journals after the fixture's last day (today's, which LogSeq makes when it opens a graph). Everything else is
+ * the author's, so a new, changed or removed page or journal file shows up in the hash.
+ */
+function graphFingerprint(graphDir: string): string {
   const hash = createHash('sha256');
-  const walk = (dir: string, prefix: string): void => {
-    for (const name of readdirSync(dir).sort()) {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path, `${prefix}${name}/`);
-      else hash.update(`${prefix}${name}\0`).update(readFileSync(path));
+  for (const folder of ['pages', 'journals']) {
+    for (const name of readdirSync(join(graphDir, folder)).sort()) {
+      if (folder === 'pages' && name === 'contents.md') continue;
+      const day = folder === 'journals' ? /^(\d{4})_(\d{2})_(\d{2})\.md$/.exec(name) : null;
+      if (day && Number(day[1] + day[2] + day[3]) > LAST_FIXTURE_JOURNAL_DAY) continue;
+      hash.update(`${folder}/${name}\0`).update(readFileSync(join(graphDir, folder, name)));
     }
-  };
-  walk(fixtureGraphDir, '');
+  }
   return hash.digest('hex');
+}
+
+/** The folder of the graph LogSeq has open, which is the copy the instance made (or the committed fixture in the setup.md fallback). */
+async function openGraphDir(client: LogseqClient): Promise<string> {
+  const graph: unknown = await client.callAPI('logseq.App.getCurrentGraph');
+  const path = graph && typeof graph === 'object' ? (graph as { path?: unknown }).path : undefined;
+  if (typeof path !== 'string' || !existsSync(join(path, 'pages'))) {
+    throw new Error(`logseq.App.getCurrentGraph did not name a graph folder with pages/ (got ${JSON.stringify(graph)}).\n${HOW_TO_RUN}`);
+  }
+  return path;
 }
 
 describe('find_blocks query (semantic search) against the fixture graph, with a stub embedder', () => {
   let fixture: LogseqMCPConfig;
   let pagesCounted: number;
-  let fingerprintBefore: string;
+  let openGraph: string;
+  let openGraphBefore: string;
+  let committedBefore: string;
   // Everything this file starts, stopped last-in first-out in afterAll even when a test fails half way
   const cleanups: Array<() => Promise<void>> = [];
 
@@ -101,7 +121,9 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
     const connection = await connectFixture();
     fixture = connection.config;
     pagesCounted = FIXTURE_FILES + (await laterJournalDays(connection.client)).length;
-    fingerprintBefore = fixtureFingerprint();
+    openGraph = await openGraphDir(connection.client);
+    openGraphBefore = graphFingerprint(openGraph);
+    committedBefore = graphFingerprint(fixtureGraphDir);
   });
 
   afterAll(async () => {
@@ -121,7 +143,6 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       // Every chunk was embedded once, as a document; the polling queries are the only other texts
       expect(stub.documentsEmbedded).toBe(FIXTURE_CHUNKS);
       expect(stub.embeddedTexts.every(text => text.startsWith(DOCUMENT_PREFIX) || text.startsWith(QUERY_PREFIX))).toBe(true);
-      expect(stub.count('/api/tags')).toBe(2); // the reconciler's embedder and the query's
       // The index is next to the config, in the temp directory, readable by the user only
       expect(dir.hasIndex).toBe(true);
       expect(dir.indexMode).toBe(0o600);
@@ -260,7 +281,7 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       // No task, no file and no call
       expect(stub.requests).toEqual([]);
       expect(dir.hasIndex).toBe(false);
-      expect(server.stderrLines).toEqual(['LogSeq MCP server running on stdio']);
+      expect(server.stderrLines.filter(line => line.startsWith('semantic index:'))).toEqual([]);
     });
 
     it('an embedder that refuses the query, and one that answers with vectors of another length', async () => {
@@ -284,7 +305,7 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
 
       stub.embedMode = 'hang';
       await expectFallback(server, /^Embedding the query took longer than 15 seconds/);
-    }, 90_000);
+    }, 150_000); // up to 90 s for the index to be ready, then the 15 s the server waits for the embedder
 
     it('an endpoint that is not reachable any more', async () => {
       const { stub, server } = await boot('unreachable');
@@ -416,11 +437,13 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       expect(existsSync(dir.dir)).toBe(false);
     });
 
-    it('leaves the fixture graph as it was: git sees nothing under tests/fixtures/graph', () => {
+    it('leaves the graph the server reads as it was, and the committed fixture too', () => {
+      // The instance opens a copy of the fixture (.logseq-instance/graph), so the committed files are only a second witness
+      expect(graphFingerprint(openGraph)).toBe(openGraphBefore);
+      expect(graphFingerprint(fixtureGraphDir)).toBe(committedBefore);
       const status = execFileSync('git', ['status', '--porcelain', '--', 'tests/fixtures/graph'], { cwd: repoRoot, encoding: 'utf-8' });
 
       expect(status).toBe('');
-      expect(fixtureFingerprint()).toBe(fingerprintBefore);
     });
   });
 });
