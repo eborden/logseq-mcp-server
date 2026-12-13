@@ -309,6 +309,33 @@ mod tests {
         assert_eq!(error.to_string(), "LogSeq answered logseq.App.getCurrentGraph with a body that is not JSON");
     }
 
+    /// A body of `levels` nested outline blocks, as LogSeq sends a page tree: each level is an object whose
+    /// `children` array holds the next one, so `levels` levels are `2 * levels` deep for the JSON parser.
+    fn nested_children(levels: usize) -> String {
+        let mut body = String::from(r#"{"content":"leaf"}"#);
+        for _ in 1..levels {
+            body = format!(r#"{{"content":"block","children":[{body}]}}"#);
+        }
+        body
+    }
+
+    #[tokio::test]
+    async fn an_outline_nested_within_the_parser_depth_is_read() {
+        let (url, _server) = serve_once(ok(&nested_children(60))).await;
+        let data = client(&url, None).call_api("logseq.Editor.getPageBlocksTree", &[]).await.unwrap();
+        assert_eq!(data["content"], "block");
+    }
+
+    // Pins today's wrong value (#665): the parser's recursion limit is 128, so an outline nested 70 levels
+    // (140 deep) is refused as "not JSON", which sends the reader looking for a malformed body.
+    #[tokio::test]
+    async fn an_outline_nested_past_the_parser_depth_is_reported_as_not_json_665() {
+        let (url, _server) = serve_once(ok(&nested_children(70))).await;
+        let error = client(&url, None).call_api("logseq.Editor.getPageBlocksTree", &[]).await.unwrap_err();
+        assert!(matches!(error, LogseqError::InvalidBody { .. }), "{error:?}");
+        assert_eq!(error.to_string(), "LogSeq answered logseq.Editor.getPageBlocksTree with a body that is not JSON");
+    }
+
     #[tokio::test]
     async fn a_hung_call_times_out() {
         let (url, _server) = serve_once(None).await;
