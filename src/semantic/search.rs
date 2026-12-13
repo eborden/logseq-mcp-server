@@ -1,0 +1,283 @@
+//! The query side of semantic search (#789, ADR-0040 point 6): what `logseq_find_blocks` needs to rank blocks by meaning, and the reasons
+//! it can't.
+//!
+//! [`SemanticSearch::prepare`] is the whole decision. It embeds the query, opens the index for reading and says it is ready, or says why
+//! not as a [`Fallback`]. A fallback is never an error: the tool runs the literal search instead and puts [`Fallback::warning`] on the result,
+//! naming the cause and the next step. The causes are the ones of the issue (not configured, an endpoint that is not on this machine, an
+//! embedder that fails or is slow, an index that is missing, built for another model or graph, empty or unreadable, a pass that stopped), and
+//! the `Unavailable` reasons of the reconciler are carried in words every call, never as a value from the config (the endpoint, a path).
+//!
+//! What this module never does:
+//! - **Write.** It holds an [`IndexReader`] only, the read-only handle (BR-0002), and the status it reads is a snapshot.
+//! - **Call LogSeq.** The index's place and its graph were published by the reconciler ([`StatusCell::site`]), so a search makes no call to
+//!   learn them; the tool's own calls are the same as a literal search's.
+//! - **Log.** Nothing here writes to stdout or stderr, and no message holds a query, a block's text, an endpoint or a path (ADR-0004).
+//!
+//! Every call is bounded: the embedder by [`QUERY_TIMEOUT`] (connect and request together), the store by [`STORE_TIMEOUT`], the ranking by
+//! [`RANK_K`] chunks and [`MAX_SCAN_CHUNKS`](super::store::MAX_SCAN_CHUNKS) scanned, and the blocks it may be limited to by
+//! [`MAX_CANDIDATE_BLOCKS`](super::store::MAX_CANDIDATE_BLOCKS).
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use crate::edn::BlockUuid;
+use crate::meta::ResultWarning;
+use crate::semantic::chunker::CHUNKER_VERSION;
+use crate::semantic::config::SemanticConfig;
+use crate::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbedder};
+use crate::semantic::http_embedder::{HttpEmbedder, RetryPolicy};
+use crate::semantic::status::{IndexStatus, PassEnd, State, StatusCell, Unavailable};
+use crate::semantic::store::{Coverage, DEFAULT_BUSY_TIMEOUT, IndexReader, MAX_CANDIDATE_BLOCKS, MAX_TOP_K, Manifest, ManifestField, StoreError, TopK};
+
+/// How long embedding a query may take, connecting to the endpoint included. A model that is still loading, or an embedder busy with the
+/// first build, can be slow; a search that waits longer than this is run literally instead and says so.
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How a query's embedder retries: once, and quickly. A search is waited for, so an embedder that is down must fail fast and fall back to a
+/// literal search, not retry for seconds as the reconciler's does (a blip is one retry; a dead one is one failed attempt twice).
+fn query_retry() -> RetryPolicy {
+    RetryPolicy::new(2, Duration::from_millis(100), Duration::from_millis(200), Duration::from_secs(2))
+}
+
+/// How long one read of the index may take. The store interrupts the statement past it.
+pub const STORE_TIMEOUT: Duration = crate::semantic::store::DEFAULT_CALL_TIMEOUT;
+
+/// The most chunks one ranking returns: the store's cap. A list ranked from the whole index is its `RANK_K` nearest chunks, and a result
+/// that reaches it says so (`ranking_limited`).
+pub const RANK_K: usize = MAX_TOP_K;
+
+/// The code of the warning on a result that fell back to literal search.
+pub const UNAVAILABLE_CODE: &str = "semantic_unavailable";
+/// The code of the warning on a ranking over an index that is not complete.
+pub const PARTIAL_CODE: &str = "index_partial";
+/// The code of the warning on a ranking that lists fewer blocks than could have matched.
+pub const LIMITED_CODE: &str = "ranking_limited";
+/// The code of the warning on a ranking whose hits include blocks the graph no longer has.
+pub const STALE_INDEX_CODE: &str = "index_stale";
+
+/// Where the embedder of a query comes from.
+enum Source {
+    /// The configured endpoint, connected on the first search that needs it and kept. A failed connect is not kept: the next search tries again.
+    Endpoint { config: SemanticConfig, connected: Mutex<Option<Arc<HttpEmbedder>>> },
+    /// A deterministic embedder with no network, for tests.
+    Fake(FakeEmbedder),
+}
+
+/// Semantic search as the tools see it: the reconciler's status, and the means to embed a query. One per server, shared by every call.
+pub struct SemanticSearch {
+    status: Arc<StatusCell>,
+    source: Source,
+    query_timeout: Duration,
+}
+
+impl SemanticSearch {
+    /// Search over the index the reconciler of `status` keeps, embedding queries with the endpoint of `config`.
+    pub fn new(config: SemanticConfig, status: Arc<StatusCell>) -> SemanticSearch {
+        SemanticSearch { status, source: Source::Endpoint { config, connected: Mutex::new(None) }, query_timeout: QUERY_TIMEOUT }
+    }
+
+    /// The same search embedding queries with `embedder`, which needs no endpoint. For tests.
+    pub fn with_embedder(status: Arc<StatusCell>, embedder: FakeEmbedder) -> SemanticSearch {
+        SemanticSearch { status, source: Source::Fake(embedder), query_timeout: QUERY_TIMEOUT }
+    }
+
+    /// The same search with another bound on embedding a query.
+    pub fn with_query_timeout(mut self, timeout: Duration) -> SemanticSearch {
+        self.query_timeout = timeout;
+        self
+    }
+
+    /// What the reconciler says now.
+    pub fn status(&self) -> IndexStatus {
+        self.status.snapshot()
+    }
+
+    /// Embed `query` and open the index to rank it, or say why a literal search must do instead.
+    pub async fn prepare(&self, query: &str) -> Result<Ready, Fallback> {
+        let status = self.status.snapshot();
+        match status.state {
+            State::Unavailable(reason) => return Err(Fallback::new(Cause::Unavailable(reason), status)),
+            State::Starting => return Err(Fallback::new(Cause::Starting, status)),
+            State::Indexing | State::Idle | State::OtherWriter => {}
+        }
+        let Some(site) = self.status.site() else { return Err(Fallback::new(Cause::Starting, status)) };
+        let (vector, identity) = match tokio::time::timeout(self.query_timeout, self.embed(query)).await {
+            Ok(Ok(embedded)) => embedded,
+            Ok(Err(error)) => return Err(Fallback::new(Cause::Embedder(error), status)),
+            Err(_) => return Err(Fallback::new(Cause::EmbedTimeout(self.query_timeout), status)),
+        };
+        let manifest = Manifest { embedder: identity, chunker_version: CHUNKER_VERSION, graph: site.graph };
+        let path = site.path;
+        let opened = tokio::task::spawn_blocking(move || IndexReader::open(&path, &manifest, DEFAULT_BUSY_TIMEOUT)).await;
+        let reader = match opened {
+            Ok(Ok(reader)) => reader,
+            Ok(Err(StoreError::Absent)) => return Err(Fallback::new(Cause::IndexAbsent, status)),
+            Ok(Err(StoreError::Mismatch(fields))) => return Err(Fallback::new(Cause::IndexMismatch(fields), status)),
+            Ok(Err(error)) => return Err(Fallback::new(Cause::IndexUnreadable(error), status)),
+            Err(_) => return Err(Fallback::new(Cause::IndexUnreadable(StoreError::Internal("opening the semantic index panicked")), status)),
+        };
+        let coverage = reader.coverage_within(STORE_TIMEOUT).await.map_err(|error| Fallback::new(Cause::IndexUnreadable(error), status.clone()))?;
+        if coverage.chunks == 0 {
+            return Err(Fallback::new(Cause::IndexEmpty, status));
+        }
+        Ok(Ready { reader, vector, status, coverage })
+    }
+
+    /// The query's vector and the identity of the embedder that made it, which is what the index must have been built with.
+    async fn embed(&self, query: &str) -> Result<(Vec<f32>, EmbedderIdentity), EmbedError> {
+        match &self.source {
+            Source::Fake(embedder) => Ok((embedder.embed_query(query).await?, embedder.identity())),
+            Source::Endpoint { config, connected } => {
+                let kept = connected.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let embedder = match kept {
+                    Some(embedder) => embedder,
+                    None => {
+                        let embedder = Arc::new(HttpEmbedder::connect_with(config, query_retry()).await?);
+                        *connected.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&embedder));
+                        embedder
+                    }
+                };
+                Ok((embedder.embed_query(query).await?, embedder.identity()))
+            }
+        }
+    }
+}
+
+/// A query embedded and an index opened for it, ready to rank.
+pub struct Ready {
+    reader: IndexReader,
+    vector: Vec<f32>,
+    /// The reconciler's status when the search began.
+    pub status: IndexStatus,
+    /// What the index held when it was opened, and when it was last reconciled.
+    pub coverage: Coverage,
+}
+
+impl Ready {
+    /// The [`RANK_K`] chunks nearest the query over the whole index, or over the chunks anchored at `blocks` when given (at most
+    /// [`MAX_CANDIDATE_BLOCKS`](super::store::MAX_CANDIDATE_BLOCKS)). A block with no chunk can't be in the answer.
+    pub async fn rank(&self, blocks: Option<Vec<BlockUuid>>) -> Result<TopK, Fallback> {
+        let ranked = match blocks {
+            Some(blocks) => self.reader.top_k_in_blocks_within(STORE_TIMEOUT, self.vector.clone(), RANK_K, blocks).await,
+            None => self.reader.top_k_within(STORE_TIMEOUT, self.vector.clone(), RANK_K, None).await,
+        };
+        ranked.map_err(|error| Fallback::new(Cause::IndexUnreadable(error), self.status.clone()))
+    }
+
+    /// Whether the index is not the whole graph as of its last pass: still being built, a pass that stopped, or fewer pages than counted.
+    pub fn is_partial(&self) -> bool {
+        self.status.state == State::Indexing || matches!(self.status.last_pass, Some(PassEnd::Stopped(_))) || self.status.coverage().is_some_and(|coverage| coverage < 1.0)
+    }
+}
+
+/// Why a search by meaning can't run.
+#[derive(Debug)]
+pub enum Cause {
+    /// No `semantic` section in the config file.
+    NotConfigured,
+    /// The reconciler has not finished its boot: it is still checking the embedder and LogSeq.
+    Starting,
+    /// The reconciler can't run, for this reason.
+    Unavailable(Unavailable),
+    /// The embedder did not answer, or refused the query.
+    Embedder(EmbedError),
+    /// Embedding the query took longer than this.
+    EmbedTimeout(Duration),
+    /// There is no index file yet.
+    IndexAbsent,
+    /// The index was built for another embedder, chunker or graph.
+    IndexMismatch(Vec<ManifestField>),
+    /// The index has no chunk in it.
+    IndexEmpty,
+    /// The index can't be read.
+    IndexUnreadable(StoreError),
+    /// The filters match more blocks than a ranking can be limited to.
+    TooManyCandidates(usize),
+}
+
+/// A search by meaning that can't run, and everything its warning says. Never an error of the call (BR-0003 is about the graph, which is still
+/// read: a search that can still run is run literally, and this says what happened).
+#[derive(Debug)]
+pub struct Fallback {
+    cause: Cause,
+    status: IndexStatus,
+}
+
+impl Fallback {
+    pub fn new(cause: Cause, status: IndexStatus) -> Fallback {
+        Fallback { cause, status }
+    }
+
+    /// The fallback of a search with no semantic search configured at all.
+    pub fn not_configured() -> Fallback {
+        Fallback { cause: Cause::NotConfigured, status: IndexStatus::starting() }
+    }
+
+    pub fn cause(&self) -> &Cause {
+        &self.cause
+    }
+
+    /// The warning for the result: what happened, what was done instead (the `query` searched literally as the exact phrase), and what to do next.
+    /// Fixed text and counts, never a value of the config or the graph.
+    pub fn warning(&self) -> ResultWarning {
+        let what = match &self.cause {
+            Cause::NotConfigured => "Semantic search is not configured".to_owned(),
+            Cause::Starting => "Semantic search is still starting (the server is checking the embedder and LogSeq)".to_owned(),
+            Cause::Unavailable(reason) => format!("Semantic search is unavailable: {reason}"),
+            Cause::Embedder(error @ (EmbedError::Transient(_) | EmbedError::RateLimited { .. })) => format!("The embedder is not reachable ({error})"),
+            Cause::Embedder(error) => format!("The embedder refused the query ({error})"),
+            Cause::EmbedTimeout(after) => format!("Embedding the query took longer than {} seconds (the embedder may be loading its model or busy indexing)", after.as_secs_f64()),
+            Cause::IndexAbsent => "There is no semantic index yet".to_owned(),
+            Cause::IndexMismatch(fields) => {
+                let names: Vec<&str> = fields.iter().map(|field| field.name()).collect();
+                format!("The semantic index was built for another {}, so its vectors can't be compared with this query", names.join(", "))
+            }
+            Cause::IndexEmpty => "The semantic index holds nothing yet".to_owned(),
+            Cause::IndexUnreadable(error) => format!("The semantic index can't be read ({error})"),
+            Cause::TooManyCandidates(count) => format!(
+                "The filters match {count} blocks, more than the {MAX_CANDIDATE_BLOCKS} a ranking can cover"
+            ),
+        };
+        let next = match &self.cause {
+            Cause::NotConfigured => "To search by meaning the user adds a `semantic` section to the config file (the \"Semantic search\" section of the configuration docs, and Ollama or a compatible embedder running on this machine), then restarts the server.",
+            Cause::Starting => "Try `query` again in a few seconds.",
+            Cause::Unavailable(Unavailable::EndpointNotLocal) => "The user sets `semantic.endpoint` to an http address on this machine in the config file, then restarts the server.",
+            Cause::Unavailable(Unavailable::Embedder) => "The user starts the embedding server and pulls the model named in `semantic.model`, then restarts the server; the index is kept.",
+            Cause::Unavailable(Unavailable::LogSeq) => "The user opens LogSeq with its HTTP API on, then restarts the server.",
+            Cause::Unavailable(Unavailable::GraphUnknown) => "The user opens a graph in LogSeq, then restarts the server.",
+            Cause::Unavailable(Unavailable::TooManyPages) => "Narrow with `page`, `links_to` or a period, and try shorter keywords.",
+            Cause::Unavailable(Unavailable::Index) => "The user moves the config file out of the repository or the graph (the index is kept next to it), then restarts the server.",
+            Cause::Unavailable(Unavailable::WriterStopped) => "The user restarts the server, which builds the index again.",
+            Cause::Embedder(EmbedError::Permanent(_)) => "The user checks that `semantic.model` names an embedding model the endpoint has.",
+            Cause::Embedder(_) => "The user starts the embedder; no restart is needed. Try `query` again after that.",
+            Cause::EmbedTimeout(_) => "Try `query` again in a moment.",
+            Cause::IndexAbsent => "The server builds it in the background from its first start with `semantic` configured; try again later.",
+            Cause::IndexMismatch(_) => "The server builds it again for the current setup; try again after that.",
+            Cause::IndexEmpty => "The server is building it in the background; try again later.",
+            Cause::IndexUnreadable(StoreError::Busy | StoreError::Timeout) => "It is busy; try `query` again in a moment.",
+            Cause::IndexUnreadable(_) => "Deleting the index file next to the config file, then restarting the server, builds it again.",
+            Cause::TooManyCandidates(_) => "Narrow with `page`, `links_to` or a period to rank them.",
+        };
+        let mut message = format!("{what}. `query` was searched literally as the exact phrase instead, so synonyms and related words are not found. {next}");
+        if let Some(PassEnd::Stopped(reason)) = self.status.last_pass {
+            message.push_str(&format!(" The last indexing pass stopped: {reason}. It is finished on the next server start."));
+        }
+        ResultWarning::new(UNAVAILABLE_CODE, message)
+    }
+}
+
+/// The warning for a ranking over an index that is not complete: how much it holds, and that a repeat may differ.
+pub fn partial_warning(ready: &Ready) -> ResultWarning {
+    let status = &ready.status;
+    let held = match (status.pages_total, status.coverage()) {
+        (Some(total), Some(coverage)) => format!("{} of {total} pages are indexed ({}%)", status.pages_indexed.max(ready.coverage.pages), (coverage * 100.0).floor()),
+        _ => format!("{} pages are indexed", ready.coverage.pages),
+    };
+    let mut message = format!("The semantic index is partial: {held}, so blocks on the other pages can't appear in this ranking. A repeat of this call may give another list while the index is built.");
+    match status.last_pass {
+        Some(PassEnd::Stopped(reason)) => message.push_str(&format!(" The last indexing pass stopped: {reason}. It is finished on the next server start.")),
+        _ if status.state == State::Indexing => message.push_str(" The server is still indexing; try again later for the rest."),
+        _ => {}
+    }
+    ResultWarning::new(PARTIAL_CODE, message)
+}

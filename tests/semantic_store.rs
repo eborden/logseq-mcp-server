@@ -14,7 +14,7 @@ use logseq_mcp_server::edn::BlockUuid;
 use logseq_mcp_server::env::Env;
 use logseq_mcp_server::semantic::embedder::{Embedder, EmbedderIdentity, FakeEmbedder};
 use logseq_mcp_server::semantic::store::{
-    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, MAX_CANDIDATE_PAGES, MAX_TOP_K, Manifest, ManifestField, OpenOutcome, PageRecord, PageSignal,
+    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_TOP_K, Manifest, ManifestField, OpenOutcome, PageRecord, PageSignal,
     PageUuid, PathRefusal, RebuildReason, SCHEMA_VERSION, StoreError, WriterOptions, default_index_path,
 };
 use rusqlite::Connection;
@@ -180,6 +180,35 @@ async fn a_search_ranks_the_nearest_chunk_first_and_a_keyword_search_finds_the_w
     assert!(coverage.last_reconciled_ms.is_some());
     assert_eq!(writer.indexed_pages().unwrap().len(), 3);
     assert_eq!(reader.indexed_pages().unwrap()[0].signal.as_str(), "s1");
+}
+
+#[tokio::test]
+async fn a_search_limited_to_blocks_compares_only_the_chunks_anchored_at_them_and_refuses_too_many() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    for (page, signal, chunks) in [(1, "s1", APPLE_PAGE), (2, "s2", BOAT_PAGE), (3, "s3", MATH_PAGE)] {
+        writer.replace_page(&record(page, signal, chunks).await).unwrap();
+    }
+    let reader = IndexReader::open(&scratch.index(), &manifest(), BUSY).unwrap();
+    let block = |n: u32| BlockUuid::parse(&uuid(2, n)).unwrap();
+    let q = query("an apple a day keeps the doctor away").await;
+
+    // Blocks 3 (a boat) and 5 (a number) only: the apple chunk, the nearest of all, is not a candidate and never appears.
+    let top = reader.top_k_in_blocks(&q, 10, &[block(3), block(5)]).unwrap();
+    let blocks: Vec<&str> = top.hits.iter().map(|hit| hit.block.as_str()).collect();
+    assert_eq!(top.hits.len(), 2);
+    assert!(blocks.contains(&block(3).as_str()) && blocks.contains(&block(5).as_str()) && !blocks.contains(&block(2).as_str()));
+    assert_eq!((top.scanned, top.complete), (2, true), "the candidate chunks are what is counted");
+    // A block with no chunk is not an answer, and no list is no hit and no scan
+    assert_eq!(reader.top_k_in_blocks(&q, 10, &[block(99)]).unwrap().hits.len(), 0);
+    let none = reader.top_k_in_blocks(&q, 10, &[]).unwrap();
+    assert_eq!((none.hits.len(), none.scanned, none.complete), (0, 0, true));
+    // The async form is the same search
+    let again = reader.top_k_in_blocks_within(BUSY, q.clone(), 10, vec![block(3), block(5)]).await.unwrap();
+    assert_eq!(again, top);
+    // More blocks than the bound is an error and not a cut list
+    let too_many: Vec<BlockUuid> = (0..=MAX_CANDIDATE_BLOCKS as u32).map(block).collect();
+    assert!(matches!(reader.top_k_in_blocks(&q, 1, &too_many), Err(StoreError::TooLarge(_))));
 }
 
 #[tokio::test]

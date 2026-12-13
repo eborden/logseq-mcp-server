@@ -9,7 +9,7 @@ use crate::edn::BlockUuid;
 
 use super::vector::{BYTES_PER_COORDINATE, dot_packed, f16_bits_to_f32, to_unit};
 use super::{
-    ContentHash, Coverage, Hit, KeywordHit, Keywords, MAX_CANDIDATE_PAGES, MAX_CHUNKS_PER_PAGE, MAX_FTS_LIMIT, MAX_INDEXED_PAGES, MAX_KEYWORDS, MAX_SCAN_CHUNKS, MAX_TOP_K, PageEntry,
+    ContentHash, Coverage, Hit, KeywordHit, Keywords, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_CHUNKS_PER_PAGE, MAX_FTS_LIMIT, MAX_INDEXED_PAGES, MAX_KEYWORDS, MAX_SCAN_CHUNKS, MAX_TOP_K, PageEntry,
     PageSignal, PageUuid, StoreError, TopK, sql,
 };
 
@@ -97,16 +97,27 @@ impl Ord for Candidate {
     }
 }
 
-/// The `k` chunks nearest `query` by cosine similarity: a scan of every chunk of `pages` (or of all pages), keeping the
+/// Which chunks a vector search compares with the query.
+#[derive(Clone, Copy)]
+pub(super) enum Candidates<'a> {
+    /// Every chunk of the index.
+    All,
+    /// The chunks of these pages (at most [`MAX_CANDIDATE_PAGES`]).
+    Pages(&'a [PageUuid]),
+    /// The chunks anchored at these blocks (at most [`MAX_CANDIDATE_BLOCKS`]): a search that has already filtered the graph's blocks.
+    Blocks(&'a [BlockUuid]),
+}
+
+/// The `k` chunks nearest `query` by cosine similarity: a scan of every chunk of `candidates`, keeping the
 /// best `k`, so memory is bounded by `k` and the scan by [`MAX_SCAN_CHUNKS`]. `query` need not be unit length.
-/// The page filter is in the SQL, so the cap counts the candidate chunks and not every row of the table: a candidate past
+/// The candidate filter is in the SQL, so the cap counts the candidate chunks and not every row of the table: a candidate past
 /// the cap makes `complete` false whatever rows came before it.
-pub(super) fn top_k(conn: &Connection, dimension: usize, query: &[f32], k: usize, pages: Option<&[PageUuid]>) -> Result<TopK, StoreError> {
-    top_k_capped(conn, dimension, query, k, pages, MAX_SCAN_CHUNKS)
+pub(super) fn top_k(conn: &Connection, dimension: usize, query: &[f32], k: usize, candidates: Candidates<'_>) -> Result<TopK, StoreError> {
+    top_k_capped(conn, dimension, query, k, candidates, MAX_SCAN_CHUNKS)
 }
 
 /// [`top_k`] with the scan cap as an argument, so a test can reach it at a small size.
-fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, pages: Option<&[PageUuid]>, max_scan: usize) -> Result<TopK, StoreError> {
+fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, candidates: Candidates<'_>, max_scan: usize) -> Result<TopK, StoreError> {
     if !(1..=MAX_TOP_K).contains(&k) {
         return Err(StoreError::Invalid("k must be from 1 to 200"));
     }
@@ -114,14 +125,18 @@ fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, pa
         return Err(StoreError::Invalid("the query vector's length is not the index's dimension"));
     }
     let query = to_unit(query).ok_or(StoreError::Invalid("the query vector is empty, has a coordinate that is not a finite number, or has no length"))?;
-    let only: Option<String> = match pages {
-        Some(pages) if pages.len() > MAX_CANDIDATE_PAGES => return Err(StoreError::TooLarge("more than 1000 candidate pages")),
-        Some(pages) => Some(serde_json::to_string(&pages.iter().map(PageUuid::as_str).collect::<Vec<_>>()).map_err(|_| StoreError::Internal("the candidate pages could not be written as JSON"))?),
-        None => None,
+    let json_of = |values: Vec<&str>| serde_json::to_string(&values).map_err(|_| StoreError::Internal("the candidates could not be written as JSON"));
+    let (only, column): (Option<String>, &str) = match candidates {
+        Candidates::Pages(pages) if pages.len() > MAX_CANDIDATE_PAGES => return Err(StoreError::TooLarge("more than 1000 candidate pages")),
+        Candidates::Pages(pages) => (Some(json_of(pages.iter().map(PageUuid::as_str).collect())?), "page_uuid"),
+        Candidates::Blocks(blocks) if blocks.len() > MAX_CANDIDATE_BLOCKS => return Err(StoreError::TooLarge("more than 20000 candidate blocks")),
+        Candidates::Blocks(blocks) => (Some(json_of(blocks.iter().map(BlockUuid::as_str).collect())?), "block_uuid"),
+        Candidates::All => (None, ""),
     };
     let limit = (max_scan + 1) as i64;
+    // `column` is one of two fixed names above, never a value from the caller.
     let mut statement = match only {
-        Some(_) => conn.prepare("SELECT id, vector FROM chunk WHERE page_uuid IN (SELECT value FROM json_each(?2)) ORDER BY id LIMIT ?1"),
+        Some(_) => conn.prepare(&format!("SELECT id, vector FROM chunk WHERE {column} IN (SELECT value FROM json_each(?2)) ORDER BY id LIMIT ?1")),
         None => conn.prepare("SELECT id, vector FROM chunk ORDER BY id LIMIT ?1"),
     }
     .map_err(sql)?;
@@ -266,7 +281,7 @@ mod tests {
 
     fn scan(connection: &Connection, pages: Option<&[&str]>, max_scan: usize) -> TopK {
         let pages: Option<Vec<PageUuid>> = pages.map(|pages| pages.iter().map(|page| PageUuid::parse(page).unwrap()).collect());
-        top_k_capped(connection, 2, &[1.0, 0.0], 3, pages.as_deref(), max_scan).unwrap()
+        top_k_capped(connection, 2, &[1.0, 0.0], 3, pages.as_deref().map_or(Candidates::All, Candidates::Pages), max_scan).unwrap()
     }
 
     #[test]

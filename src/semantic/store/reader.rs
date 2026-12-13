@@ -7,7 +7,9 @@ use std::time::Duration;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, TransactionBehavior};
 
 use super::schema::{SCHEMA_VERSION, read_manifest, user_version};
+use super::read::Candidates;
 use super::{Coverage, FileId, IndexPath, Keywords, Manifest, PageEntry, PageUuid, StoreError, TopK, leave_wal_alone, read, sql, within};
+use crate::edn::BlockUuid;
 
 /// A read-only view of the index, for the manifest it was opened with. Cloning shares one connection.
 ///
@@ -51,7 +53,15 @@ impl IndexReader {
     /// query text, in the index's dimension. A scan of [`super::MAX_SCAN_CHUNKS`] chunks says so in [`TopK::complete`].
     pub fn top_k(&self, query: &[f32], k: usize, pages: Option<&[PageUuid]>) -> Result<TopK, StoreError> {
         let dimension = self.shared.expected.dimension().get();
-        self.snapshot(|connection| read::top_k(connection, dimension, query, k, pages))
+        self.snapshot(|connection| read::top_k(connection, dimension, query, k, pages.map_or(Candidates::All, Candidates::Pages)))
+    }
+
+    /// [`IndexReader::top_k`] over the chunks anchored at `blocks` only (at most [`super::MAX_CANDIDATE_BLOCKS`]): the search of a caller that
+    /// has already filtered the graph's blocks, so ranking is over exactly that set and no hit is dropped after the fact. A block with no chunk
+    /// is not in the answer, and nothing here says which: a caller that needs to know compares the hits with `blocks`.
+    pub fn top_k_in_blocks(&self, query: &[f32], k: usize, blocks: &[BlockUuid]) -> Result<TopK, StoreError> {
+        let dimension = self.shared.expected.dimension().get();
+        self.snapshot(|connection| read::top_k(connection, dimension, query, k, Candidates::Blocks(blocks)))
     }
 
     /// A keyword search over the text of the chunks, best match first, at most `limit` (1 to [`super::MAX_FTS_LIMIT`]) hits.
@@ -73,6 +83,12 @@ impl IndexReader {
     pub async fn top_k_within(&self, timeout: Duration, query: Vec<f32>, k: usize, pages: Option<Vec<PageUuid>>) -> Result<TopK, StoreError> {
         let reader = self.clone();
         within(timeout, self.shared.interrupt.clone(), move || reader.top_k(&query, k, pages.as_deref())).await
+    }
+
+    /// [`IndexReader::top_k_in_blocks`] on the blocking pool, interrupted after `timeout`.
+    pub async fn top_k_in_blocks_within(&self, timeout: Duration, query: Vec<f32>, k: usize, blocks: Vec<BlockUuid>) -> Result<TopK, StoreError> {
+        let reader = self.clone();
+        within(timeout, self.shared.interrupt.clone(), move || reader.top_k_in_blocks(&query, k, &blocks)).await
     }
 
     /// [`IndexReader::keywords`] on the blocking pool, interrupted after `timeout`.
