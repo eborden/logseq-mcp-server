@@ -45,6 +45,27 @@ Semantic settings are read from the config file only, not from environment varia
 | `semantic.requestTimeoutMs` | `60000` | How long one embedding request may take in all, as `timeoutMs` is checked |
 | `semantic.connectTimeoutMs` | `2000` | How long opening the connection may take, as `timeoutMs` is checked |
 
+### Which model, and whether to set prefixes (#790)
+
+The server hard-codes no model. These three were measured, on a made-up graph of 2,000 pages and on the committed fixture graph, with Ollama on an Apple M5 Pro (the numbers, their limits and how to repeat them are in [performance.md](performance.md#semantic-search-the-evaluation-790)). All three were run at the defaults of the server, and `ollama pull <name>` fetches each:
+
+| Model | Size (disk) | Vectors | Recall@5 on the made-up graph, by meaning alone | Notes |
+|---|---|---|---|---|
+| `embeddinggemma-2:270m` | 378 MB | 768 | 0.69 with no prefixes, 0.57 with the documented ones | Ahead of the other two on both graphs by meaning alone, with no prefixes; level with them once the words are fused in (below) |
+| `qwen3-embedding:0.6b` | 639 MB | 1024 | 0.63 with its query instruction, 0.44 without | Needs `queryPrefix`: without it the result fell by about a third. Slowest to index (109 s against 62 s for nomic on the 2,000-page graph) and the largest index file (+13%) |
+| `nomic-embed-text` | 274 MB | 768 | 0.58 with no prefixes, 0.48 with `search_query: ` and `search_document: ` | The fastest to index and to answer a query; the weakest result of the three |
+
+**Start with `embeddinggemma-2:270m` and no prefixes, or `qwen3-embedding:0.6b` with the query instruction below.** Recall is the share of 132 questions, exact codes and near-miss pairs whose answer was among the top 5 chunks (the 44 paraphrases, which share no word with the answer, are where the models differ most). The differences between models of 0.05 to 0.1 are from 44 cases of a kind and are small next to the spread you will see between graphs: treat the order as a lean, and measure on your own notes if it matters. The same runs on the 26 cases of the fixture graph put the three within 0.08 of each other with the documented prefixes (recall@5 0.81 to 0.89), and the words (below) bring them level on both graphs.
+
+**Prefixes are a setting to test, not a default to copy from a model card.** Each model documents a form for queries and for documents, and changing a prefix rebuilds the index (it is part of the index's identity). On this evaluation the documented prefixes of `nomic-embed-text` and `embeddinggemma-2:270m` made recall worse on the made-up graph (by 0.10 and 0.12 at recall@5) and were within noise on the fixture graph, while `qwen3-embedding:0.6b` lost 0.19 without its instruction. That is one graph of made-up notes and one wording of the prefixes (below); a model's prefixes may help on yours. To use one, put them in the `semantic` section:
+
+```json
+{ "semantic": { "endpoint": "http://127.0.0.1:11434", "model": "qwen3-embedding:0.6b",
+    "queryPrefix": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: " } }
+```
+
+The forms the evaluation used: `nomic-embed-text` `search_query: ` and `search_document: `; `embeddinggemma-2:270m` `task: search result | query: ` and `title: none | text: `; `qwen3-embedding:0.6b` the instruction above for queries and nothing for documents. They are from the models' documentation as the evaluation's author read it, and were not checked against the models' own tokenizer configuration.
+
 ### What the server does at boot (the background reconciler, #788)
 
 With a `semantic` section the server, after the MCP handshake (so it never delays it), starts one background task. Nothing it does is written to stdout, and a failure of any step leaves every tool working as before.
@@ -60,6 +81,8 @@ With a `semantic` section the server, after the MCP handshake (so it never delay
 ### What `find_blocks` `query` does with it (#789)
 
 `query` is a topic or question in plain words, ranked by meaning. It is not allowed with `text`. The server embeds the query with the same endpoint and model (the `queryPrefix` applies), opens the index read-only, and lists the blocks whose text is nearest, at most 200 (the index's cap, reported as `meta.ranking.k`). Other filters (`page`, `links_to`, `property` with `value`, a period) are applied first, and the ranking is over the blocks they leave. A hit is the block that starts a chunk of the index (a chunk is a block with its children, or the run of short sibling blocks merged with it, or a journal day), so a block inside a larger chunk is not listed in its own right: with other filters, the matching blocks that have no chunk of their own are counted in a `blocks_not_ranked` warning, and `text` with the same filters lists every match.
+
+**Exact tokens and short names (#790).** A model's vectors have no sense of a code or a name: on the evaluation the right chunk was among the 5 nearest for between 0 and 34% of the queries that were only a code like `KX-4417`. So the chunks that hold **every** word of the query (a keyword search over the same chunks, SQLite FTS5) are fused with the nearest by reciprocal rank fusion, and a chunk the words find rises to the top. A question in plain words has no chunk with all its words, so it is ranked by meaning alone, as it was. A query of more than 32 words, or with a word over 64 characters, has no such chunks. With other filters only the chunks of the blocks they leave count. When some chunks held every word, `meta.ranking.keywordMatches` says how many. This adds no call to LogSeq and no parameter, and the tool list is unchanged. Fusing the nearest chunks with every chunk that holds *some* word of the query was measured too and lost recall on questions, so it was not shipped.
 
 When the ranking can't be made, `query` is searched as the exact phrase, as `text` is, and one `semantic_unavailable` warning says why and what to do. It never returns an empty result or an error for a search that can still run, with one exception that is said: filters that leave no block at all are an empty result, as for `text`. The causes and the fix for each:
 
