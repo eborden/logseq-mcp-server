@@ -20,6 +20,8 @@ pub enum Unavailable {
     LogSeq,
     /// LogSeq has no graph open, or did not say where it is, so the index can't be kept out of it.
     GraphUnknown,
+    /// The graph has more pages than the index holds, so none is indexed (a pass over a cut list would delete what it did not see).
+    TooManyPages,
     /// The index file can't be placed or opened (a path inside the repository or the graph, a file that isn't an index, a full disk).
     Index,
     /// The writer lost its lease or its file; the next boot builds the index again.
@@ -33,6 +35,7 @@ impl fmt::Display for Unavailable {
             Unavailable::Embedder => "the embedding endpoint did not answer in a way this server can use",
             Unavailable::LogSeq => "LogSeq did not answer in a way this server can use",
             Unavailable::GraphUnknown => "LogSeq reports no open graph with a directory, so the index can't be kept out of it",
+            Unavailable::TooManyPages => "the graph has more pages than the semantic index holds, so it is not indexed",
             Unavailable::Index => "the semantic index file can't be opened",
             Unavailable::WriterStopped => "the index writer stopped (its lease or its file was lost)",
         })

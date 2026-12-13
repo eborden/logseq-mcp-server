@@ -45,6 +45,11 @@ struct Graph {
     next_block: i64,
     /// Answer `null` to every Datalog query, as LogSeq does with no graph open.
     no_answer: bool,
+    /// How many `getCurrentGraph` calls were made. After the n-th, LogSeq says another graph is open (the user switched).
+    graph_calls: usize,
+    other_graph_after: Option<usize>,
+    /// The n-th `getCurrentGraph` answer takes this long (a LogSeq that is busy).
+    slow_graph_call: Option<(usize, Duration)>,
 }
 
 fn uuid(n: i64) -> String {
@@ -58,7 +63,7 @@ fn paragraph(label: &str) -> String {
 
 impl Graph {
     fn new(dir: &Path) -> Graph {
-        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, no_answer: false }
+        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None }
     }
 
     fn add_page(&mut self, title: &str, file_time: Option<&str>, blocks: &[String]) -> i64 {
@@ -86,9 +91,19 @@ impl Graph {
         query[start..end].split(' ').map(|n| n.parse().unwrap()).collect()
     }
 
-    fn answer(&self, request: &Value) -> Value {
+    fn answer(&mut self, request: &Value) -> Value {
         match request["method"].as_str().unwrap() {
-            "logseq.App.getCurrentGraph" => json!({"name": "made up", "path": self.dir, "url": "logseq_local_made_up"}),
+            "logseq.App.getCurrentGraph" => {
+                self.graph_calls += 1;
+                if let Some((n, delay)) = self.slow_graph_call {
+                    if self.graph_calls == n {
+                        // The thread that waits is LogSeq's own (`World::on_its_own_thread`), never the reconciler's.
+                        std::thread::sleep(delay);
+                    }
+                }
+                let path = if self.other_graph_after.is_some_and(|n| self.graph_calls > n) { format!("{}-other", self.dir) } else { self.dir.clone() };
+                json!({"name": "made up", "path": path, "url": "logseq_local_made_up"})
+            }
             "logseq.DB.datascriptQuery" => {
                 if self.no_answer {
                     return Value::Null;
@@ -97,7 +112,8 @@ impl Graph {
                 if query.contains("file/last-modified-at") {
                     Value::Array(self.pages.iter().filter_map(|page| page.file_time.as_ref().map(|time| json!([Graph::pull(page), time]))).collect())
                 } else if query.starts_with("[:find ?p :where [?b :block/page ?p]") {
-                    Value::Array(self.pages.iter().filter(|page| page.blocks.iter().any(|b| !b.content.is_empty())).map(|page| json!([page.id])).collect())
+                    // Any block, empty or not: the query has no condition on the content, and LogSeq makes today's journal with one empty block.
+                    Value::Array(self.pages.iter().filter(|page| !page.blocks.is_empty()).map(|page| json!([page.id])).collect())
                 } else if query.contains("(pull ?p [") {
                     let ids = Graph::ids_in(query);
                     Value::Array(self.pages.iter().filter(|page| ids.contains(&page.id)).map(|page| json!([Graph::pull(page)])).collect())
@@ -218,6 +234,15 @@ impl Drop for World {
 
 impl World {
     async fn new() -> World {
+        World::build(false).await
+    }
+
+    /// The same, with the mock LogSeq on a thread and runtime of its own.
+    async fn on_its_own_thread() -> World {
+        World::build(true).await
+    }
+
+    async fn build(own_thread: bool) -> World {
         let root = std::env::temp_dir().join(format!("logseq-mcp-reconcile-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst)));
         let graph_dir = root.join("graph");
         std::fs::create_dir_all(&graph_dir).unwrap();
@@ -225,7 +250,19 @@ impl World {
         let graph_dir = graph_dir.canonicalize().unwrap();
         let graph = Arc::new(Mutex::new(Graph::new(&graph_dir)));
         let seen = Arc::clone(&graph);
-        let logseq = mock_logseq_answering(move |request| seen.lock().unwrap().answer(request)).await;
+        let logseq = if own_thread {
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                runtime.block_on(async move {
+                    sent.send(mock_logseq_answering(move |request| seen.lock().unwrap().answer(request)).await).unwrap();
+                    std::future::pending::<()>().await
+                })
+            });
+            received.recv().unwrap()
+        } else {
+            mock_logseq_answering(move |request| seen.lock().unwrap().answer(request)).await
+        };
         World { config_path: root.join("config").join("config.json"), root, graph_dir, graph, logseq, embedder: Recording::new(), status: Arc::new(StatusCell::new()) }
     }
 
@@ -262,13 +299,15 @@ impl World {
     }
 }
 
-/// Three pages with two chunks each (told by their files) and one page with one block and no file.
+/// Three pages with two chunks each (told by their files), one page with one block and no file, and today's journal as LogSeq makes it:
+/// no file, one empty block (so it is listed every pass and has no chunk).
 fn standard(world: &World) -> (i64, i64, i64, i64) {
     let mut graph = world.graph.lock().unwrap();
     let a = graph.add_page("Alice Notes", Some("2025-01-01T00:00:00.000Z"), &[paragraph("alpha"), paragraph("bravo")]);
     let b = graph.add_page("Bob Notes", Some("2025-01-02T00:00:00.000Z"), &[paragraph("charlie"), paragraph("delta")]);
     let c = graph.add_page("Carol Notes", Some("2025-01-03T00:00:00.000Z"), &[paragraph("echo"), paragraph("foxtrot")]);
     let d = graph.add_page("Dave Draft", None, &["a single block of a page with no file".to_owned()]);
+    graph.add_page("Journal Today", None, &[String::new()]);
     // A page that has neither a file nor a block, as LogSeq makes for a link target: it is not listed and not indexed.
     graph.add_page("Empty Target", None, &[]);
     (a, b, c, d)
@@ -281,20 +320,21 @@ async fn a_first_index_lists_in_a_fixed_number_of_calls_and_fetches_blocks_per_b
     let world = World::new().await;
     standard(&world);
     let report = world.boot().await.expect("the pass runs");
-    assert_eq!((report.pages_listed, report.pages_written, report.pages_unchanged, report.pages_failed), (4, 4, 0, 0));
+    assert_eq!((report.pages_listed, report.pages_written, report.pages_unchanged, report.pages_failed), (5, 5, 0, 0));
     assert_eq!(report.chunks_embedded, 7);
     assert_eq!(world.embedder.texts_asked(), 7);
     let (pages, chunks) = world.held();
-    assert_eq!((pages.len(), chunks), (4, 7));
-    // getCurrentGraph (boot), the two listings, the pages with blocks and no file, 4 pages in batches of 2, and the graph check before the end.
+    assert_eq!((pages.len(), chunks), (5, 7));
+    // getCurrentGraph (boot), the two listings, the pages with blocks and no file, and for each of the 3 batches (5 pages, 2 at a time) its
+    // blocks and a graph check before anything is embedded or written.
     let calls = methods(&world.logseq);
-    assert_eq!(calls.len(), 1 + 2 + 1 + 2 + 1, "{calls:?}");
-    assert_eq!(calls.iter().filter(|m| *m == "logseq.App.getCurrentGraph").count(), 2);
+    assert_eq!(calls.len(), 1 + 2 + 1 + 3 * 2, "{calls:?}");
+    assert_eq!(calls.iter().filter(|m| *m == "logseq.App.getCurrentGraph").count(), 1 + 3);
     let queries: Vec<String> = world.logseq.seen.lock().unwrap().iter().filter_map(|call| call["args"][0].as_str().map(str::to_owned)).collect();
-    assert_eq!(queries.iter().filter(|q| q.contains("(pull ?b [")).count(), 2, "one blocks query per batch, never one per page");
+    assert_eq!(queries.iter().filter(|q| q.contains("(pull ?b [")).count(), 3, "one blocks query per batch, never one per page");
     assert!(queries.iter().all(|q| !q.contains("updated-at")), "`:block/updated-at` is not a change signal");
     let status = world.status.snapshot();
-    assert_eq!((status.state, status.pages_total, status.pages_indexed, status.chunks), (State::Idle, Some(4), 4, 7));
+    assert_eq!((status.state, status.pages_total, status.pages_indexed, status.chunks), (State::Idle, Some(5), 5, 7));
     assert_eq!(status.coverage(), Some(1.0));
     assert!(status.last_reconciled_ms.is_some());
 }
@@ -304,20 +344,22 @@ async fn a_pass_with_nothing_to_do_embeds_nothing_and_makes_a_fixed_small_number
     let world = World::new().await;
     {
         let mut graph = world.graph.lock().unwrap();
-        // 30 pages with files, so a pass that asked per page would show.
+        // 30 pages with files, so a pass that asked per page would show, and today's journal as LogSeq makes it (no file, one empty block).
         for n in 0..30 {
             graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}"))]);
         }
+        graph.add_page("Journal Today", None, &[String::new()]);
     }
     world.boot().await.expect("the first pass runs");
     world.embedder.reset();
     let before = world.logseq_calls();
     let report = world.boot().await.expect("the second pass runs");
-    assert_eq!((report.pages_listed, report.pages_unchanged, report.pages_written, report.chunks_embedded), (30, 30, 0, 0));
+    assert_eq!((report.pages_listed, report.pages_unchanged, report.pages_written, report.chunks_embedded), (31, 31, 0, 0));
     assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0, "nothing is embedded");
-    // getCurrentGraph, the pages with files, the pages with blocks: three calls for 30 pages.
-    assert_eq!(world.logseq_calls() - before, 3);
-    assert_eq!(report.logseq_calls, 2, "the pass itself made two calls; the third was the boot's");
+    // getCurrentGraph, the pages with files, the pages with blocks, then the journal (it has blocks and no file, so it is listed every pass):
+    // its id and its blocks. Five calls for 31 pages, the count a real LogSeq gave on the fixture instance. No graph check: nothing is written.
+    assert_eq!(world.logseq_calls() - before, 5);
+    assert_eq!(report.logseq_calls, 4, "the pass itself made four calls; the fifth was the boot's");
 }
 
 #[tokio::test]
@@ -328,8 +370,8 @@ async fn a_page_with_no_file_is_read_every_pass_and_embedded_only_when_its_conte
     world.embedder.reset();
     let before = world.logseq_calls();
     let report = world.boot().await.unwrap();
-    assert_eq!((report.pages_unchanged, report.pages_written, report.chunks_embedded), (4, 0, 0));
-    // graph, files, blocks, the pages with blocks and no file (1), and their blocks (1).
+    assert_eq!((report.pages_unchanged, report.pages_written, report.chunks_embedded), (5, 0, 0));
+    // graph, files, blocks, the pages with blocks and no file (1), and their blocks (1): the draft and the journal are one batch.
     assert_eq!(world.logseq_calls() - before, 5);
     world.graph.lock().unwrap().page_mut(draft).blocks[0].content = "the same page with other words".to_owned();
     let report = world.boot().await.unwrap();
@@ -351,7 +393,7 @@ async fn an_edited_page_embeds_only_its_changed_chunk() {
         page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
     }
     let report = world.boot().await.unwrap();
-    assert_eq!((report.pages_written, report.pages_unchanged, report.chunks_embedded, report.chunks_reused), (1, 3, 1, 1));
+    assert_eq!((report.pages_written, report.pages_unchanged, report.chunks_embedded, report.chunks_reused), (1, 4, 1, 1));
     let texts = world.embedder.texts.lock().unwrap().clone();
     assert_eq!(texts.len(), 1);
     assert!(texts[0].contains("bravoedited"), "only the edited block's chunk was embedded");
@@ -369,7 +411,7 @@ async fn a_touched_file_with_the_same_content_moves_the_signal_and_embeds_nothin
     assert_eq!((report.pages_written, report.chunks_embedded, report.chunks_reused), (1, 0, 2));
     assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
     let again = world.boot().await.unwrap();
-    assert_eq!((again.pages_written, again.pages_unchanged), (0, 4), "the new signal is recorded");
+    assert_eq!((again.pages_written, again.pages_unchanged), (0, 5), "the new signal is recorded");
 }
 
 #[tokio::test]
@@ -395,7 +437,7 @@ async fn a_deleted_page_and_a_page_that_lost_its_text_are_removed_from_the_index
     let report = world.boot().await.unwrap();
     assert_eq!(report.pages_removed, 2);
     let (pages, chunks) = world.held();
-    assert_eq!((pages.len(), chunks), (2, 4));
+    assert_eq!((pages.len(), chunks), (3, 4));
     assert!(!pages.contains(&uuid(a)));
 }
 
@@ -441,13 +483,14 @@ async fn a_rate_limit_is_waited_out_and_a_long_ask_is_not() {
     standard(&world);
     world.embedder.failing(|_, call| (call == 1).then(|| EmbedError::RateLimited { retry_after: Some(Duration::from_millis(5)) }));
     let report = world.boot().await.unwrap();
-    assert_eq!(report.pages_written, 4);
+    assert_eq!(report.pages_written, 5);
     let world = World::new().await;
     standard(&world);
     world.embedder.failing(|_, _| Some(EmbedError::RateLimited { retry_after: Some(Duration::from_secs(3600)) }));
     let report = world.boot().await.expect("two batches failed, which is under the limit in a row, so the pass goes on to its end");
-    // An ask past the limit ends the attempts at once: 1 request per batch, not 3. The pages are counted as failed, not dropped.
-    assert_eq!((world.embedder.calls.load(Ordering::SeqCst), report.pages_failed, report.pages_written), (2, 4, 0));
+    // An ask past the limit ends the attempts at once: 1 request per batch, not 3. The pages are counted as failed, not dropped. The
+    // journal's batch needs no embedding, so it is written.
+    assert_eq!((world.embedder.calls.load(Ordering::SeqCst), report.pages_failed, report.pages_written), (2, 4, 1));
     assert_eq!(world.status.snapshot().pages_failed, 4);
 }
 
@@ -458,14 +501,14 @@ async fn a_chunk_the_model_refuses_costs_that_chunk_and_not_its_page_or_its_batc
     world.graph.lock().unwrap().pages[1].blocks[1].content = paragraph("refusedtext");
     world.embedder.failing(|texts, _| texts.iter().any(|t| t.contains("refusedtext")).then(|| EmbedError::Permanent("longer than the context".to_owned())));
     let report = world.boot().await.expect("one refused chunk does not stop the pass");
-    assert_eq!((report.pages_written, report.chunks_skipped, report.pages_failed), (4, 1, 0));
+    assert_eq!((report.pages_written, report.chunks_skipped, report.pages_failed), (5, 1, 0));
     assert_eq!(world.held().1, 6, "every other chunk is in, and the page it belongs to is searched without that one");
     assert_eq!(world.status.snapshot().chunks_skipped, 1);
 
     // The page is looked at again on the next boot, and only its refused chunk is asked for again.
     world.embedder.reset();
     let report = world.boot().await.unwrap();
-    assert_eq!((report.pages_written, report.pages_unchanged, report.chunks_skipped), (1, 3, 1));
+    assert_eq!((report.pages_written, report.pages_unchanged, report.chunks_skipped), (1, 4, 1));
     assert!(world.embedder.texts.lock().unwrap().is_empty(), "the refused text never succeeds, and the others are reused");
 }
 
@@ -511,7 +554,7 @@ async fn a_null_answer_is_not_an_empty_graph_and_nothing_is_removed_by_it() {
     world.graph.lock().unwrap().no_answer = true;
     let outcome = world.boot().await;
     assert!(outcome.is_none());
-    assert_eq!(world.held().0.len(), 4, "a pass that could not list the graph removes nothing");
+    assert_eq!(world.held().0.len(), 5, "a pass that could not list the graph removes nothing");
     assert!(matches!(world.status.snapshot().last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::LogSeq))));
 }
 
@@ -535,6 +578,146 @@ async fn logseq_not_running_is_retried_a_bounded_number_of_times_and_then_report
     assert!(outcome.is_none());
     assert_eq!(world.status.snapshot().state, State::Unavailable(Unavailable::LogSeq));
     assert!(!world.index_path().as_path().exists(), "no index file without a graph to index");
+}
+
+#[tokio::test]
+async fn a_page_with_a_file_and_no_blocks_yet_is_looked_at_again_until_it_has_some() {
+    // LogSeq can know a file's time before it has parsed the file's blocks. The page must not be recorded as done under that time.
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    let blocks = std::mem::take(&mut world.graph.lock().unwrap().page_mut(a).blocks);
+    let first = world.boot().await.unwrap();
+    assert_eq!((first.pages_listed, first.pages_written, first.chunks_embedded), (5, 5, 5));
+    let second = world.boot().await.unwrap();
+    assert_eq!((second.pages_unchanged, second.pages_written), (5, 0), "nothing to write while the page has no blocks, and no work repeated");
+    // The blocks arrive; the file's time is the same.
+    world.graph.lock().unwrap().page_mut(a).blocks = blocks;
+    let third = world.boot().await.unwrap();
+    assert_eq!((third.pages_written, third.chunks_embedded, third.pages_unchanged), (1, 2, 4));
+    assert_eq!(world.held().1, 7);
+    let fourth = world.boot().await.unwrap();
+    assert_eq!((fourth.pages_written, fourth.pages_unchanged), (0, 5), "now it is told by its file");
+}
+
+#[tokio::test]
+async fn a_graph_switched_during_the_pass_stops_it_before_the_next_batch_writes_anything() {
+    let world = World::new().await;
+    standard(&world);
+    // getCurrentGraph is asked once at boot and once per batch before it writes: the third answer is another graph's.
+    world.graph.lock().unwrap().other_graph_after = Some(2);
+    let outcome = world.boot().await;
+    assert!(outcome.is_none());
+    assert_eq!(world.status.snapshot().last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::GraphUnknown)));
+    assert_eq!(world.held().0.len(), 2, "the first batch, which was the graph's, is there; nothing of the second is");
+    assert_eq!(world.embedder.texts_asked(), 4, "and the second batch was not embedded");
+}
+
+#[tokio::test]
+async fn a_graph_switched_before_the_removals_removes_nothing() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let asked = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.pages.retain(|page| page.id != a);
+        graph.graph_calls
+    };
+    // The boot asks once; the removals ask next, and that answer is another graph's.
+    world.graph.lock().unwrap().other_graph_after = Some(asked + 1);
+    assert!(world.boot().await.is_none());
+    assert_eq!(world.held().0.len(), 5, "no page was removed on the say-so of a listing of another graph");
+}
+
+#[tokio::test]
+async fn an_empty_listing_while_the_index_holds_pages_leaves_the_index_alone() {
+    let world = World::new().await;
+    standard(&world);
+    world.boot().await.unwrap();
+    // LogSeq answers `[]`, as a graph that is loading or re-indexing does.
+    world.graph.lock().unwrap().pages.clear();
+    assert!(world.boot().await.is_none());
+    assert_eq!(world.held().0.len(), 5, "an empty answer is not a graph with no pages");
+    assert_eq!(world.status.snapshot().last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::LogSeq)));
+    // An empty graph and an empty index agree, and the pass finishes.
+    let empty = World::new().await;
+    let report = empty.boot().await.expect("nothing to index is not a failure");
+    assert_eq!((report.pages_listed, report.pages_written), (0, 0));
+}
+
+#[tokio::test]
+async fn a_graph_over_the_page_limit_is_reported_as_that_and_not_as_logseq_failing() {
+    let world = World::new().await;
+    standard(&world);
+    let mut setup = world.setup();
+    setup.settings.max_pages = 3;
+    assert!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.is_none());
+    assert_eq!(world.status.snapshot().last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::TooManyPages)));
+    assert!(!world.index_path().as_path().exists() || world.held().0.is_empty());
+}
+
+// ---- the stop rule, and the writes repeated ----
+
+#[tokio::test]
+async fn a_failure_in_a_row_stops_the_pass_but_failures_with_a_success_between_do_not() {
+    let world = World::new().await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        for n in 0..12 {
+            graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}")), paragraph(&format!("other{n}"))]);
+        }
+    }
+    // Six batches of 2 pages, two requests for each failed one: batches 1, 3 and 5 fail, 2, 4 and 6 succeed. That is three failures, none in a row.
+    world.embedder.failing(|_, call| matches!(call, 1 | 2 | 4 | 5 | 7 | 8).then(|| EmbedError::Transient("down".to_owned())));
+    let report = world.boot().await.expect("never three batches in a row, so the pass reaches its end");
+    assert_eq!((report.pages_failed, report.pages_written), (6, 6));
+}
+
+#[tokio::test]
+async fn a_dead_embedder_costs_the_retries_of_three_pages_and_not_of_the_whole_batch() {
+    let world = World::new().await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        for n in 0..6 {
+            graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[paragraph(&format!("topic{n}"))]);
+        }
+    }
+    // The pooled request is refused for good, so the batch is tried page by page; every page's request then fails in a way that may pass.
+    world.embedder.failing(|texts, _| Some(if texts.len() > 1 { EmbedError::Permanent("refused".to_owned()) } else { EmbedError::Transient("down".to_owned()) }));
+    let mut setup = world.setup();
+    setup.settings.page_batch = 6;
+    let outcome = boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await;
+    assert!(outcome.is_none(), "three pages in a row failed");
+    let attempts = Settings::default().embed_attempts as usize;
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 1 + 3 * attempts, "the pooled request, then three pages with all their attempts, and no more");
+    assert_eq!(world.held().0.len(), 0, "the pages left are not written as if they had no text");
+}
+
+#[tokio::test]
+async fn a_write_that_finds_the_index_locked_is_repeated() {
+    let world = World::new().await;
+    standard(&world);
+    let mut setup = world.setup();
+    setup.writer = WriterOptions { busy_timeout: Duration::from_millis(1), ..WriterOptions::default() };
+    setup.settings.attempts = 3;
+    setup.settings.backoff = Duration::from_millis(60);
+    setup.settings.max_backoff = Duration::from_millis(60);
+    // Another connection holds the write lock for 80 ms from before the first write: the first two attempts (at 0 and 60 ms) find it busy.
+    let path = world.index_path().as_path().to_path_buf();
+    *world.embedder.hook.lock().unwrap() = Some((1, Box::new(move || {
+        let (held, wait) = std::sync::mpsc::channel();
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let other = rusqlite::Connection::open(&path).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(80));
+            other.execute_batch("ROLLBACK").unwrap();
+        });
+        wait.recv().unwrap();
+    })));
+    let report = boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.expect("the write is repeated until the lock clears");
+    assert_eq!(report.pages_written, 5);
+    assert_eq!(world.held().1, 7);
 }
 
 // ---- two reconcilers, one index ----
@@ -587,6 +770,27 @@ async fn the_lease_is_kept_while_the_embedder_is_slow() {
     assert!(outcome.is_some());
 }
 
+#[tokio::test]
+async fn the_lease_is_kept_while_logseq_is_slow_to_answer() {
+    // LogSeq on a thread of its own, so its slow answer blocks only that thread and the reconciler's heartbeat runs.
+    let world = World::on_its_own_thread().await;
+    standard(&world);
+    // The second getCurrentGraph (the first batch's check) takes three lease terms to answer.
+    world.graph.lock().unwrap().slow_graph_call = Some((2, Duration::from_millis(900)));
+    let mut setup = world.setup();
+    setup.writer = WriterOptions { lease_ttl: Duration::from_millis(300), clock: Clock::System, ..WriterOptions::default() };
+    setup.settings.heartbeat = Duration::from_millis(50);
+    let manifest = world.manifest();
+    let path = world.index_path();
+    let stealing = async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        IndexWriter::open(&path, &manifest, &WriterOptions { lease_ttl: Duration::from_millis(300), ..WriterOptions::default() }).err()
+    };
+    let (outcome, stolen) = tokio::join!(boot::run_with(Arc::clone(&world.embedder), &setup, &world.status), stealing);
+    assert_eq!(stolen, Some(StoreError::LeaseHeld), "a writer that is only waiting on LogSeq keeps its lease");
+    assert!(outcome.is_some());
+}
+
 // ---- the index file is deleted under the writer ----
 
 #[tokio::test]
@@ -599,9 +803,9 @@ async fn a_deleted_index_file_stops_the_writer_and_the_next_pass_builds_it_again
         let _ = std::fs::remove_file(&path);
     })));
     let report = world.boot().await.expect("the pass after the rebuild finishes");
-    assert_eq!(report.pages_written, 4, "the new index was built from the start");
+    assert_eq!(report.pages_written, 5, "the new index was built from the start");
     let (pages, chunks) = world.held();
-    assert_eq!((pages.len(), chunks), (4, 7));
+    assert_eq!((pages.len(), chunks), (5, 7));
 }
 
 // ---- where the index may be ----
