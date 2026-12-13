@@ -59,9 +59,9 @@ With a `semantic` section the server, after the MCP handshake (so it never delay
 
 ### What `find_blocks` `query` does with it (#789)
 
-`query` is a topic or question in plain words, ranked by meaning. It is not allowed with `text`. The server embeds the query with the same endpoint and model (the `queryPrefix` applies), opens the index read-only, and lists the blocks whose text is nearest, at most 200 (the index's cap, reported as `meta.ranking.k`). Other filters (`page`, `links_to`, `property` with `value`, a period) are applied first, and the ranking is over the blocks they leave. A hit is the block that starts a chunk of the index (a chunk is a block with its children, or the run of short sibling blocks merged with it, or a journal day), so a block inside a larger chunk is found through the block that opens it.
+`query` is a topic or question in plain words, ranked by meaning. It is not allowed with `text`. The server embeds the query with the same endpoint and model (the `queryPrefix` applies), opens the index read-only, and lists the blocks whose text is nearest, at most 200 (the index's cap, reported as `meta.ranking.k`). Other filters (`page`, `links_to`, `property` with `value`, a period) are applied first, and the ranking is over the blocks they leave. A hit is the block that starts a chunk of the index (a chunk is a block with its children, or the run of short sibling blocks merged with it, or a journal day), so a block inside a larger chunk is not listed in its own right: with other filters, the matching blocks that have no chunk of their own are counted in a `blocks_not_ranked` warning, and `text` with the same filters lists every match.
 
-When the ranking can't be made, `query` is searched as the exact phrase, as `text` is, and one `semantic_unavailable` warning says why and what to do. It never returns an empty result or an error for a search that can still run. The causes and the fix for each:
+When the ranking can't be made, `query` is searched as the exact phrase, as `text` is, and one `semantic_unavailable` warning says why and what to do. It never returns an empty result or an error for a search that can still run, with one exception that is said: filters that leave no block at all are an empty result, as for `text`. The causes and the fix for each:
 
 | Cause | What to do |
 |---|---|
@@ -69,7 +69,9 @@ When the ranking can't be made, `query` is searched as the exact phrase, as `tex
 | Index still starting | Try again in a moment |
 | Endpoint not local | Point `semantic.endpoint` at `localhost` or a loopback address (the warning never repeats the value) |
 | Embedder not reachable, refusing or slow (15 s) | Start it, pull the model, check the endpoint and model name |
-| Index missing, for another graph, model or prefix, empty or unreadable | Wait for the first pass, or restart the server so it builds one |
+| Index missing, for another graph, model or prefix, empty or unreadable | Wait for the first pass, or restart the server so it builds one. A file at the index path that is not this server's index is never deleted or emptied: move the config file, or the file, so the index gets its own path |
+| Graph too large to index (`TooManyPages`) | `query` is not ranked at all on this graph; narrowing with `page`, `links_to` or a period helps the literal search that runs instead |
+| Filters leave blocks and none has a chunk of its own | `text` with the same filters lists them. The warning also names the other cause: LogSeq may have another graph open than the index's |
 | More than 20,000 blocks left by the filters | Narrow with `page`, `links_to` or a period |
 | A pass stopped (too many pages, a failure) | The warning gives the reason; the pass is finished on the next start |
 

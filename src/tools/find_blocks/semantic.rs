@@ -13,7 +13,10 @@
 //! coverage and age, and `ranking_limited` says when blocks were left unlisted because of the cap (K nearest chunks, or the scan limit).
 //! `index_partial` says when the index is not the whole graph, `index_stale` when a ranked block is gone from the graph. A hit is the block a
 //! chunk starts at (a chunk is a block's subtree, or small siblings together, `chunker.rs`), so with filters only a block that matches them
-//! and starts a chunk can be listed, and a block inside a larger chunk is not: `candidates` against `ranked` shows the gap.
+//! and starts a chunk can be listed. The store keeps no map from a block to the chunk it sits in, and making one means more LogSeq calls and
+//! the chunker's rules re-run on the graph, so a block inside a larger chunk is not reachable from the chunk's anchor, which is not a block
+//! the filters matched. What is left out is said, never dropped silently (BR-0006): when no matching block anchors a chunk the search runs
+//! literally (`semantic_unavailable`, [`Cause::NoRankableBlocks`]), and when some do not, `blocks_not_ranked` gives the counts.
 //!
 //! **Calls.** The literal search's one query is the filtered list when there are filters, or the lookup of the ranked hits when there are none;
 //! nothing else is asked of LogSeq (the index's place and graph were published by the reconciler). `include_context` adds its one page lookup as before.
@@ -27,7 +30,7 @@ use crate::dates::Clock;
 use crate::edn::BlockUuid;
 use crate::errors::ToolError;
 use crate::meta::ResultWarning;
-use crate::semantic::search::{Cause, Fallback, LIMITED_CODE, RANK_K, Ready, STALE_INDEX_CODE, SemanticSearch, partial_warning};
+use crate::semantic::search::{Cause, Fallback, LIMITED_CODE, NOT_RANKED_CODE, RANK_K, Ready, STALE_INDEX_CODE, SemanticSearch, partial_warning};
 use crate::semantic::status::State;
 use crate::semantic::store::MAX_CANDIDATE_BLOCKS;
 
@@ -107,6 +110,11 @@ pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>,
         },
     };
 
+    // Filters left blocks and none of them anchors a chunk: an empty list would be silent, so the literal search runs and says why
+    if candidate_count.is_some_and(|count| count > 0) && blocks.is_empty() {
+        return Ok(Outcome::Literal(Fallback::new(Cause::NoRankableBlocks(candidate_count.unwrap_or(0)), ready.status.clone()).warning()));
+    }
+
     let mut warnings = Vec::new();
     if ready.is_partial() {
         warnings.push(partial_warning(&ready));
@@ -120,6 +128,12 @@ pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>,
     }
     if !unlisted.is_empty() {
         warnings.push(ResultWarning::new(LIMITED_CODE, format!("The ranking does not list every block it could: {}. No parameter raises this; narrow with `page`, `links_to` or a period to rank fewer blocks.", unlisted.join("; "))));
+    }
+    if let Some(matching) = candidate_count.filter(|matching| *matching > blocks.len()) {
+        warnings.push(ResultWarning::new(
+            NOT_RANKED_CODE,
+            format!("{} of the {matching} blocks the filters match are not listed: a block inside a larger indexed chunk, or on a page not indexed yet, has no chunk of its own to rank (and the cap above may leave others out). To list every match, use `text` with the same filters.", matching - blocks.len()),
+        ));
     }
     if gone > 0 {
         warnings.push(ResultWarning::new(

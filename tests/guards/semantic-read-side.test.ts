@@ -21,22 +21,32 @@ function sources(dir: string): string[] {
 
 /** Rust code without its comments and string literals, so a doc line that explains the rule is not a use of the name. */
 function code(path: string): string {
-  return readFileSync(join(ROOT, path), 'utf-8')
-    .replace(/\/\/.*$/gm, '')
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  return code_of(readFileSync(join(ROOT, path), 'utf-8'));
 }
 
-const FORBIDDEN = [
-  'IndexWriter',
-  'WriterOptions',
-  'semantic::boot',
-  'semantic::reconcile',
-  'Reconciler',
-  '.replace_page',
-  '.remove_page',
-  '.mark_reconciled',
-  '.heartbeat',
+/**
+ * What tool-side code must not contain, as patterns over `code()`: the write handle and its methods, the reconciler and its boot (named by
+ * path, or imported by any `use` that has `boot` or `reconcile` in it, braces included), and what changes the status the reconciler
+ * reports (`StatusCell::update`, `.publish_site`, the test constructor `staged`).
+ */
+const FORBIDDEN: [string, RegExp][] = [
+  ['IndexWriter', /\bIndexWriter\b/],
+  ['WriterOptions', /\bWriterOptions\b/],
+  ['the reconciler', /\bReconciler\b/],
+  ['semantic::boot or semantic::reconcile as a path', /\bsemantic::(?:boot|reconcile)\b/],
+  ['a use that imports boot or reconcile', /\buse\s[^;]*\b(?:boot|reconcile)\b/],
+  ['.replace_page', /\.replace_page\b/],
+  ['.remove_page', /\.remove_page\b/],
+  ['.mark_reconciled', /\.mark_reconciled\b/],
+  ['.heartbeat', /\.heartbeat\b/],
+  ['a write to the reconciler\'s status (.update)', /\.update\s*\(/],
+  ['.publish_site', /\bpublish_site\b/],
+  ['the test constructor of a status cell (staged)', /\bstaged\s*\(/],
 ];
+
+function forbidden(text: string): string[] {
+  return FORBIDDEN.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
+}
 
 const TOOL_SIDE = [...sources('src/tools'), 'src/semantic/search.rs'];
 
@@ -49,7 +59,7 @@ describe('the read side of the semantic index (ADR-0040)', () => {
 
   it.each(TOOL_SIDE)('%s never names the writer, the reconciler or a method that writes', path => {
     const text = code(path);
-    const found = FORBIDDEN.filter(name => text.includes(name));
+    const found = forbidden(text);
     expect(found, `${path} reaches the write side of the index: a tool call must never write it (BR-0002, ADR-0040)`).toEqual([]);
   });
 
@@ -58,4 +68,35 @@ describe('the read side of the semantic index (ADR-0040)', () => {
     expect(code('src/semantic/boot.rs')).toContain('IndexWriter');
     expect(code('src/semantic/reconcile.rs')).toContain('.replace_page');
   });
+
+  // The ways a scan by substring missed, as the review of #807 found them. Each must be caught, and what looks alike must not be.
+  it.each([
+    ['use crate::semantic::{boot};', 'a use that imports boot or reconcile'],
+    ['use crate::semantic::{status, reconcile::Reconciler};', 'a use that imports boot or reconcile'],
+    ['use super::boot;', 'a use that imports boot or reconcile'],
+    ['crate::semantic::boot::run(a, b);', 'semantic::boot or semantic::reconcile as a path'],
+    ['status.update(|s| s.state = State::Idle);', "a write to the reconciler's status (.update)"],
+    ['cell\n    .update(|s| s.chunks = 0);', "a write to the reconciler's status (.update)"],
+    ['search.status().publish_site(site);', '.publish_site'],
+    ['let cell = StatusCell::staged(None, |s| {});', 'the test constructor of a status cell (staged)'],
+    ['let writer = IndexWriter::open(&path, &manifest, &options);', 'IndexWriter'],
+    ['writer.replace_page(&record);', '.replace_page'],
+  ])('catches %s', (text, name) => {
+    expect(forbidden(text)).toContain(name);
+  });
+
+  it.each([
+    'use crate::semantic::status::State;',
+    'use crate::semantic::store::{IndexReader, MAX_CANDIDATE_BLOCKS};',
+    'let at = ready.coverage.last_reconciled_ms;',
+    'let reboot = 1; let updated = 2;',
+    'let n = hits.len(); // .update( is a comment',
+  ])('does not take %s for a write', text => {
+    expect(forbidden(code_of(text))).toEqual([]);
+  });
 });
+
+/** The text of a line of Rust as `code()` reads a file's. */
+function code_of(text: string): string {
+  return text.replace(/\/\/.*$/gm, '').replace(/"(?:[^"\\]|\\.)*"/g, '""');
+}

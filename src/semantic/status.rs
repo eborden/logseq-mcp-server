@@ -91,7 +91,7 @@ pub struct IndexStatus {
 
 impl IndexStatus {
     /// The status of a reconciler that has not begun: nothing counted, nothing run.
-    pub fn starting() -> IndexStatus {
+    pub(crate) fn starting() -> IndexStatus {
         IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, last_reconciled_ms: None, last_pass: None }
     }
 
@@ -145,8 +145,18 @@ impl StatusCell {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Change the status. The reconciler is the one writer in the server; this is `pub` so a test can stage a state a search must report.
-    pub fn update(&self, change: impl FnOnce(&mut IndexStatus)) {
+    /// A cell in a state a test wants a search to report, with the index at `site`. Not for the server: the reconciler is the one writer of a
+    /// live cell (`update`, which stays crate-private), and nothing in `src/tools` may call this (`tests/guards/semantic-read-side.test.ts`).
+    #[doc(hidden)]
+    pub fn staged(site: Option<IndexSite>, change: impl FnOnce(&mut IndexStatus)) -> StatusCell {
+        let cell = StatusCell::new();
+        cell.update(change);
+        *cell.site.lock().unwrap_or_else(PoisonError::into_inner) = site;
+        cell
+    }
+
+    /// Change the status. The reconciler is the one writer in the server.
+    pub(crate) fn update(&self, change: impl FnOnce(&mut IndexStatus)) {
         change(&mut self.inner.lock().unwrap_or_else(PoisonError::into_inner));
     }
 }
