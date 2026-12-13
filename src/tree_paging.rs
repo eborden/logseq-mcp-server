@@ -220,7 +220,7 @@ impl Spec {
             ),
             (Root::Page, true) => (
                 "The last blocks are left out, and the last blocks kept may have lost some of their children.",
-                "The next page continues from there: a block that sits under another block has an [under: ...] line naming it.",
+                "The next page continues from there: a block that sits under other blocks has an [under: ...] line naming those that have text.",
             ),
             (Root::Block, false) => (
                 "The last blocks are left out, and a block marked childrenTruncated lost some of its children.",
@@ -228,7 +228,7 @@ impl Spec {
             ),
             (Root::Block, true) => (
                 "The last blocks are left out, and the last blocks kept may have lost some of their children.",
-                "The next page continues from there: a block that sits under another block has an [under: ...] line naming it.",
+                "The next page continues from there: a block that sits under other blocks has an [under: ...] line naming those that have text.",
             ),
         };
         let read_less = match self.root {
