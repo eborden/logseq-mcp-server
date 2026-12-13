@@ -200,6 +200,7 @@ mod tests {
             auth_token: "unused".into(),
             timeout_ms: Some(2000),
             tips: None,
+            semantic: None,
         });
         let (server_io, client_io) = tokio::io::duplex(1 << 16);
         let (server_read, server_write) = tokio::io::split(server_io);

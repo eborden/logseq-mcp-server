@@ -490,6 +490,7 @@ async fn an_infrastructure_error_on_an_outline_reaches_the_caller() {
         auth_token: "t".into(),
         timeout_ms: Some(2000),
         tips: None,
+        semantic: None,
     });
     let error = get_page::call(&dead, false, &Snapshots::new(1), arguments(json!({"page": "bob", "detail": "outline"}))).await.unwrap_err();
     assert!(matches!(error, ToolError::Logseq(_)), "{error}");

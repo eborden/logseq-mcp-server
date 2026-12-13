@@ -341,7 +341,7 @@ async fn a_connection_failure_propagates_instead_of_returning_unresolved_blocks(
         // Port 1 is privileged and never bound, so the connection is refused. A port freed by dropping a listener
         // could be handed to another test's mock in this binary, and the call would land on it (#450).
         let api_url = "http://127.0.0.1:1".to_owned();
-        LogseqClient::new(&logseq_mcp_server::config::Config { api_url, auth_token: "t".into(), timeout_ms: Some(2000), tips: None })
+        LogseqClient::new(&logseq_mcp_server::config::Config { api_url, auth_token: "t".into(), timeout_ms: Some(2000), tips: None, semantic: None })
     };
     let error = resolve_block_refs(&unreachable, &[root(&format!("(({}))", uuid(2)))]).await.unwrap_err();
     assert!(matches!(error, ToolError::Logseq(_)), "{error}");

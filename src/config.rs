@@ -10,15 +10,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::semantic::config::SemanticConfig;
+
 /// The API URL when the file sets none (or an empty one).
 pub const DEFAULT_API_URL: &str = "http://127.0.0.1:12315";
 
 /// What a field must be, the `<field> <problem>` tail of a [`ConfigError::Validation`] message.
 const AUTH_TOKEN_REQUIRED: &str = "is required";
-const NOT_A_STRING: &str = "must be a string";
+pub(crate) const NOT_A_STRING: &str = "must be a string";
 /// An `apiUrl` that is not an absolute `http` or `https` URL with a host (#656). Checked at load so a
 /// typo is a configuration error and not a "LogSeq is not running" one on every call.
-const API_URL_INVALID: &str = "must be an absolute http or https URL, such as http://127.0.0.1:12315";
+pub(crate) const API_URL_INVALID: &str = "must be an absolute http or https URL, such as http://127.0.0.1:12315";
 /// An `authToken` with whitespace (a trailing newline from a copy, say) or a control character, which
 /// can't go in an `Authorization` header (#656).
 const AUTH_TOKEN_CHARACTERS: &str = "must not contain whitespace or control characters (a trailing newline?)";
@@ -28,9 +30,9 @@ const AUTH_TOKEN_CHARACTERS: &str = "must not contain whitespace or control char
 pub const MAX_TIMEOUT_MS: u64 = 2_147_483_647;
 /// A `timeoutMs` that is no whole number of milliseconds of at least 1: a string, `null`, a
 /// fraction, zero or a negative number.
-const TIMEOUT_MS: &str = "must be a whole number of milliseconds, at least 1";
+pub(crate) const TIMEOUT_MS: &str = "must be a whole number of milliseconds, at least 1";
 /// A whole `timeoutMs` above [`MAX_TIMEOUT_MS`]. The limit in the text is the constant, not a file value.
-const TIMEOUT_MS_TOO_LARGE: &str = "must be at most 2147483647 milliseconds (about 24.8 days)";
+pub(crate) const TIMEOUT_MS_TOO_LARGE: &str = "must be at most 2147483647 milliseconds (about 24.8 days)";
 // `"timeoutMs": 1e999` never reaches these checks: serde_json rejects the number itself
 // ("number out of range"), so the file is `ConfigError::InvalidJson`, which shows no file value.
 const TIPS: &str = "must be a boolean";
@@ -47,6 +49,8 @@ pub struct Config {
     /// Per-call timeout in whole milliseconds, from 1 to [`MAX_TIMEOUT_MS`], when set.
     pub timeout_ms: Option<u64>,
     pub tips: Option<bool>,
+    /// Opt-in semantic search (#781): `None` when the file has no `semantic` section, which is off.
+    pub semantic: Option<SemanticConfig>,
 }
 
 /// Never prints the token (ADR-0003), so a `{:?}` in a log line is safe.
@@ -57,6 +61,7 @@ impl fmt::Debug for Config {
             .field("auth_token", &"<redacted>")
             .field("timeout_ms", &self.timeout_ms)
             .field("tips", &self.tips)
+            .field("semantic", &self.semantic)
             .finish()
     }
 }
@@ -92,7 +97,7 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-fn invalid(field: &str, problem: &str) -> ConfigError {
+pub(crate) fn invalid(field: &str, problem: &str) -> ConfigError {
     ConfigError::Validation { field: field.to_owned(), problem: problem.to_owned() }
 }
 
@@ -146,12 +151,15 @@ pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
         Some(_) => return Err(invalid("tips", TIPS)),
     };
 
-    Ok(Config { api_url, auth_token, timeout_ms, tips })
+    // 3. The optional `semantic` section, checked after every older field so a file without it fails exactly as before.
+    let semantic = SemanticConfig::parse_section(object.get("semantic"))?;
+
+    Ok(Config { api_url, auth_token, timeout_ms, tips, semantic })
 }
 
 /// An `apiUrl` as the base the client appends `/api` to: an absolute `http` or `https` URL with a host,
 /// minus any trailing slashes (which would make `//api`). `None` when it is not one.
-fn api_url(text: &str) -> Option<String> {
+pub(crate) fn api_url(text: &str) -> Option<String> {
     // The URL parser drops leading and trailing whitespace and removes tabs and newlines inside, so
     // a value it accepts could still be stored with them. Refuse them in the raw text instead.
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -170,7 +178,7 @@ fn api_url(text: &str) -> Option<String> {
 
 /// A `timeoutMs` number as whole milliseconds. JSON has one number type, so `5000.0` and `5e3`
 /// are whole numbers like `5000`; a fraction is not. The problem names the rule, never the value.
-fn timeout_ms(n: &serde_json::Number) -> Result<u64, &'static str> {
+pub(crate) fn timeout_ms(n: &serde_json::Number) -> Result<u64, &'static str> {
     let ms = match n.as_u64() {
         Some(ms) => ms,
         // Not a non-negative integer literal: a float (whole or not) or a negative number.
@@ -216,6 +224,7 @@ mod tests {
                 auth_token: TOKEN.into(),
                 timeout_ms: Some(1500),
                 tips: Some(false),
+                semantic: None,
             }
         );
     }

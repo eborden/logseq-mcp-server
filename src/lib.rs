@@ -43,6 +43,7 @@ pub mod refs;
 pub mod resolve;
 pub mod resolve_refs;
 pub mod resources;
+pub mod semantic;
 pub mod server;
 pub mod slim;
 pub mod snapshots;
