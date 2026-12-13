@@ -26,7 +26,7 @@ use crate::semantic::config::SemanticConfig;
 use crate::semantic::embedder::{EmbedError, Embedder};
 use crate::semantic::http_embedder::{HttpEmbedder, ensure_local_http};
 use crate::semantic::reconcile::{LogseqFailure, PassReport, Reconciler, Settings, Stop};
-use crate::semantic::status::{State, StatusCell, Unavailable};
+use crate::semantic::status::{IndexSite, State, StatusCell, Unavailable};
 use crate::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, OpenOutcome, RebuildReason, StoreError, WriterOptions, default_index_path};
 use crate::semantic::wire::current_graph;
 
@@ -140,6 +140,8 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
                 return unavailable(status, Unavailable::GraphUnknown);
             }
         };
+        // Where a search reads the index from (#789): the place and the graph it is for, which it can't ask LogSeq for without a call of its own.
+        status.publish_site(IndexSite { path: path.clone(), graph: manifest.graph.clone() });
         let (writer, outcome) = match open_writer(path, manifest, setup.writer).await {
             Ok(opened) => opened,
             Err(StoreError::LeaseHeld) => {

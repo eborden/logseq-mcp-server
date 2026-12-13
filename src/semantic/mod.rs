@@ -17,7 +17,10 @@
 //!   index in step with the graph from every server boot, and the [`status::StatusCell`] it reports coverage in. With no `semantic`
 //!   section none of it runs.
 //!
-//! Only the HTTP embedder makes a network call, and only the reconciler calls it. No tool reads the index yet (#789).
+//! - [`search`] (#789): the query side, which `logseq_find_blocks` reads the index through: it embeds a query, opens the index read-only and
+//!   ranks, or says why it can't and the tool searches literally instead.
+//!
+//! Only the HTTP embedder makes a network call. The reconciler calls it to embed documents, and a search calls it to embed one query.
 
 pub mod boot;
 pub mod chunker;
@@ -28,6 +31,7 @@ pub mod http_embedder;
 pub mod outline;
 pub mod queries;
 pub mod reconcile;
+pub mod search;
 pub mod status;
 pub mod store;
 pub mod wire;

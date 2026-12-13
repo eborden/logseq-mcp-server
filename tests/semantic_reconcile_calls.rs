@@ -19,6 +19,7 @@ use logseq_mcp_server::semantic::boot::{self, Setup, Start};
 use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
 use logseq_mcp_server::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbedder};
 use logseq_mcp_server::semantic::reconcile::{PassReport, Settings};
+use logseq_mcp_server::semantic::search::SemanticSearch;
 use logseq_mcp_server::semantic::status::{State, StatusCell, Unavailable};
 use logseq_mcp_server::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, PathRefusal, StoreError, WriterOptions};
 use serde_json::{Value, json};
@@ -311,6 +312,34 @@ fn standard(world: &World) -> (i64, i64, i64, i64) {
     // A page that has neither a file nor a block, as LogSeq makes for a link target: it is not listed and not indexed.
     graph.add_page("Empty Target", None, &[]);
     (a, b, c, d)
+}
+
+// ---- what the reconciler leaves is what a search reads (#789) ----
+
+#[tokio::test]
+async fn the_index_a_boot_builds_is_the_one_a_search_opens_without_a_call_to_logseq() {
+    let world = World::new().await;
+    standard(&world);
+    world.boot().await.expect("a pass");
+    let calls_after_boot = world.logseq_calls();
+    // A search with the same embedder: its manifest (model, dimension, prefixes, chunker, graph) is what the boot wrote, and the place and
+    // the graph come from the status the boot published, so opening the index asks LogSeq nothing.
+    let search = SemanticSearch::with_embedder(Arc::clone(&world.status), FakeEmbedder::new(NonZeroUsize::new(DIMENSION).unwrap()));
+    let ready = search.prepare("alpha bravo").await.expect("the index of the boot is ready to rank");
+    assert_eq!(world.logseq_calls(), calls_after_boot, "preparing a search makes no LogSeq call");
+    assert!(ready.coverage.chunks >= 6 && ready.coverage.last_reconciled_ms.is_some(), "{:?}", ready.coverage);
+    assert!(!ready.is_partial(), "{:?}", ready.status);
+    let top = ready.rank(None).await.expect("a ranking");
+    assert!(top.hits.len() >= 6 && top.complete, "every chunk is a candidate: {}", top.hits.len());
+    // A query that is a stored chunk's text is as near to it as a vector can be (the fake's 32 coordinates can make two chunks equal, so not "first")
+    let wanted = top.hits[3].text.clone();
+    let again = search.prepare(&wanted).await.expect("ready").rank(None).await.expect("a ranking");
+    assert!(again.hits[0].score > 0.99, "{}", again.hits[0].score);
+
+    // Another model: the same index is refused by its manifest, and the search says to fall back.
+    let other = SemanticSearch::with_embedder(Arc::clone(&world.status), FakeEmbedder::new(NonZeroUsize::new(DIMENSION).unwrap()).with_prefixes("q: ", ""));
+    let fallback = other.prepare("alpha").await.err().expect("an index built for another prefix is not used");
+    assert!(fallback.warning().message.contains("another query prefix"), "{}", fallback.warning().message);
 }
 
 // ---- a first index, and a pass with nothing to do ----

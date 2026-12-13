@@ -9,6 +9,8 @@
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
+use crate::semantic::store::{GraphId, IndexPath};
+
 /// Why the index is not being kept, in words a warning can carry. No variant holds a value from the config or the graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unavailable {
@@ -88,7 +90,8 @@ pub struct IndexStatus {
 }
 
 impl IndexStatus {
-    fn starting() -> IndexStatus {
+    /// The status of a reconciler that has not begun: nothing counted, nothing run.
+    pub fn starting() -> IndexStatus {
         IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, last_reconciled_ms: None, last_pass: None }
     }
 
@@ -101,15 +104,40 @@ impl IndexStatus {
     }
 }
 
+/// Where the index is and which graph it was built for, as the reconciler decided at boot: what a search needs to open it for reading
+/// without a LogSeq call of its own (#789). A path can hold a user name and a graph's id is a path, so `Debug` prints neither (ADR-0004).
+#[derive(Clone, PartialEq, Eq)]
+pub struct IndexSite {
+    pub path: IndexPath,
+    pub graph: GraphId,
+}
+
+impl fmt::Debug for IndexSite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IndexSite(<redacted>)")
+    }
+}
+
 /// The shared cell. The reconciler holds one clone and the server another.
 #[derive(Debug)]
 pub struct StatusCell {
     inner: Mutex<IndexStatus>,
+    site: Mutex<Option<IndexSite>>,
 }
 
 impl StatusCell {
     pub fn new() -> StatusCell {
-        StatusCell { inner: Mutex::new(IndexStatus::starting()) }
+        StatusCell { inner: Mutex::new(IndexStatus::starting()), site: Mutex::new(None) }
+    }
+
+    /// Where the index is, once the reconciler has placed it. `None` before that, and when it never gets that far (see [`IndexStatus::state`]).
+    pub fn site(&self) -> Option<IndexSite> {
+        self.site.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Say where the index is. Called by the reconciler's boot, after the path passed the keep-out check and before the file is opened.
+    pub fn publish_site(&self, site: IndexSite) {
+        *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(site);
     }
 
     /// The status now.
@@ -117,7 +145,8 @@ impl StatusCell {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub(crate) fn update(&self, change: impl FnOnce(&mut IndexStatus)) {
+    /// Change the status. The reconciler is the one writer in the server; this is `pub` so a test can stage a state a search must report.
+    pub fn update(&self, change: impl FnOnce(&mut IndexStatus)) {
         change(&mut self.inner.lock().unwrap_or_else(PoisonError::into_inner));
     }
 }

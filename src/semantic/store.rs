@@ -64,6 +64,8 @@ pub const MAX_FTS_LIMIT: usize = 200;
 pub const MAX_KEYWORDS: usize = 32;
 /// The most pages one vector search may be limited to.
 pub const MAX_CANDIDATE_PAGES: usize = 1_000;
+/// The most blocks one vector search may be limited to ([`IndexReader::top_k_in_blocks`]).
+pub const MAX_CANDIDATE_BLOCKS: usize = 20_000;
 /// How long SQLite waits on a lock another connection holds, before a call fails with [`StoreError::Busy`].
 pub const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a writer's lease runs after its last write or heartbeat.
