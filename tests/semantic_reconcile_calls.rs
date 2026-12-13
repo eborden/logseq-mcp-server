@@ -1424,3 +1424,72 @@ async fn the_sweep_waits_the_batch_pause_after_the_batches_of_the_pass() {
     assert_eq!((report.pages_written, report.sweep_read), (1, 2));
     assert!(started.elapsed() >= Duration::from_millis(150), "the sweep's query came after a pause, not on the heels of the batch");
 }
+
+#[tokio::test]
+async fn a_page_indexed_with_blocks_that_comes_back_with_none_under_the_same_file_time_is_kept_and_not_rewritten_empty() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 4);
+    let setup = world.swept(4, 4);
+    world.boot_with(&setup).await.unwrap();
+    assert_eq!(world.held().1, 8);
+    // LogSeq answers no blocks for one page whose file is as it was (it is being parsed, or the answer is bad).
+    let blocks = std::mem::take(&mut world.graph.lock().unwrap().page_mut(pages[1]).blocks);
+    world.embedder.reset();
+    let report = world.boot_with(&setup).await.unwrap();
+    assert_eq!((report.pages_written, report.sweep_read, report.sweep_differed, report.sweep_unread, report.pages_failed), (0, 3, 0, 1, 0));
+    assert_eq!(world.held().1, 8, "its chunks are still in the index");
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
+    let status = world.status.snapshot();
+    assert_eq!((status.sweep_read, status.sweep_differed, status.sweep_unread, status.last_pass), (3, 0, 1, Some(PassEnd::Finished)));
+    // The blocks come back: nothing differs from what the index recorded, so nothing is embedded.
+    world.graph.lock().unwrap().page_mut(pages[1]).blocks = blocks;
+    let report = world.boot_with(&setup).await.unwrap();
+    assert_eq!((report.pages_written, report.sweep_read, report.sweep_unread, report.chunks_embedded), (0, 4, 0, 0));
+}
+
+#[tokio::test]
+async fn the_embedder_failing_in_the_sweep_counts_with_the_batches_of_the_pass_before_it() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 4);
+    let mut setup = world.swept(2, 2);
+    setup.settings.max_consecutive_failures = 2;
+    world.boot_with(&setup).await.unwrap();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        // The pass's own batch: a page whose file changed. The sweep's: a drifted page among the two checked longest ago.
+        graph.page_mut(pages[3]).blocks[0].content = paragraph("edited");
+        graph.page_mut(pages[3]).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        graph.page_mut(pages[0]).blocks[0].content = paragraph("driftedtext");
+    }
+    world.embedder.failing(|_, _| Some(EmbedError::Transient("down".to_owned())));
+    // One failed batch is under the limit of 2 in a row, and the sweep's is the second: the pass stops, as three in a row stop it anywhere.
+    let outcome = world.boot_with(&setup).await;
+    assert!(outcome.is_none());
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::Embedder)));
+}
+
+#[tokio::test]
+async fn the_share_is_never_more_than_a_batch_and_never_more_than_the_pages_one_call_may_mark() {
+    // A share above the batch size: still one batch.
+    let world = World::new().await;
+    file_pages(&world, 6);
+    let setup = world.swept(2, 5);
+    world.boot_with(&setup).await.unwrap();
+    let seen = world.blocks_queries().len();
+    let report = world.boot_with(&setup).await.unwrap();
+    assert_eq!(report.sweep_read, 2);
+    assert_eq!(queries_since(&world, seen).iter().map(Vec::len).collect::<Vec<_>>(), vec![2]);
+
+    // A batch above what one call may mark (1,000): the share stops there, and the pass is not failed by a call over the bound.
+    let world = World::new().await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        for n in 0..1_001 {
+            graph.add_page(&format!("Page {n}"), Some("2025-01-01T00:00:00.000Z"), &[format!("a short block {n}")]);
+        }
+    }
+    let setup = world.swept(2_000, 2_000);
+    world.boot_with(&setup).await.unwrap();
+    let report = world.boot_with(&setup).await.expect("the sweep stays within the bound");
+    assert_eq!((report.sweep_read, report.pages_failed), (1_000, 0));
+}
