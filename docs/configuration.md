@@ -35,7 +35,7 @@ Semantic settings are read from the config file only, not from environment varia
 
 | Setting | Default | What it does |
 |---|---|---|
-| `semantic.endpoint` | none, required | The endpoint's base URL, checked as `apiUrl` is |
+| `semantic.endpoint` | none, required | The endpoint's base URL, checked as `apiUrl` is. The embedder then accepts only plain `http` to `localhost` or a loopback address: this build has no TLS and the endpoint receives your text, so any other endpoint is refused when the embedder starts |
 | `semantic.model` | none, required | The embedding model's name, as the endpoint knows it. A non-empty string without control characters |
 | `semantic.dimension` | learned from the first answer | The length of the model's vectors, a whole number from 1 to 65536, if you want it checked |
 | `semantic.queryPrefix`, `semantic.documentPrefix` | none | Text put before a query or a document when it is embedded, for models that expect one. At most 256 characters each |
