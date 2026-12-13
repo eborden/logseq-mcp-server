@@ -16,8 +16,25 @@
 //! `#tags` and `((uuid))` stay as written.
 //!
 //! The anchor of a chunk is the uuid of its first block, which is what a result links to. The
-//! pieces of one split block all carry that block's uuid, so a store must not key a chunk by its
-//! anchor alone.
+//! pieces of one split block all carry that block's uuid, so a store keys a chunk by
+//! `(block_uuid, piece)`, where `piece` is the 0-based index of the chunk among those of its anchor
+//! (always 0 for a chunk that is not a piece of a split block). Never by the anchor alone.
+//!
+//! Each ancestor's first line repeats in the breadcrumb of every chunk below it, and in the chunk of
+//! its own text. A consumer must not dedupe chunks, or score a result, by substring: the same line is
+//! meant to be in many chunks.
+//!
+//! The text of a chunk can be near [`MAX_CHUNK_CHARS`] and still be over the context of a small
+//! embedding model for some scripts (a code point can be several tokens). Whoever sends it to a model
+//! (#788) must send `truncate` explicitly, or treat a context-length error as a failure of that one
+//! chunk, not of the page. The embedder of #796 sends `truncate: false`.
+//!
+//! The walk is iterative, and the sizes it decides on are counted once for each subtree, so the work is
+//! linear in the number of blocks and the depth of a page is bounded by memory, not by the call stack.
+//! [`Block`] drops iteratively for the same reason. Its derived `Clone`, `PartialEq` and `Debug` still
+//! recurse, so do not use them on a tree thousands of levels deep.
+
+use std::collections::HashMap;
 
 use crate::edn::BlockUuid;
 use crate::snippet::first_chars;
@@ -73,10 +90,24 @@ pub struct Block {
     pub children: Vec<Block>,
 }
 
-/// A text to embed, and the block a result links to.
+impl Drop for Block {
+    /// Frees the tree with a loop: the derived drop recurses once per level and overflows the stack
+    /// on a chain a few tens of thousands deep.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(mut block) = pending.pop() {
+            pending.append(&mut block.children);
+        }
+    }
+}
+
+/// A text to embed, and the block a result links to. A store keys it by `(block_uuid, piece)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
     pub block_uuid: BlockUuid,
+    /// The 0-based index of this chunk among the chunks of `block_uuid`: 0 unless the block's text was
+    /// split, then 0, 1, 2 ... in text order.
+    pub piece: usize,
     pub text: String,
 }
 
@@ -84,27 +115,164 @@ pub struct Chunk {
 /// is empty or longer than [`MAX_CHUNK_CHARS`]; a page with no text gives none.
 pub fn chunk_page(page: &Page) -> Vec<Chunk> {
     let title = shorten(first_line(&page.name), TITLE_MAX_CHARS);
+    let outline = Outline::of(&page.blocks);
     if page.is_journal
-        && let Some(day) = whole_journal_day(&title, &page.blocks)
+        && let Some(day) = outline.whole_journal_day(&title)
     {
         return day;
     }
     let mut units = Vec::new();
-    let mut groups = Groups::default();
-    let root = groups.fresh();
-    walk(&page.blocks, &title, &[], root, &mut groups, &mut units);
-    units.into_iter().map(Unit::into_chunk).collect()
+    outline.walk(&title, &mut units);
+    let mut pieces: HashMap<BlockUuid, usize> = HashMap::new();
+    units
+        .into_iter()
+        .map(|unit| {
+            let piece = pieces.entry(unit.anchor.clone()).or_insert(0);
+            let chunk = unit.into_chunk(*piece);
+            *piece += 1;
+            chunk
+        })
+        .collect()
 }
 
-/// A journal day as one chunk, when it fits the cap. `None` when it doesn't, and the day is
-/// chunked by the outline rules. A day with no text is `Some` of no chunks.
-fn whole_journal_day(title: &str, blocks: &[Block]) -> Option<Vec<Chunk>> {
-    let rendered: Vec<Rendered> = blocks.iter().filter_map(render_subtree).collect();
-    let Some(first) = rendered.first() else { return Some(Vec::new()) };
-    let anchor = first.anchor.clone();
-    let body = rendered.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
-    let prefix = breadcrumb(title, &[]);
-    (chars(&prefix) + 1 + chars(&body) <= MAX_CHUNK_CHARS).then(|| vec![Chunk { block_uuid: anchor, text: join_prefix(&prefix, &body) }])
+/// One block of the flattened page. The blocks are in page order, so the subtree of block `i` is the
+/// run `i..end` and its next sibling is block `end`.
+struct Node<'a> {
+    uuid: &'a BlockUuid,
+    /// The block's own cleaned text, `None` when it has none.
+    own: Option<String>,
+    parent: Option<usize>,
+    /// One past the last block of the subtree.
+    end: usize,
+    /// The characters of every text in the subtree, and how many texts there are.
+    text_chars: usize,
+    texts: usize,
+    /// The first block of the subtree that has text.
+    anchor: Option<usize>,
+}
+
+impl Node<'_> {
+    /// The characters of the subtree as text: the texts joined by newlines. 0 when it has none.
+    fn size(&self) -> usize {
+        self.text_chars + self.texts.saturating_sub(1)
+    }
+}
+
+/// The page's blocks, flattened, each with the size of its subtree counted once, so that deciding
+/// whether a subtree fits costs nothing and text is built only for a subtree that does.
+struct Outline<'a> {
+    nodes: Vec<Node<'a>>,
+}
+
+impl<'a> Outline<'a> {
+    fn of(blocks: &'a [Block]) -> Self {
+        let mut nodes: Vec<Node<'a>> = Vec::new();
+        let mut pending: Vec<(&'a Block, Option<usize>)> = blocks.iter().rev().map(|block| (block, None)).collect();
+        while let Some((block, parent)) = pending.pop() {
+            let at = nodes.len();
+            let own = clean_content(&block.content);
+            let text_chars = own.as_deref().map_or(0, chars);
+            nodes.push(Node { uuid: &block.uuid, texts: usize::from(own.is_some()), own, parent, end: at + 1, text_chars, anchor: None });
+            pending.extend(block.children.iter().rev().map(|child| (child, Some(at))));
+        }
+        // a block comes after its parent and before its next sibling, so going backwards every
+        // subtree is complete before it is added to its parent; the earliest child is added last
+        let mut first_text_below: Vec<Option<usize>> = vec![None; nodes.len()];
+        for at in (0..nodes.len()).rev() {
+            let anchor = if nodes[at].own.is_some() { Some(at) } else { first_text_below[at] };
+            nodes[at].anchor = anchor;
+            let Some(parent) = nodes[at].parent else { continue };
+            let (end, text_chars, texts) = (nodes[at].end, nodes[at].text_chars, nodes[at].texts);
+            nodes[parent].end = nodes[parent].end.max(end);
+            nodes[parent].text_chars += text_chars;
+            nodes[parent].texts += texts;
+            if anchor.is_some() {
+                first_text_below[parent] = anchor;
+            }
+        }
+        Outline { nodes }
+    }
+
+    /// The text of the subtree of block `at`: its texts in page order, joined by newlines.
+    fn text_of(&self, at: usize) -> String {
+        let texts: Vec<&str> = self.nodes[at..self.nodes[at].end].iter().filter_map(|node| node.own.as_deref()).collect();
+        texts.join("\n")
+    }
+
+    /// The top-level blocks, in order.
+    fn roots(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut next = 0;
+        std::iter::from_fn(move || {
+            (next < self.nodes.len()).then(|| {
+                let at = next;
+                next = self.nodes[at].end;
+                at
+            })
+        })
+    }
+
+    /// A journal day as one chunk, when it fits the cap. `None` when it doesn't, and the day is
+    /// chunked by the outline rules. A day with no text is `Some` of no chunks.
+    fn whole_journal_day(&self, title: &str) -> Option<Vec<Chunk>> {
+        let (text_chars, texts) = self.roots().fold((0, 0), |(c, t), at| (c + self.nodes[at].text_chars, t + self.nodes[at].texts));
+        let Some(anchor) = self.roots().find_map(|at| self.nodes[at].anchor) else { return Some(Vec::new()) };
+        let prefix = breadcrumb(title, &[]);
+        let size = text_chars + texts - 1;
+        if chars(&prefix) + 1 + size > MAX_CHUNK_CHARS {
+            return None;
+        }
+        let body = self.text_of_all();
+        Some(vec![Chunk { block_uuid: self.nodes[anchor].uuid.clone(), piece: 0, text: join_prefix(&prefix, &body) }])
+    }
+
+    fn text_of_all(&self) -> String {
+        let texts: Vec<&str> = self.nodes.iter().filter_map(|node| node.own.as_deref()).collect();
+        texts.join("\n")
+    }
+
+    /// Walks the outline with an explicit stack of sibling runs, so a deep page does not use the call
+    /// stack. A subtree that fits is a unit; one that doesn't gives its own text a unit and its
+    /// children a run of their own, under a breadcrumb that has the block's first line.
+    fn walk(&self, title: &str, units: &mut Vec<Unit>) {
+        struct Run {
+            /// The next sibling to look at, and where the run ends.
+            next: usize,
+            stop: usize,
+            prefix: String,
+            group: usize,
+            /// Whether the block this run is the children of added a line to `crumbs`.
+            pushed_crumb: bool,
+        }
+        let mut crumbs: Vec<String> = Vec::new();
+        let mut groups = Groups::default();
+        let mut runs = vec![Run { next: 0, stop: self.nodes.len(), prefix: breadcrumb(title, &crumbs), group: groups.fresh(), pushed_crumb: false }];
+        while let Some(run) = runs.last_mut() {
+            if run.next >= run.stop {
+                if run.pushed_crumb {
+                    crumbs.pop();
+                }
+                runs.pop();
+                continue;
+            }
+            let at = run.next;
+            let node = &self.nodes[at];
+            run.next = node.end;
+            let Some(anchor) = node.anchor else { continue };
+            if chars(&run.prefix) + 1 + node.size() <= TARGET_CHUNK_CHARS {
+                push_unit(units, &run.prefix, run.group, self.nodes[anchor].uuid.clone(), self.text_of(at));
+                continue;
+            }
+            // too big for one chunk: the block's own text, then its children under it
+            let mut pushed_crumb = false;
+            if let Some(own) = &node.own {
+                push_unit(units, &run.prefix, run.group, node.uuid.clone(), own.clone());
+                crumbs.push(shorten(first_line(own), CRUMB_MAX_CHARS));
+                pushed_crumb = true;
+            }
+            let prefix = breadcrumb(title, &crumbs);
+            runs.push(Run { next: at + 1, stop: node.end, prefix, group: groups.fresh(), pushed_crumb });
+        }
+    }
 }
 
 /// What the walk has written so far for one run of siblings. Ids are only compared for equality.
@@ -129,28 +297,8 @@ struct Unit {
 }
 
 impl Unit {
-    fn into_chunk(self) -> Chunk {
-        Chunk { block_uuid: self.anchor, text: join_prefix(&self.prefix, &self.body) }
-    }
-}
-
-/// The blocks of one sibling run, with `crumbs` the ancestors above them.
-fn walk(blocks: &[Block], title: &str, crumbs: &[String], group: usize, groups: &mut Groups, units: &mut Vec<Unit>) {
-    let prefix = breadcrumb(title, crumbs);
-    for block in blocks {
-        let Some(rendered) = render_subtree(block) else { continue };
-        if chars(&prefix) + 1 + chars(&rendered.text) <= TARGET_CHUNK_CHARS {
-            push_unit(units, &prefix, group, rendered.anchor, rendered.text);
-            continue;
-        }
-        // too big for one chunk: the block's own text, then its children under it
-        let mut below = crumbs.to_vec();
-        if let Some(own) = clean_content(&block.content) {
-            push_unit(units, &prefix, group, block.uuid.clone(), own.clone());
-            below.push(shorten(first_line(&own), CRUMB_MAX_CHARS));
-        }
-        let child_group = groups.fresh();
-        walk(&block.children, title, &below, child_group, groups, units);
+    fn into_chunk(self, piece: usize) -> Chunk {
+        Chunk { block_uuid: self.anchor, piece, text: join_prefix(&self.prefix, &self.body) }
     }
 }
 
@@ -177,37 +325,40 @@ fn push_unit(units: &mut Vec<Unit>, prefix: &str, group: usize, anchor: BlockUui
     units.push(Unit { anchor, group, prefix: prefix.to_owned(), body: text, sealed: false });
 }
 
-/// A block and everything under it as text, anchored at the first block that has any.
-struct Rendered {
-    anchor: BlockUuid,
-    text: String,
-}
-
-fn render_subtree(block: &Block) -> Option<Rendered> {
-    let mut anchor = None;
-    let mut parts = Vec::new();
-    if let Some(own) = clean_content(&block.content) {
-        anchor = Some(block.uuid.clone());
-        parts.push(own);
-    }
-    for child in &block.children {
-        if let Some(rendered) = render_subtree(child) {
-            anchor.get_or_insert(rendered.anchor);
-            parts.push(rendered.text);
-        }
-    }
-    anchor.map(|anchor| Rendered { anchor, text: parts.join("\n") })
-}
-
 /// A block's text: line endings made `\n`, the bookkeeping properties dropped, the ends trimmed.
 /// `None` for a block with nothing left, or only properties (a page's property block, say).
+///
+/// LogSeq keeps a block's properties as one run of `name:: value` lines straight after its first
+/// line (or from the first line on, for a block that starts with one). Only `id` and `collapsed` in
+/// that run are dropped. The same line further down, in prose or a code fence, is the author's text and
+/// stays, and so does any line of a block whose first line opens a code fence.
 fn clean_content(content: &str) -> Option<String> {
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
-    let kept: Vec<&str> = normalized.lines().filter(|line| !is_bookkeeping_property(line)).collect();
+    let lines: Vec<&str> = normalized.trim().lines().collect();
+    let first = lines.first().copied().unwrap_or("");
+    let run_start = if property_name(first).is_some() {
+        0
+    } else if opens_code_fence(first) {
+        lines.len()
+    } else {
+        1
+    };
+    let run_end = (run_start..lines.len()).find(|&at| property_name(lines[at]).is_none()).unwrap_or(lines.len());
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|&(at, line)| !((run_start..run_end).contains(&at) && is_bookkeeping_property(line)))
+        .map(|(_, line)| *line)
+        .collect();
     let text = kept.join("\n");
     let text = text.trim();
     let only_properties = text.lines().all(|line| line.trim().is_empty() || property_name(line).is_some());
     (!only_properties).then(|| text.to_owned())
+}
+
+fn opens_code_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
 }
 
 /// The name of a `name:: value` property line.
