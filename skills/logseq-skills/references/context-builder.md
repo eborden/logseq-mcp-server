@@ -80,7 +80,7 @@ Read `dateRange`, the entries in order (oldest first) and `summary.topConcepts`.
 {"text": "decided", "links_to": ["project atlas"], "limit": 10}
 ```
 
-Read the hits newest first. Words differ ("chose", "agreed", "going with"), and search is literal, so try the others if this is empty before you say it wasn't written down.
+Read the hits newest first. Words differ ("chose", "agreed", "going with"), and `text` is literal, so try the others, or a `query` that says the idea in plain words, if this is empty before you say it wasn't written down.
 
 3. Read the discussion around the best hit.
 
@@ -254,7 +254,7 @@ Read `pages` and `total`. If it is empty, the property may be on a block and not
 |---------|-----|
 | Missing tasks | Check markers (`text`) and properties (`property` with `value`) |
 | Incomplete context | `logseq_explore_context` on the page |
-| Poor search results | Check the vocabulary with `logseq_find_pages`, and remember search is literal |
+| Poor search results | Check the vocabulary with `logseq_find_pages`. `text` is literal; for an idea in unknown words use `query` on `logseq_find_blocks` |
 | A period with no results | A period keeps only journal pages. Use `page` on `logseq_explore_timeline` for non-journal blocks |
 | Date arguments refused | `start_date` and `end_date` are numbers in YYYYMMDD with no separators, and both are needed |
 | Lost connections | `logseq_explore_network`, with `to` for how two pages connect |

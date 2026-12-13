@@ -151,3 +151,4 @@ Does the question have an EXPLICIT timeframe?
 | "what pages do I have" | `find_pages` | text filter | No |
 | searching blind | `find_pages` | - | No - call first |
 | "find X" (general) | `find_blocks` | text, limit=5 | Maybe |
+| a topic in plain words, wording unknown | `find_blocks` | query, limit=5 (not with text) | No |

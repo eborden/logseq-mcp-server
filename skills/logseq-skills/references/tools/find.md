@@ -4,10 +4,10 @@ You have criteria, not the thing: a word, a property value, a period, a page it 
 
 | Tool | Finds | Filters (all AND together) |
 |------|-------|----------------------------|
-| `logseq_find_blocks` | blocks | `text`, `page`, `links_to`, `property` with `value`, a period |
+| `logseq_find_blocks` | blocks | `text` or `query` (not both), `page`, `links_to`, `property` with `value`, a period |
 | `logseq_find_pages` | non-journal pages, each with its aliases | `text`, `names`, `property` with `value` |
 
-Search is literal: there are no synonyms or stems, and a miss means the words are not in the graph, not that the idea isn't. When a search comes back empty, look up the vocabulary with `logseq_find_pages` before you guess again.
+`text` is literal: there are no synonyms or stems, and a miss means the words are not in the graph, not that the idea isn't. `query` is for when you do not know the wording: it ranks blocks by meaning, if the user has set up semantic search on the server. When a `text` search comes back empty, try a `query` with the same filters and look up the vocabulary with `logseq_find_pages` before you guess again.
 
 ## logseq_find_blocks
 
@@ -16,6 +16,7 @@ Find blocks, newest first. At least one filter is required (a call with none is 
 | Parameter | Type | Default | What it does |
 |-----------|------|---------|--------------|
 | `text` | string | | A case-insensitive literal substring of the block's content. Regex characters are plain text; `port` finds "important". An empty `text` is no filter |
+| `query` | string | | A topic or question in plain words, ranked by meaning, for when you do not know the wording. **Not with `text`**: a call with both is refused, so make two calls. The other filters apply first and the ranking is over the blocks they leave. An empty `query` is no filter |
 | `page` | string | | Only blocks written on this page (name, alias or ISO date), under every name of the page. A page that doesn't exist is an error with the closest names, and no search is made |
 | `links_to` | 1 to 5 strings | | Only blocks that link to **every one** of these pages, under any of their names (aliases followed). `[[x]]`, `#x` and `#[[multi word]]` count, plain text does not. Links inherited from parent blocks don't count |
 | `property` | string | | A block property key, as stored (`created-by`) or camelCase. Needs `value` |
@@ -30,9 +31,13 @@ Find blocks, newest first. At least one filter is required (a call with none is 
 
 A period is exactly one of `start_date` with `end_date`, `last_n` or `preset`, and it keeps only blocks on journal pages in that period.
 
-**Returns:** a bare array of flat blocks (no `children`), newest first by block id, which is about creation order and not the journal's date. A second content block holds `{ "meta": { hasMore, nextCursor, warnings, totals } }`: `totals.matches` counts every match before `limit`, so a `limit` of 5 on 180 matches still tells you 180, and `nextCursor` is there while `hasMore` is true. When `page` or `links_to` named a page, `resolvedFrom` and `resolvedAliases` come first in the meta and say which names were searched. Cuts: `results-and-limits.md` (`results_truncated`, `result_size_truncated`, `search_unavailable`).
+**Returns:** a bare array of flat blocks (no `children`), newest first by block id, which is about creation order and not the journal's date. A second content block holds `{ "meta": { hasMore, nextCursor, warnings, totals } }`: `totals.matches` counts every match before `limit`, so a `limit` of 5 on 180 matches still tells you 180, and `nextCursor` is there while `hasMore` is true. When `page` or `links_to` named a page, `resolvedFrom` and `resolvedAliases` come first in the meta and say which names were searched. Cuts: `results-and-limits.md` (`results_truncated`, `result_size_truncated`, `search_unavailable`). With `query` the hits are in order of relevance, best first, not newest first and not by date: read the dates yourself before you call one the latest. `meta.ranking` says so (`by: "relevance"`, and at most 200 blocks are ranked), and a page of a ranked list is read with the `nextCursor` as any other.
 
 **Use when:** keywords ("where did I mention X"), a topic in a period, blocks that link to pages, tasks or any block property. A task marker is text (`text` `TODO`), a `status::` is a property, and a `SCHEDULED:` line is text and not a property, so check what the user uses.
+
+**`text` or `query`.** Use `text` for the words you know: a word, a code or a name (`KX-4417`), a task marker, every match of a phrase, or a count (`totals.matches`). Use `query` for a topic or question when you do not know the wording ("why did signups drop"), with a period or `page` if you have one. "This phrase and anything like it" is two calls, one of each.
+
+**When a `query` could not be ranked.** The call is searched as the literal phrase instead and says so with a `semantic_unavailable` warning, so an empty result then means only that the whole phrase is not there, never that nothing is. Tell the user in a sentence that search by meaning did not run and what the warning says. The step it names is the user's (their config, their embedding server, a wait while the index builds): you cannot do it. Then search the words with `text`, a short one at a time, and `logseq_find_pages`. Repeat the `query` only when the warning says to try again in a moment. The other warnings of a `query` are in `results-and-limits.md`.
 
 **Example 1.** "Where did I mention the importer?" Look around first.
 
@@ -72,7 +77,15 @@ Read the hits beside the first call, and group by `pageName`. The weekly plannin
 
 Read the hits: they are blocks on that page that link Carol. To see how the two pages connect beyond this, use `logseq_explore_network` with `to`.
 
-**Example 5.** "Give me the next page of the importer hits." The previous call returned `hasMore: true` and a `nextCursor`.
+**Example 5.** "What did I write about why people dropped out of the trial signup? I don't remember my words." The wording is unknown, so ask by meaning.
+
+```json tool=logseq_find_blocks
+{"query": "why people dropped out of the trial signup", "limit": 5}
+```
+
+Read the hits as a ranking, best first, and `warnings`: `semantic_unavailable` means the search ran as the literal phrase (see above). If the best hits point at a page, `logseq_explore_context` on that page is the next call.
+
+**Example 6.** "Give me the next page of the importer hits." The previous call returned `hasMore: true` and a `nextCursor`.
 
 ```json tool=logseq_find_blocks
 {"cursor": "<the nextCursor of the previous result>"}
