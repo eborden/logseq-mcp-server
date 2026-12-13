@@ -182,6 +182,20 @@ fn assert_only_protocol(stdout: &str) {
     }
 }
 
+/// How long the handshake takes with no `semantic` section, on this machine now: what the handshake with one is held against. A reconciler
+/// that waited on a dead LogSeq or endpoint before answering would add its retry backoff (seconds), far over the margin.
+const HANDSHAKE_MARGIN: Duration = Duration::from_millis(750);
+
+fn baseline_handshake() -> Duration {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = scratch(&format!("baseline-{}", N.fetch_add(1, Ordering::SeqCst)));
+    let logseq = Http::start(|_, _| "null".to_owned());
+    let run = Run::start(&dir, &config(&logseq.url, None), &dir);
+    let handshake = run.handshake;
+    assert_only_protocol(&run.finish());
+    handshake
+}
+
 #[test]
 fn with_no_semantic_config_boot_starts_no_task_makes_no_call_and_writes_no_file() {
     let dir = scratch("off");
@@ -202,7 +216,7 @@ fn an_endpoint_off_this_machine_is_refused_at_boot_naming_the_field_and_not_its_
     assert!(run.wait_for_stderr("`semantic.endpoint`", Duration::from_secs(10)), "stderr: {}", run.stderr());
     let stderr = run.stderr();
     assert!(!stderr.contains("203.0.113.9") && !stderr.contains("secret") && !stderr.contains("user:"), "the value is never printed: {stderr}");
-    assert!(run.handshake < Duration::from_secs(5));
+    assert!(run.handshake < baseline_handshake() + HANDSHAKE_MARGIN, "{:?}", run.handshake);
     assert_eq!(logseq.requests(), 0, "refused before any request, to LogSeq or the endpoint");
     assert!(!dir.join("config").join("semantic-index.sqlite").exists());
     assert_only_protocol(&run.finish());
@@ -223,7 +237,7 @@ fn the_index_is_not_made_inside_the_repository_the_server_was_started_in() {
     let run = Run::start(&repo, &config(&logseq.url, Some(&embedder.url)), &repo);
     assert!(run.wait_for_stderr("the index must not be inside the repository or the graph directory", Duration::from_secs(10)), "stderr: {}", run.stderr());
     assert!(!repo.join("config").join("semantic-index.sqlite").exists(), "nothing was written in the repository");
-    assert!(run.handshake < Duration::from_secs(5), "the handshake was not delayed: {:?}", run.handshake);
+    assert!(run.handshake < baseline_handshake() + HANDSHAKE_MARGIN, "the handshake was not delayed: {:?}", run.handshake);
     assert_only_protocol(&run.finish());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -238,7 +252,7 @@ fn an_unreachable_logseq_and_endpoint_never_delay_the_handshake_or_touch_stdout(
         (format!("http://{}", a.local_addr().unwrap()), format!("http://{}", b.local_addr().unwrap()))
     };
     let mut run = Run::start(&dir, &config(&dead_logseq, Some(&dead_endpoint)), &dir);
-    assert!(run.handshake < Duration::from_secs(5), "{:?}", run.handshake);
+    assert!(run.handshake < baseline_handshake() + HANDSHAKE_MARGIN, "{:?}", run.handshake);
     std::thread::sleep(Duration::from_millis(500));
     assert!(run.child.try_wait().unwrap().is_none(), "the server keeps running while the reconciler waits for its services");
     assert_only_protocol(&run.finish());
