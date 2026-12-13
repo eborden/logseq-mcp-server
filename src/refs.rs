@@ -560,6 +560,19 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_keeps_its_trailing_punctuation_and_none_starts_after_a_bracket_or_quote_which_is_current_behaviour_until_662() {
+        // Pinned before #662 changes the grammar; the change flips every line here.
+        assert_eq!(tags("#done."), ["done."]);
+        assert_eq!(tags("#a, #b; #c: #d! #e?"), ["a,", "b;", "c:", "d!", "e?"]);
+        assert_eq!(tags("#a... #b\" #c'"), ["a...", "b\"", "c'"]);
+        assert_eq!(tags("(see #done)."), ["done)."]);
+        assert_eq!(tags("(#t) [#u] \"#v\" {#w}"), Vec::<&str>::new());
+        assert_eq!(tags("a#b.c [x](#frag)"), Vec::<&str>::new());
+        assert_eq!(tags("#a.#b"), ["a.", "b"]);
+        assert_eq!(tags("#?"), ["?"]);
+    }
+
+    #[test]
     fn a_tag_at_the_end_of_a_line_or_a_text_ends_there() {
         assert_eq!(tags("done #ship\nnext"), ["ship"]);
         assert_eq!(tags("done #ship"), ["ship"]);
