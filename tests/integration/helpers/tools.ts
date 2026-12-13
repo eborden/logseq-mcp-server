@@ -112,6 +112,8 @@ export async function getBlock(
 /** What `logseq_find_blocks` filters on (ADR-0037): at least one of text, a page, pages it links to, property with value, or a period. */
 export interface BlockFilters {
   text?: string;
+  /** A topic or question ranked by meaning (ADR-0040); not with `text`. Without a semantic setup it is searched as the exact phrase, with a warning. */
+  query?: string;
   page?: string;
   linksTo?: string[];
   property?: string;
@@ -137,6 +139,7 @@ export async function findBlocksWithMeta(
 ): Promise<{ results: Json; meta: Json }> {
   const { value, meta } = await callTool(client, 'logseq_find_blocks', {
     text: filters.text,
+    query: filters.query,
     page: filters.page,
     links_to: filters.linksTo,
     property: filters.property,

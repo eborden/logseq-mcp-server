@@ -99,6 +99,14 @@ describe('each taxonomy rule can fail', () => {
     ]);
   });
 
+  it('allows `query` on find_blocks only (ADR-0040 point 6, #789), and on no other tool', () => {
+    const on = (name: string, description: string): TaxonomyTool => ({ name, description, inputSchema: { properties: { query: {} } } });
+    expect(violations(on('logseq_find_blocks', 'Find blocks.'))).toEqual([]);
+    for (const [name, description] of [['logseq_find_pages', 'Find pages.'], ['logseq_explore_context', 'Explore a page.'], ['logseq_get_page', 'Get a page.']]) {
+      expect(violations(on(name, description)), name).toEqual([expect.stringContaining('the parameter query is not in the ADR-0037 vocabulary for this tool')]);
+    }
+  });
+
   it('fails a parameter that is in the vocabulary but not listed for this tool', () => {
     // `to` is real, but only on explore_network; `uuid` only on get_block; `detail` only on get_page.
     for (const parameter of ['to', 'uuid', 'detail', 'links_to']) {

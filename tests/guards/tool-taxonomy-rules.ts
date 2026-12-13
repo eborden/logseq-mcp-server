@@ -31,7 +31,9 @@ export const NAME_PATTERN = /^logseq_(get|find|explore|check)_[a-z]+(_[a-z]+)*$/
 /**
  * The v1 names for a concept that v2 gives one shared name (ADR-0037, "One parameter vocabulary"), and the three
  * guesses a model made from those names (`topic`, `concept`, `property_name`). ADR-0037 gives them no alias (BR-0008),
- * so none may appear in a schema.
+ * so none may appear in a schema. `query` was one (the v1 `get_context_for_query`'s) until ADR-0040 point 6 gave it back, on `find_blocks`
+ * only, as the meaning-based search (#789): it is off this list and in `ALLOWED_PARAMETERS` for that one tool, so on any other tool it
+ * is still refused, now as "not in the ADR-0037 vocabulary for this tool".
  */
 export const V1_PARAMETER_NAMES = [
   'page_name',
@@ -43,7 +45,6 @@ export const V1_PARAMETER_NAMES = [
   'name_contains',
   'property_key',
   'property_value',
-  'query',
   'search_term',
   'topic',
   'concept',
@@ -72,7 +73,9 @@ export const ALLOWED_PARAMETERS: Readonly<Record<string, readonly string[]>> = {
   // and `cursor` (#528). `explore_context` took `cursor` and lost `references_offset` in #555: its `max_*` caps
   // are the page size of each list, and `page` stays, optional beside a cursor (BR-0008).
   logseq_find_pages: ['text', 'names', 'property', 'value', 'limit', 'format', 'cursor'],
-  logseq_find_blocks: ['text', 'page', 'links_to', 'property', 'value', ...PERIOD, 'limit', 'include_context', 'slim_results', 'cursor'],
+  // ADR-0040 point 6 adds `query` to `find_blocks` (#789): a topic or question in plain words, ranked by relevance, not with `text`. ADR-0037's
+  // table is not edited (an accepted ADR is immutable, README), and this comment is the pointer, as for `cursor` and `before_path` above.
+  logseq_find_blocks: ['text', 'query', 'page', 'links_to', 'property', 'value', ...PERIOD, 'limit', 'include_context', 'slim_results', 'cursor'],
   // `include_temporal_context` is the one toggle kept as today (#493). The ADR-0037 row says "its caps", read loosely to cover it (maintainer, #519).
   logseq_explore_context: [
     'page',

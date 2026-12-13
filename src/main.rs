@@ -6,6 +6,7 @@ use logseq_mcp_server::client::LogseqClient;
 use logseq_mcp_server::config::load_config;
 use logseq_mcp_server::env::Env;
 use logseq_mcp_server::semantic::boot;
+use logseq_mcp_server::semantic::search::SemanticSearch;
 use logseq_mcp_server::semantic::status::StatusCell;
 use logseq_mcp_server::semantic::store::repository_root;
 use logseq_mcp_server::server::LogseqServer;
@@ -51,8 +52,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut server = LogseqServer::new(LogseqClient::new(&config), tips_enabled).with_clock(env.clock).with_file_dirs(&env.file_dirs);
     // Opt-in (#781): with no `semantic` section there is no status, no task, no file and no call.
     let semantic = config.semantic.clone().map(|section| (section, Arc::new(StatusCell::new())));
-    if let Some((_, status)) = &semantic {
-        server = server.with_semantic_status(Arc::clone(status));
+    if let Some((section, status)) = &semantic {
+        server = server.with_semantic(Arc::new(SemanticSearch::new(section.clone(), Arc::clone(status))));
     }
     let running = server.serve(rmcp::transport::stdio()).await?;
     eprintln!("LogSeq MCP server running on stdio");
