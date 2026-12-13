@@ -12,6 +12,12 @@ use crate::edn::DatalogInput;
 /// The per-call timeout when the config sets no `timeoutMs`.
 pub const DEFAULT_TIMEOUT_MS: u64 = 30000;
 
+/// The deepest nesting of arrays and objects `serde_json` reads: its recursion limit of 128 refuses the
+/// 128th level. An outline level is an object plus a `children` array, so this is about 60 levels of
+/// nested blocks. The crate keeps the default (no `unbounded_depth`): a deeper body would recurse on the
+/// stack, so a very deep one could overflow it (#665).
+pub const MAX_JSON_DEPTH: usize = 127;
+
 /// A LogSeq call failed. The first three are failures of the connection itself
 /// ([`LogseqError::is_infrastructure`]) and must never be turned into "no data" (BR-0003).
 /// No message includes the token (ADR-0003). The messages are fixed text, except
@@ -30,6 +36,10 @@ pub enum LogseqError {
     Api { message: String },
     /// The body was not JSON. Its text is not shown: it can hold graph data.
     InvalidBody { method: String },
+    /// The body was JSON, nested deeper than the parser reads ([`MAX_JSON_DEPTH`]): an outline of about
+    /// 60 levels, where each level is an object and a `children` array. Not a malformed body, and not an
+    /// empty result (BR-0003). #665
+    TooDeep { method: String },
 }
 
 impl LogseqError {
@@ -71,6 +81,11 @@ impl fmt::Display for LogseqError {
             LogseqError::InvalidBody { method } => {
                 write!(f, "LogSeq answered {method} with a body that is not JSON")
             }
+            LogseqError::TooDeep { method } => write!(
+                f,
+                "LogSeq answered {method} with JSON nested more than {MAX_JSON_DEPTH} levels deep, \
+                 which this server does not read (about 60 levels of nested blocks)"
+            ),
         }
     }
 }
@@ -138,8 +153,13 @@ impl LogseqClient {
         }
 
         let body = response.bytes().await.map_err(|error| self.transport_error(error))?;
-        let data: Value =
-            serde_json::from_slice(&body).map_err(|_| LogseqError::InvalidBody { method: method.to_owned() })?;
+        let data: Value = serde_json::from_slice(&body).map_err(|error| {
+            if is_depth_limit(&error) {
+                LogseqError::TooDeep { method: method.to_owned() }
+            } else {
+                LogseqError::InvalidBody { method: method.to_owned() }
+            }
+        })?;
 
         // LogSeq reports a failed call (an unknown method, a bad query) as HTTP 200 with an
         // `error` key, so the body is always checked.
@@ -169,6 +189,13 @@ impl LogseqClient {
             LogseqError::NotRunning { api_url: self.api_url.clone(), detail: error.to_string() }
         }
     }
+}
+
+/// True when the parse stopped at the recursion limit rather than at bad JSON. `serde_json` has no public
+/// code for it, so this reads its message; `an_outline_nested_past_the_parser_depth_names_the_limit` fails
+/// if a new version words it differently, and `the_depth_limit_is_the_one_the_message_names` pins the number.
+fn is_depth_limit(error: &serde_json::Error) -> bool {
+    error.classify() == serde_json::error::Category::Syntax && error.to_string().starts_with("recursion limit exceeded")
 }
 
 /// The `error` value of an API answer, as text: a string as it is, anything else as JSON.
@@ -326,14 +353,31 @@ mod tests {
         assert_eq!(data["content"], "block");
     }
 
-    // Pins today's wrong value (#665): the parser's recursion limit is 128, so an outline nested 70 levels
-    // (140 deep) is refused as "not JSON", which sends the reader looking for a malformed body.
+    // Was pinned as `InvalidBody` ("not JSON") before the fix (#665).
     #[tokio::test]
-    async fn an_outline_nested_past_the_parser_depth_is_reported_as_not_json_665() {
+    async fn an_outline_nested_past_the_parser_depth_names_the_limit() {
         let (url, _server) = serve_once(ok(&nested_children(70))).await;
         let error = client(&url, None).call_api("logseq.Editor.getPageBlocksTree", &[]).await.unwrap_err();
-        assert!(matches!(error, LogseqError::InvalidBody { .. }), "{error:?}");
-        assert_eq!(error.to_string(), "LogSeq answered logseq.Editor.getPageBlocksTree with a body that is not JSON");
+        assert!(matches!(error, LogseqError::TooDeep { .. }), "{error:?}");
+        assert!(!error.is_infrastructure());
+        assert_eq!(
+            error.to_string(),
+            "LogSeq answered logseq.Editor.getPageBlocksTree with JSON nested more than 127 levels deep, \
+             which this server does not read (about 60 levels of nested blocks)"
+        );
+    }
+
+    #[test]
+    fn the_depth_limit_is_the_one_the_message_names() {
+        let nest = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(serde_json::from_str::<Value>(&nest(MAX_JSON_DEPTH)).is_ok());
+        assert!(is_depth_limit(&serde_json::from_str::<Value>(&nest(MAX_JSON_DEPTH + 1)).unwrap_err()));
+    }
+
+    #[test]
+    fn bad_json_is_not_mistaken_for_depth() {
+        assert!(!is_depth_limit(&serde_json::from_str::<Value>("[[1,").unwrap_err()));
+        assert!(!is_depth_limit(&serde_json::from_str::<Value>("<html>").unwrap_err()));
     }
 
     #[tokio::test]
