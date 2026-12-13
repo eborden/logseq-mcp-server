@@ -147,9 +147,12 @@ struct Walk {
 }
 
 /// The blocks a block of a page that starts inside a subtree sits under (`ancestors`, `crate::block_budget::slice_blocks`),
-/// as `A > B` with their first lines, outermost first. None for a block that sits at the top.
+/// as `A > B` with their first lines, outermost first, a blank one left out. None for a block that sits at the top
+/// or under blocks that are all blank.
 fn under_of(block: &Map<String, Value>) -> Option<String> {
-    let names: Vec<&str> = block.get("ancestors")?.as_array()?.iter().filter_map(|ancestor| ancestor.get("snippet")?.as_str()).collect();
+    // An ancestor whose content is blank has an empty snippet and names nothing, so it is left out (#667)
+    let names: Vec<&str> =
+        block.get("ancestors")?.as_array()?.iter().filter_map(|ancestor| ancestor.get("snippet")?.as_str()).filter(|snippet| !snippet.is_empty()).collect();
     (!names.is_empty()).then(|| names.join(" > "))
 }
 
@@ -725,15 +728,15 @@ mod tests {
     }
 
     #[test]
-    fn an_ancestor_whose_content_is_blank_renders_an_empty_under_line_667() {
+    fn an_ancestor_whose_content_is_blank_is_left_out_of_the_under_line_667() {
         // A real path: a blank block with children, and a page that starts in its subtree
         let blank_parent = json!([{"uuid": "u-blank", "content": "  \n ", "children": [{"content": "x"}, {"content": "y"}]}]);
         let kept = crate::block_budget::slice_blocks(blank_parent.as_array().unwrap(), 2, 1);
         assert_eq!(kept[0]["ancestors"], json!([{"uuid": "u-blank", "snippet": ""}]));
-        // Known bug (#667): the line names nothing
-        assert_eq!(outline(Value::Array(kept)), ["[under: ]\n- y"]);
+        // it names nothing, so there is no line
+        assert_eq!(outline(Value::Array(kept)), ["- y"]);
         let deeper = json!([{"content": "d", "ancestors": [{"snippet": "a first"}, {"snippet": ""}, {"snippet": "c first"}]}]);
-        assert_eq!(outline(deeper), ["[under: a first >  > c first]\n- d"]);
+        assert_eq!(outline(deeper), ["[under: a first > c first]\n- d"]);
     }
 
     #[test]
