@@ -1,7 +1,7 @@
 //! The reads, over a connection or a transaction. The reader runs them on a snapshot, so each answer is of one moment.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::BinaryHeap;
 
 use rusqlite::{Connection, params};
 
@@ -75,7 +75,14 @@ impl Ord for Candidate {
 
 /// The `k` chunks nearest `query` by cosine similarity: a scan of every chunk of `pages` (or of all pages), keeping the
 /// best `k`, so memory is bounded by `k` and the scan by [`MAX_SCAN_CHUNKS`]. `query` need not be unit length.
+/// The page filter is in the SQL, so the cap counts the candidate chunks and not every row of the table: a candidate past
+/// the cap makes `complete` false whatever rows came before it.
 pub(super) fn top_k(conn: &Connection, dimension: usize, query: &[f32], k: usize, pages: Option<&[PageUuid]>) -> Result<TopK, StoreError> {
+    top_k_capped(conn, dimension, query, k, pages, MAX_SCAN_CHUNKS)
+}
+
+/// [`top_k`] with the scan cap as an argument, so a test can reach it at a small size.
+fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, pages: Option<&[PageUuid]>, max_scan: usize) -> Result<TopK, StoreError> {
     if !(1..=MAX_TOP_K).contains(&k) {
         return Err(StoreError::Invalid("k must be from 1 to 200"));
     }
@@ -83,28 +90,33 @@ pub(super) fn top_k(conn: &Connection, dimension: usize, query: &[f32], k: usize
         return Err(StoreError::Invalid("the query vector's length is not the index's dimension"));
     }
     let query = to_unit(query).ok_or(StoreError::Invalid("the query vector is empty, has a coordinate that is not a finite number, or has no length"))?;
-    let only: Option<HashSet<&str>> = match pages {
+    let only: Option<String> = match pages {
         Some(pages) if pages.len() > MAX_CANDIDATE_PAGES => return Err(StoreError::TooLarge("more than 1000 candidate pages")),
-        Some(pages) => Some(pages.iter().map(PageUuid::as_str).collect()),
+        Some(pages) => Some(serde_json::to_string(&pages.iter().map(PageUuid::as_str).collect::<Vec<_>>()).map_err(|_| StoreError::Internal("the candidate pages could not be written as JSON"))?),
         None => None,
     };
-    let mut statement = conn.prepare("SELECT id, page_uuid, vector FROM chunk ORDER BY id LIMIT ?1").map_err(sql)?;
-    let mut rows = statement.query([(MAX_SCAN_CHUNKS + 1) as i64]).map_err(sql)?;
+    let limit = (max_scan + 1) as i64;
+    let mut statement = match only {
+        Some(_) => conn.prepare("SELECT id, vector FROM chunk WHERE page_uuid IN (SELECT value FROM json_each(?2)) ORDER BY id LIMIT ?1"),
+        None => conn.prepare("SELECT id, vector FROM chunk ORDER BY id LIMIT ?1"),
+    }
+    .map_err(sql)?;
+    let mut rows = match &only {
+        Some(json) => statement.query(params![limit, json]),
+        None => statement.query(params![limit]),
+    }
+    .map_err(sql)?;
     let mut best: BinaryHeap<Candidate> = BinaryHeap::with_capacity(k + 1);
     let mut scanned = 0;
     let mut complete = true;
     while let Some(row) = rows.next().map_err(sql)? {
-        if scanned == MAX_SCAN_CHUNKS {
+        if scanned == max_scan {
             complete = false;
             break;
         }
-        let page: String = row.get(1).map_err(sql)?;
-        if only.as_ref().is_some_and(|only| !only.contains(page.as_str())) {
-            continue;
-        }
         scanned += 1;
         let id: i64 = row.get(0).map_err(sql)?;
-        let blob = row.get_ref(2).map_err(sql)?.as_blob().map_err(|_| StoreError::Internal("a stored vector is not a blob"))?;
+        let blob = row.get_ref(1).map_err(sql)?.as_blob().map_err(|_| StoreError::Internal("a stored vector is not a blob"))?;
         let score = dot_packed(&query, blob).ok_or(StoreError::Internal("a stored vector is not the index's dimension"))?;
         best.push(Candidate { score, id });
         if best.len() > k {
@@ -131,17 +143,22 @@ pub(super) fn top_k(conn: &Connection, dimension: usize, query: &[f32], k: usize
 }
 
 /// The words of `text` as an FTS5 query: each word quoted (so a word that is an FTS5 operator, or has punctuation, is only a word),
-/// joined with OR so a chunk with some of the words ranks, best matches first. At most [`MAX_KEYWORDS`] words; the count of the rest is reported.
+/// joined with OR so a chunk with some of the words ranks, best matches first. At most [`MAX_KEYWORDS`] words, each at most 64 characters; the count of the rest is reported.
 fn match_expression(text: &str) -> (Option<String>, usize) {
     const MAX_WORD_CHARS: usize = 64;
     let mut words: Vec<String> = Vec::new();
+    let mut too_long: Vec<&str> = Vec::new();
     for word in text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()) {
-        let word: String = word.chars().take(MAX_WORD_CHARS).collect();
-        if !words.contains(&word) {
-            words.push(word);
+        // A word cut to 64 characters would match nothing (FTS5 compares whole tokens) and say so to nobody, so it is left out and counted.
+        if word.chars().count() > MAX_WORD_CHARS {
+            if !too_long.contains(&word) {
+                too_long.push(word);
+            }
+        } else if !words.iter().any(|kept| kept == word) {
+            words.push(word.to_string());
         }
     }
-    let ignored = words.len().saturating_sub(MAX_KEYWORDS);
+    let ignored = too_long.len() + words.len().saturating_sub(MAX_KEYWORDS);
     words.truncate(MAX_KEYWORDS);
     if words.is_empty() { (None, ignored) } else { (Some(words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR ")), ignored) }
 }
@@ -195,6 +212,71 @@ mod tests {
         let (expression, ignored) = match_expression(&text);
         assert_eq!(ignored, 5);
         assert_eq!(expression.unwrap().matches(" OR ").count(), MAX_KEYWORDS - 1);
+    }
+
+    #[test]
+    fn a_word_over_64_characters_is_counted_as_ignored_not_cut_silently() {
+        let long = "x".repeat(65);
+        let (expression, ignored) = match_expression(&format!("boat {long} {long}"));
+        assert_eq!((expression.as_deref(), ignored), (Some("\"boat\""), 1));
+        assert_eq!(match_expression(&"y".repeat(64)).1, 0);
+        assert_eq!(match_expression(&long), (None, 1));
+    }
+
+    const PAGE_A: &str = "00000000-0000-4000-8000-00000000000a";
+    const PAGE_B: &str = "00000000-0000-4000-8000-00000000000b";
+
+    /// A `chunk` table filled by raw SQL: one row per page in `pages`, all the same unit vector, so the cap can be reached at a small size.
+    fn filled(pages: &[&str]) -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("CREATE TABLE chunk (id INTEGER PRIMARY KEY, block_uuid TEXT NOT NULL, content_hash TEXT NOT NULL, page_uuid TEXT NOT NULL, text TEXT NOT NULL, vector BLOB NOT NULL)").unwrap();
+        let vector = super::super::vector::pack_unit(&[1.0, 0.0]).unwrap();
+        for (n, page) in pages.iter().enumerate() {
+            let block = format!("00000000-0000-4000-8000-{n:012x}");
+            connection
+                .execute("INSERT INTO chunk (block_uuid, content_hash, page_uuid, text, vector) VALUES (?1, '0123456789abcdef', ?2, 'text', ?3)", params![block, page, vector])
+                .unwrap();
+        }
+        connection
+    }
+
+    fn scan(connection: &Connection, pages: Option<&[&str]>, max_scan: usize) -> TopK {
+        let pages: Option<Vec<PageUuid>> = pages.map(|pages| pages.iter().map(|page| PageUuid::parse(page).unwrap()).collect());
+        top_k_capped(connection, 2, &[1.0, 0.0], 3, pages.as_deref(), max_scan).unwrap()
+    }
+
+    #[test]
+    fn a_scan_that_stops_at_the_cap_says_it_is_not_complete() {
+        let connection = filled(&[PAGE_A; 8]);
+        let cut = scan(&connection, None, 5);
+        assert_eq!((cut.scanned, cut.complete), (5, false));
+        // Exactly the cap is everything there is.
+        let exact = scan(&connection, None, 8);
+        assert_eq!((exact.scanned, exact.complete), (8, true));
+        assert_eq!(scan(&connection, None, 9).complete, true);
+    }
+
+    #[test]
+    fn the_cap_counts_the_candidate_chunks_not_every_row_of_the_table() {
+        // Ten chunks of page A come first, then three of page B. A search of B alone reads three rows, whatever the cap on the table.
+        let mut pages = vec![PAGE_A; 10];
+        pages.extend([PAGE_B; 3]);
+        let connection = filled(&pages);
+        let only_b = scan(&connection, Some(&[PAGE_B]), 5);
+        assert_eq!((only_b.hits.len(), only_b.scanned, only_b.complete), (3, 3, true));
+    }
+
+    #[test]
+    fn a_filtered_scan_over_the_cap_says_it_is_not_complete() {
+        // The candidate's chunks sit past the first 5 rows of the table, and there are more of them than the cap: the old count of
+        // kept rows would have answered nothing, or all of it, as complete.
+        let mut pages = vec![PAGE_A; 10];
+        pages.extend([PAGE_B; 8]);
+        let connection = filled(&pages);
+        let cut = scan(&connection, Some(&[PAGE_B]), 5);
+        assert_eq!((cut.scanned, cut.complete), (5, false));
+        let nothing_listed = scan(&connection, Some(&[]), 5);
+        assert_eq!((nothing_listed.hits.len(), nothing_listed.scanned, nothing_listed.complete), (0, 0, true));
     }
 
     #[test]

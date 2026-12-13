@@ -199,7 +199,7 @@ impl FileId {
 }
 
 /// Run `work` on the blocking pool, and give up on it after `timeout`: the caller gets [`StoreError::Timeout`], SQLite is told to
-/// stop what it is doing (a scan or a write, which is rolled back), and work that has not started by then never starts. A call
+/// stop the statement it is running (a scan, or a write, which is then rolled back), and work that has not started by then never starts. An interrupt that arrives between two statements, or during a commit, is lost, so after a [`StoreError::Timeout`] a write may or may not have landed: it is whole either way, and a caller repeats it. A call
 /// that is only queued, because the pool is busy, would otherwise run to its end after nobody is waiting for it, and SQLite
 /// forgets an interrupt that arrives before a statement has begun.
 pub(crate) async fn within<T: Send + 'static>(

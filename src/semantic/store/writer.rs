@@ -150,7 +150,7 @@ impl IndexWriter {
         read::coverage(&connection)
     }
 
-    /// [`IndexWriter::replace_page`] on the blocking pool, given up after `timeout` (the transaction is then rolled back).
+    /// [`IndexWriter::replace_page`] on the blocking pool, given up after `timeout`. [`StoreError::Timeout`] means the page **may or may not have been written**: SQLite stops a statement that is running when the interrupt arrives and rolls the transaction back, but one that arrives between two statements, or during the commit, is lost, and the write then lands. The page is whole either way (old or new), and replacing it is idempotent, so repeat the call.
     pub async fn replace_page_within(&self, timeout: Duration, record: PageRecord) -> Result<(), StoreError> {
         let writer = self.clone();
         within(timeout, self.core.interrupt.clone(), move || writer.replace_page(&record)).await
@@ -315,7 +315,10 @@ fn new_holder() -> String {
 }
 
 /// Make the directory and an empty file, readable by this user only, if they are not there. The file is made empty and SQLite
-/// fills it; `-wal` and `-shm` files take the mode of the main file.
+/// fills it; `-wal` and `-shm` files take the mode of the main file. A directory that exists is left as it is (it may be the
+/// user's own config directory). A file that exists with a mode that lets group or others in is tightened to `0600`, with its `-wal`
+/// and `-shm`, when this user owns it (Unix): the file holds the text of the user's blocks. Not owning it, SQLite will most likely
+/// fail to open it for writing, and the error says so.
 fn make_private_file(path: &Path) -> Result<(), StoreError> {
     use std::fs::{DirBuilder, OpenOptions};
     if let Some(directory) = path.parent() {
@@ -343,7 +346,32 @@ fn make_private_file(path: &Path) -> Result<(), StoreError> {
             }
             Ok(())
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            #[cfg(unix)]
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = path.as_os_str().to_owned();
+                name.push(suffix);
+                tighten(Path::new(&name))?;
+            }
+            Ok(())
+        }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Take group and other access off a file this user owns. A file that is missing, or not this user's, is left alone.
+#[cfg(unix)]
+fn tighten(path: &Path) -> Result<(), StoreError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    // SAFETY: geteuid has no arguments and cannot fail.
+    let owned_by_this_user = metadata.uid() == unsafe { libc::geteuid() };
+    if metadata.is_file() && owned_by_this_user && metadata.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }

@@ -202,6 +202,10 @@ async fn the_bounds_on_a_search_refuse_instead_of_cutting() {
     // A query of 40 distinct words searches 32 and says that eight were left out.
     let long = (0..40).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
     assert_eq!(reader.keywords(&long, 5).unwrap().words_ignored, 8);
+    // A word over 64 characters can match no token, so it is left out and counted, and the rest of the query still searches.
+    let with_long_word = format!("boat {}", "x".repeat(65));
+    let found = reader.keywords(&with_long_word, 5).unwrap();
+    assert_eq!((found.hits.len(), found.words_ignored), (1, 1));
 }
 
 #[tokio::test]
@@ -252,6 +256,21 @@ fn the_values_that_go_in_are_parsed_at_the_boundary() {
 }
 
 // ---- idempotency and transactions ----
+
+#[tokio::test]
+async fn debug_output_of_a_chunk_a_page_and_a_hit_never_holds_the_text() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    let page = record(1, "s", BOAT_PAGE).await;
+    writer.replace_page(&page).unwrap();
+    let reader = IndexReader::open(&scratch.index(), &manifest(), BUSY).unwrap();
+    let hits = reader.top_k(&query("boat").await, 1, None).unwrap();
+    assert_eq!(hits.hits.len(), 1);
+    for shown in [format!("{page:?}"), format!("{hits:?}"), format!("{:?}", hits.hits[0])] {
+        assert!(!shown.contains("harbour"), "{shown}");
+        assert!(shown.contains("redacted"), "{shown}");
+    }
+}
 
 #[tokio::test]
 async fn replacing_a_page_again_with_the_same_record_leaves_the_same_state() {
@@ -605,6 +624,21 @@ fn a_file_created_for_the_index_is_private_to_the_user() {
     }
 }
 
+#[test]
+fn an_existing_file_that_others_can_read_is_tightened_to_the_owner_when_the_writer_opens_it() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new();
+        let (writer, _) = open(&scratch, &manifest());
+        drop(writer);
+        let path = scratch.index().as_path().to_path_buf();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (_writer, _) = open(&scratch, &manifest());
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
 // ---- a deleted file under a running writer ----
 
 #[tokio::test]
@@ -678,6 +712,30 @@ async fn the_async_methods_run_the_same_calls_on_the_blocking_pool() {
     let short = IndexWriter::open(&scratch.index(), &manifest(), &WriterOptions { busy_timeout: Duration::from_millis(50), ..WriterOptions::default() });
     assert_eq!(short.err(), Some(StoreError::Busy));
     blocker.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A write that timed out is not known to have been rolled back: SQLite stops a running statement, but an interrupt between two
+/// statements or during the commit is lost. The page is whole either way, and repeating the write gives the new page.
+#[tokio::test]
+async fn a_write_that_timed_out_may_have_landed_the_page_is_whole_and_repeating_it_is_safe() {
+    let scratch = Scratch::new();
+    let (writer, _) = open(&scratch, &manifest());
+    writer.replace_page(&record(1, "old", BOAT_PAGE).await).unwrap();
+    let result = writer.replace_page_within(Duration::ZERO, record(1, "new", APPLE_PAGE).await).await;
+    assert!(matches!(result, Ok(()) | Err(StoreError::Timeout)), "{result:?}");
+    // Let a write that did start finish, then look at what is in the file.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (chunks, pages) = dump(&scratch);
+    let blocks: Vec<&str> = chunks.iter().map(|chunk| chunk.0.as_str()).collect();
+    match pages[0].1.as_str() {
+        "old" => assert_eq!(blocks, vec![uuid(2, 3).as_str()]),
+        "new" => assert_eq!(blocks, vec![uuid(2, 1).as_str(), uuid(2, 2).as_str()]),
+        other => panic!("the page is neither the old one nor the new one: {other}"),
+    }
+    fts_is_consistent(&scratch);
+    writer.replace_page(&record(1, "new", APPLE_PAGE).await).unwrap();
+    let (chunks, pages) = dump(&scratch);
+    assert_eq!((chunks.len(), pages.len(), pages[0].1.as_str()), (2, 1, "new"));
 }
 
 // ---- where the file may be (BR-0002, ADR-0040 point 8) ----
