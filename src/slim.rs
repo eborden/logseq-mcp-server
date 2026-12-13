@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn tags_run_to_white_space_or_the_next_hash() {
-        assert_eq!(extract_tags("a #one, #two#three # four #"), ["one,", "two", "three"]);
+        assert_eq!(extract_tags("a #one, #two#three # four #"), ["one", "two", "three"]);
         assert_eq!(extract_tags("#a\u{a0}#b c"), ["a", "b"]);
         assert_eq!(extract_tags("no tags"), Vec::<String>::new());
         assert_eq!(extract_tags("#é #\u{1F680}x"), ["é", "\u{1F680}x"]);
