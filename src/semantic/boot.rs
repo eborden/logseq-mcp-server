@@ -168,7 +168,7 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
         match reconciler.pass().await {
             Ok(report) => {
                 eprintln!(
-                    "semantic index: pass finished: {} pages listed, {} unchanged, {} written, {} removed, {} failed; {} chunks embedded, {} reused, {} refused by the model",
+                    "semantic index: pass finished: {} pages listed, {} unchanged, {} written, {} removed, {} failed; {} chunks embedded, {} reused, {} refused by the model; sweep: {} pages read, {} differed, {} not read in time",
                     report.pages_listed,
                     report.pages_unchanged,
                     report.pages_written,
@@ -176,7 +176,10 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
                     report.pages_failed,
                     report.chunks_embedded,
                     report.chunks_reused,
-                    report.chunks_skipped
+                    report.chunks_skipped,
+                    report.sweep_read,
+                    report.sweep_differed,
+                    report.sweep_unread
                 );
                 return Some(report);
             }
