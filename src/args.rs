@@ -438,15 +438,17 @@ impl<'de> Argument<'de> {
         (n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER as f64).then_some(n as i64)
     }
 
-    /// A count: a whole number from the minimum up to the largest safe integer.
-    fn count<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> {
+    /// A count: a whole number from the minimum up to the largest safe integer, or up to `max` for a type that holds
+    /// less (`u8`, `u16`, `u32`), which is said as a limit and not as a wrong kind of value.
+    fn count<V: Visitor<'de>>(self, max: u64, visitor: V) -> Result<V::Value, ArgError> {
         let Value::Number(number) = self.value else { return Err(ArgError::new(Why::Mismatch)) };
         let n = number.as_f64().expect("a JSON number is finite");
         if n.fract() != 0.0 {
             return Err(ArgError::refused("an integer, not a fraction", Some("5")));
         }
-        if n > MAX_SAFE_INTEGER as f64 {
-            return Err(ArgError::refused(format!("at most {MAX_SAFE_INTEGER}"), None));
+        let max = max.min(MAX_SAFE_INTEGER as u64);
+        if n > max as f64 {
+            return Err(ArgError::refused(format!("at most {max}"), None));
         }
         let min = self.limits.min;
         if n < min as f64 {
@@ -536,8 +538,8 @@ impl<'de> SeqAccess<'de> for Elements<'de> {
 }
 
 macro_rules! counts {
-    ($($method:ident)*) => {
-        $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> { self.count(visitor) })*
+    ($($method:ident => $max:expr,)*) => {
+        $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> { self.count($max, visitor) })*
     };
 }
 
@@ -560,7 +562,12 @@ impl<'de> Deserializer<'de> for Argument<'de> {
         self.any(visitor)
     }
 
-    counts! { deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 }
+    counts! {
+        deserialize_u8 => u64::from(u8::MAX),
+        deserialize_u16 => u64::from(u16::MAX),
+        deserialize_u32 => u64::from(u32::MAX),
+        deserialize_u64 => u64::MAX,
+    }
     dates! { deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64 }
     texts! { deserialize_str deserialize_string }
 
@@ -813,7 +820,7 @@ mod tests {
     }
 
     /// The count types narrower than `u64`. No tool takes one today (every count is a `u64`); a tool that did would
-    /// meet #667 item 6.
+    /// meet #667.
     #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
     #[allow(dead_code)]
     struct Narrow {
@@ -827,11 +834,12 @@ mod tests {
     }
 
     #[test]
-    fn a_value_too_big_for_a_narrow_count_reads_expected_a_number_got_a_number_667() {
-        // Known bug (#667): the visitor of a `u8` refuses 300 as a mismatch, which is worded from the kind of the value
-        assert_eq!(narrow(json!({"small": 300})).unwrap_err(), message("small", "300", "a number, not a number", Some("5")));
-        assert_eq!(narrow(json!({"small": 1, "medium": 70000})).unwrap_err(), message("medium", "70000", "a number, not a number", Some("5")));
-        assert_eq!(narrow(json!({"small": 1, "wide": 4294967296u64})).unwrap_err(), message("wide", "4294967296", "a number, not a number", Some("5")));
+    fn a_value_too_big_for_a_narrow_count_is_refused_as_over_its_largest_667() {
+        assert_eq!(narrow(json!({"small": 300})).unwrap_err(), message("small", "300", "at most 255", None));
+        assert_eq!(narrow(json!({"small": 1, "medium": 70000})).unwrap_err(), message("medium", "70000", "at most 65535", None));
+        assert_eq!(narrow(json!({"small": 1, "wide": 4294967296u64})).unwrap_err(), message("wide", "4294967296", "at most 4294967295", None));
+        // the minimum still comes first for a value below it, and the safe-integer limit stays the limit of a `u64`
+        assert_eq!(narrow(json!({"small": -1})).unwrap_err(), message("small", "-1", "at least 0", Some("0")));
         // what fits is read as it always was
         assert_eq!(narrow(json!({"small": 255, "medium": 65535, "wide": 4294967295u64})).unwrap(), Narrow { small: 255, medium: Some(65535), wide: Some(4_294_967_295) });
     }
