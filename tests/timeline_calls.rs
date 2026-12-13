@@ -105,6 +105,43 @@ async fn the_summary_counts_nested_blocks_in_the_outline_and_the_full_result_ali
     assert_eq!(result["summary"]["totalBlocks"], result["totals"]["blocks"]);
 }
 
+/// #663 (maintainer decision, option B): the range read is unbounded by design under ADR-0038. The Datalog pull reads every
+/// block in the range in one answer, whatever the range or `max_blocks`; only the output is paged. This pins that as
+/// current behaviour: if a bound is ever added, it is its own issue and flips these assertions.
+#[tokio::test]
+async fn the_widest_range_and_the_largest_last_n_cost_the_same_two_calls_and_pull_every_block_whatever_max_blocks_is() {
+    let every_block = || json!([journal(1, 20250101), journal(2, 20250102)]);
+    let blocks = || Value::Array((0..300).map(|n| block(100 + n, 1 + n % 2, "a")).collect());
+
+    // the widest range an explicit date allows, with a page size of 1: the pull still reads all 300 blocks
+    let logseq = mock_logseq(vec![every_block(), blocks()]).await;
+    let found = explore_timeline(&client(&logseq), &Args { max_blocks: 1, ..range(19000101, 21001231) }, TODAY).await.unwrap();
+    assert_eq!(methods(&logseq), [DATALOG, DATALOG]);
+    assert_eq!(inputs(&logseq, 0), ["19000101", "21001231"]);
+    assert_eq!(inputs(&logseq, 1), ["19000101", "21001231"]);
+    let result = result_of(&found.json);
+    assert_eq!(result["totals"], json!({"blocks": 300, "days": 2}));
+    assert_eq!(result["summary"]["totalBlocks"], 300);
+    // one block shown: the output is paged, the pull is not
+    let shown: usize = result["entries"].as_array().unwrap().iter().map(|entry| entry["blocks"].as_array().unwrap().len()).sum();
+    assert_eq!(shown, 1);
+    assert_eq!(codes(&result), ["blocks_truncated"]);
+    assert!(result["nextCursor"].is_string());
+
+    // a `last_n` far past the calendar is clamped to the earliest day, and costs the same two calls
+    let logseq = mock_logseq(vec![every_block(), blocks()]).await;
+    let found = explore_timeline(&client(&logseq), &Args { last_n: Some(1_000_000), max_blocks: 1000, ..args() }, TODAY).await.unwrap();
+    assert_eq!(methods(&logseq), [DATALOG, DATALOG]);
+    assert_eq!(inputs(&logseq, 0), ["19000101", "20250311"]);
+    assert_eq!(inputs(&logseq, 1), ["19000101", "20250311"]);
+    let result = result_of(&found.json);
+    assert_eq!(result["dateRange"], json!({"start": 19000101, "end": 20250311}));
+    // under the page size there is no cut, so no `totals`: the summary counts the 300 blocks the pull read
+    assert_eq!(result["summary"]["totalBlocks"], 300);
+    assert_eq!(result["summary"]["totalDays"], 2);
+    assert!(codes(&result).is_empty(), "{:?}", codes(&result));
+}
+
 #[tokio::test]
 async fn a_range_with_no_journal_makes_one_call_and_never_asks_for_blocks() {
     let logseq = mock_logseq(vec![json!([])]).await;
