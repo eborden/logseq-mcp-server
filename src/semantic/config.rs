@@ -7,6 +7,7 @@
 //! order, so the first problem found is always the same error. Unknown keys are dropped, as
 //! everywhere else in the file, and nothing is coerced: `"32"` is not a batch size.
 
+use std::fmt;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -36,7 +37,7 @@ const BATCH_SIZE_INVALID: &str = "must be a whole number from 1 to 256";
 
 /// The parsed `semantic` section. Everything the HTTP embedder, the store's manifest and the
 /// reconciler read from the config, with defaults filled in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SemanticConfig {
     /// The base URL of the Ollama-compatible endpoint, as [`api_url`] checks it: absolute `http` or `https`, no trailing slash.
     pub endpoint: String,
@@ -54,6 +55,23 @@ pub struct SemanticConfig {
     pub request_timeout: Duration,
     /// How long opening the connection may take.
     pub connect_timeout: Duration,
+}
+
+/// Never prints the endpoint (ADR-0003): [`api_url`] accepts userinfo (`http://user:pass@host`), the usual way
+/// to put basic auth on a self-run endpoint, so a `{:?}` of this or of a [`crate::config::Config`] in a log line stays safe.
+impl fmt::Debug for SemanticConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SemanticConfig")
+            .field("endpoint", &"<redacted>")
+            .field("model", &self.model)
+            .field("dimension", &self.dimension)
+            .field("query_prefix", &self.query_prefix)
+            .field("document_prefix", &self.document_prefix)
+            .field("batch_size", &self.batch_size)
+            .field("request_timeout", &self.request_timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
 }
 
 impl SemanticConfig {

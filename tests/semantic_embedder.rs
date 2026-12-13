@@ -217,6 +217,19 @@ fn a_refusal_never_shows_a_value_from_the_file() {
     }
 }
 
+#[test]
+fn debug_of_the_config_never_shows_the_endpoint_or_its_userinfo() {
+    const SECRET: &str = "p4ssw0rd-to-find";
+    let text = format!(r#"{{"authToken":"tok-to-find","semantic":{{"endpoint":"http://alice:{SECRET}@127.0.0.1:11434","model":"my-model"}}}}"#);
+    let config = parse_config(&text).unwrap();
+    let semantic = config.semantic.clone().unwrap();
+    assert!(semantic.endpoint.contains(SECRET), "the field itself still holds the endpoint");
+    for shown in [format!("{config:?}"), format!("{config:#?}"), format!("{semantic:?}"), format!("{semantic:#?}")] {
+        assert!(!shown.contains(SECRET) && !shown.contains("alice") && !shown.contains("11434"), "{shown}");
+        assert!(shown.contains("my-model"), "{shown}");
+    }
+}
+
 // ---- the fake embedder ----
 
 fn fake(dimension: usize) -> FakeEmbedder {
@@ -332,8 +345,43 @@ async fn empty_or_blank_text_is_a_permanent_error_that_does_not_quote_the_text()
 fn the_identity_names_the_fake() {
     assert_eq!(
         fake(12).identity(),
-        EmbedderIdentity { name: FAKE_NAME.into(), digest: FAKE_DIGEST.into(), dimension: NonZeroUsize::new(12).unwrap() }
+        EmbedderIdentity {
+            name: FAKE_NAME.into(),
+            digest: FAKE_DIGEST.into(),
+            dimension: NonZeroUsize::new(12).unwrap(),
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+        }
     );
+}
+
+#[test]
+fn the_prefixes_are_part_of_the_identity_so_changing_one_changes_it() {
+    let plain = fake(12).identity();
+    let query = fake(12).with_prefixes("query: ", "").identity();
+    let document = fake(12).with_prefixes("", "passage: ").identity();
+    assert_eq!((query.query_prefix.as_str(), query.document_prefix.as_str()), ("query: ", ""));
+    assert_eq!((document.query_prefix.as_str(), document.document_prefix.as_str()), ("", "passage: "));
+    assert_ne!(plain, query);
+    assert_ne!(plain, document);
+    assert_ne!(query, document);
+    assert_eq!(query, fake(12).with_prefixes("query: ", "").identity());
+}
+
+#[tokio::test]
+async fn the_embedder_applies_the_prefix_for_the_kind_of_text_and_callers_pass_raw_text() {
+    let prefixed = fake(64).with_prefixes("find ", "note ");
+    let plain = fake(64);
+    // A query gets the query prefix, a document the document prefix, as if the caller had typed it.
+    assert_eq!(prefixed.embed_query("atlas plan").await.unwrap(), plain.embed_query("find atlas plan").await.unwrap());
+    assert_eq!(
+        prefixed.embed_documents(&texts(&["atlas plan"])).await.unwrap(),
+        plain.embed_documents(&texts(&["note atlas plan"])).await.unwrap()
+    );
+    assert_ne!(prefixed.embed_query("atlas plan").await.unwrap(), plain.embed_query("atlas plan").await.unwrap());
+    // A prefix does not make an empty text embeddable.
+    assert!(matches!(prefixed.embed_query("  ").await, Err(EmbedError::Permanent(_))));
+    assert!(matches!(prefixed.embed_documents(&texts(&[""])).await, Err(EmbedError::Permanent(_))));
 }
 
 #[test]

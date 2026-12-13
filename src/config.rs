@@ -32,7 +32,7 @@ pub const MAX_TIMEOUT_MS: u64 = 2_147_483_647;
 /// fraction, zero or a negative number.
 pub(crate) const TIMEOUT_MS: &str = "must be a whole number of milliseconds, at least 1";
 /// A whole `timeoutMs` above [`MAX_TIMEOUT_MS`]. The limit in the text is the constant, not a file value.
-pub(crate) const TIMEOUT_MS_TOO_LARGE: &str = "must be at most 2147483647 milliseconds (about 24.8 days)";
+const TIMEOUT_MS_TOO_LARGE: &str = "must be at most 2147483647 milliseconds (about 24.8 days)";
 // `"timeoutMs": 1e999` never reaches these checks: serde_json rejects the number itself
 // ("number out of range"), so the file is `ConfigError::InvalidJson`, which shows no file value.
 const TIPS: &str = "must be a boolean";
