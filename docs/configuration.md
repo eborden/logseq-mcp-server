@@ -16,9 +16,11 @@ The server reads one config file, `~/.logseq-mcp/config.json`, once at startup. 
 | `timeoutMs` | `30000` | How long each LogSeq API call may take before it fails with a timeout error. A whole number of milliseconds from 1 to 2147483647. The limit applies per call, not per tool run |
 | `tips` | `true` | Whether four tools (`find_blocks`, `get_page`, `explore_timeline`, `find_pages`) add a trailing `meta.tips` block suggesting a next call. Set `false` to drop them |
 
-## Semantic search (opt-in, no tool uses the index yet)
+## Semantic search (opt-in, used by `find_blocks` `query`)
 
-An optional `semantic` section names an embedding endpoint you run yourself (an Ollama-compatible `/api/embed`). With no section, semantic search is off and nothing about the server changes: no task, no file and no call. With one, the server builds and keeps an index of your graph in the background from every boot (#788, below); the tool that ranks by it comes later (plan #781).
+An optional `semantic` section names an embedding endpoint you run yourself (an Ollama-compatible `/api/embed`). With no section, semantic search is off and nothing about the server changes: no task, no file and no call. With one, the server builds and keeps an index of your graph in the background from every boot (#788, below), and `find_blocks` can rank by meaning with its `query` parameter (#789, below).
+
+**To turn it on:** run an embedding endpoint on this machine (Ollama, for example: install it, `ollama pull <an embedding model>`, keep it running), add a `semantic` section naming its `endpoint` and the `model`, and restart the server. The first boot builds the index in the background, so a `query` made in the first minutes finds only the pages done so far and says so (an `index_partial` warning). Nothing else changes: the tool list is the same with and without the section.
 
 ```json
 {
@@ -53,7 +55,25 @@ With a `semantic` section the server, after the MCP handshake (so it never delay
 - **What it asks of LogSeq.** One call lists every page with the last-modified time of its file; one lists the pages that have text; one more per 200 pages that have text and no file (today's journal is always one: LogSeq makes it with an empty block), which are read on every pass to tell whether their text changed. A page is read again only when that time changed (or, with no file, when its text did), in queries of 20 pages with a pause of 250 ms between them, and before anything of a batch is embedded or written the server asks LogSeq which graph is open, so a graph switched mid-run is not mixed into the index. A boot with nothing changed makes five calls (the boot's one, the two listings, and the journal's id and blocks) and sends nothing to the model. A page with a file and no blocks (LogSeq may know the file before it has parsed it) is looked at again on every pass until it has some. If LogSeq lists no pages while the index holds some (it answers `[]` while loading or re-indexing), the pass stops and leaves the index alone; delete the index file to empty it. A page that links to others is not alone when it changes: LogSeq gives the pages it references new ids, so those are read and written again too (no extra embedding). `:block/updated-at` is not used: it does not follow edits.
 - **When LogSeq or the endpoint is not up yet** (they may start after the server), the server retries about five times over some thirty seconds. After that the index waits for the next boot.
 - **A model that refuses a chunk** (one longer than its context: the server asks the endpoint to refuse and not to cut) costs that chunk, never its page or the run. The page is searched without it, and looked at again on the next boot.
-- **Coverage.** The reconciler keeps a status (state, pages indexed over pages counted, chunks, pages failed, when the last pass finished) for the search path (#789). It never claims the index is fresh: an edit is picked up on the next boot, and LogSeq itself takes seconds to notice a change in a file.
+- **Coverage.** The reconciler keeps a status (state, pages indexed over pages counted, chunks, pages failed, when the last pass finished), and `query` reports it in `meta.ranking.index` with the seconds since the last pass. It never claims the index is fresh: an edit is picked up on the next boot, and LogSeq itself takes seconds to notice a change in a file.
+
+### What `find_blocks` `query` does with it (#789)
+
+`query` is a topic or question in plain words, ranked by meaning. It is not allowed with `text`. The server embeds the query with the same endpoint and model (the `queryPrefix` applies), opens the index read-only, and lists the blocks whose text is nearest, at most 200 (the index's cap, reported as `meta.ranking.k`). Other filters (`page`, `links_to`, `property` with `value`, a period) are applied first, and the ranking is over the blocks they leave. A hit is the block that starts a chunk of the index (a chunk is a block with its children, or the run of short sibling blocks merged with it, or a journal day), so a block inside a larger chunk is found through the block that opens it.
+
+When the ranking can't be made, `query` is searched as the exact phrase, as `text` is, and one `semantic_unavailable` warning says why and what to do. It never returns an empty result or an error for a search that can still run. The causes and the fix for each:
+
+| Cause | What to do |
+|---|---|
+| No `semantic` section | Add one (above) and restart |
+| Index still starting | Try again in a moment |
+| Endpoint not local | Point `semantic.endpoint` at `localhost` or a loopback address (the warning never repeats the value) |
+| Embedder not reachable, refusing or slow (15 s) | Start it, pull the model, check the endpoint and model name |
+| Index missing, for another graph, model or prefix, empty or unreadable | Wait for the first pass, or restart the server so it builds one |
+| More than 20,000 blocks left by the filters | Narrow with `page`, `links_to` or a period |
+| A pass stopped (too many pages, a failure) | The warning gives the reason; the pass is finished on the next start |
+
+A LogSeq that is down is still an error, as for every tool. The embedder and the index are an optional cache, so their failure falls back and is said.
 
 ## Environment variables
 
