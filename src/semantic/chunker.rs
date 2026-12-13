@@ -49,8 +49,10 @@ pub const CHUNKER_VERSION: u32 = 1;
 
 /// The size small siblings are merged up to, and the size a subtree must fit to become one chunk,
 /// in characters, breadcrumb included. About 200 tokens of English, short enough that one chunk
-/// is about one idea. A starting value: the retrieval eval (sub-issue of #781) tunes it, and any
-/// change bumps [`CHUNKER_VERSION`].
+/// is about one idea. Kept at 800 by the retrieval evaluation (#790, `docs/performance.md`, "Semantic
+/// search: the evaluation"): 400 was no better with any model, and 1,600 gained only on the made-up graph
+/// and with two of three models, which the chunk-contains-the-answer test can't tell from a larger chunk
+/// being easier to hit. Any change bumps [`CHUNKER_VERSION`].
 pub const TARGET_CHUNK_CHARS: usize = 800;
 
 /// No chunk is longer than this, in characters, breadcrumb included: about 400 tokens of English,
@@ -115,18 +117,42 @@ pub struct Chunk {
     pub text: String,
 }
 
+/// The two knobs the retrieval eval turns (#790): the size a subtree must fit to be one chunk, and whether a chunk starts with its
+/// breadcrumb. [`ChunkOptions::default`] is what the server runs with, and [`chunk_page`] is [`chunk_page_with`] of it. Nothing in
+/// the server reads any other value: they exist so the measurement script can score a size or the lack of a breadcrumb with
+/// the code that ships, not a copy of it. A journal day is one chunk up to [`MAX_CHUNK_CHARS`] whatever the target, as the rules above say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkOptions {
+    /// The size small siblings are merged up to and a subtree must fit to be one chunk, breadcrumb included. At most [`MAX_CHUNK_CHARS`].
+    pub target_chars: usize,
+    /// Whether each chunk starts with `page title > ancestor > ancestor`.
+    pub breadcrumb: bool,
+}
+
+impl Default for ChunkOptions {
+    fn default() -> Self {
+        ChunkOptions { target_chars: TARGET_CHUNK_CHARS, breadcrumb: true }
+    }
+}
+
 /// The chunks of a page, in document order. The same page always gives the same chunks. No chunk
 /// is empty or longer than [`MAX_CHUNK_CHARS`]; a page with no text gives none.
 pub fn chunk_page(page: &Page) -> Vec<Chunk> {
+    chunk_page_with(page, ChunkOptions::default())
+}
+
+/// [`chunk_page`] with a target size and a breadcrumb that may be off. A `target_chars` over [`MAX_CHUNK_CHARS`] counts as that.
+pub fn chunk_page_with(page: &Page, options: ChunkOptions) -> Vec<Chunk> {
+    let options = ChunkOptions { target_chars: options.target_chars.min(MAX_CHUNK_CHARS), ..options };
     let title = shorten(first_line(&page.name), TITLE_MAX_CHARS);
     let outline = Outline::of(&page.blocks);
     if page.is_journal
-        && let Some(day) = outline.whole_journal_day(&title)
+        && let Some(day) = outline.whole_journal_day(&title, options)
     {
         return day;
     }
     let mut units = Vec::new();
-    outline.walk(&title, &mut units);
+    outline.walk(&title, options, &mut units);
     let mut pieces: HashMap<BlockUuid, usize> = HashMap::new();
     units
         .into_iter()
@@ -217,10 +243,10 @@ impl<'a> Outline<'a> {
 
     /// A journal day as one chunk, when it fits the cap. `None` when it doesn't, and the day is
     /// chunked by the outline rules. A day with no text is `Some` of no chunks.
-    fn whole_journal_day(&self, title: &str) -> Option<Vec<Chunk>> {
+    fn whole_journal_day(&self, title: &str, options: ChunkOptions) -> Option<Vec<Chunk>> {
         let (text_chars, texts) = self.roots().fold((0, 0), |(c, t), at| (c + self.nodes[at].text_chars, t + self.nodes[at].texts));
         let Some(anchor) = self.roots().find_map(|at| self.nodes[at].anchor) else { return Some(Vec::new()) };
-        let prefix = breadcrumb(title, &[]);
+        let prefix = crumb_line(options, title, &[]);
         let size = text_chars + texts - 1;
         if chars(&prefix) + 1 + size > MAX_CHUNK_CHARS {
             return None;
@@ -237,7 +263,7 @@ impl<'a> Outline<'a> {
     /// Walks the outline with an explicit stack of sibling runs, so a deep page does not use the call
     /// stack. A subtree that fits is a unit; one that doesn't gives its own text a unit and its
     /// children a run of their own, under a breadcrumb that has the block's first line.
-    fn walk(&self, title: &str, units: &mut Vec<Unit>) {
+    fn walk(&self, title: &str, options: ChunkOptions, units: &mut Vec<Unit>) {
         struct Run {
             /// The next sibling to look at, and where the run ends.
             next: usize,
@@ -249,7 +275,7 @@ impl<'a> Outline<'a> {
         }
         let mut crumbs: Vec<String> = Vec::new();
         let mut groups = Groups::default();
-        let mut runs = vec![Run { next: 0, stop: self.nodes.len(), prefix: breadcrumb(title, &crumbs), group: groups.fresh(), pushed_crumb: false }];
+        let mut runs = vec![Run { next: 0, stop: self.nodes.len(), prefix: crumb_line(options, title, &crumbs), group: groups.fresh(), pushed_crumb: false }];
         while let Some(run) = runs.last_mut() {
             if run.next >= run.stop {
                 if run.pushed_crumb {
@@ -262,18 +288,18 @@ impl<'a> Outline<'a> {
             let node = &self.nodes[at];
             run.next = node.end;
             let Some(anchor) = node.anchor else { continue };
-            if chars(&run.prefix) + 1 + node.size() <= TARGET_CHUNK_CHARS {
-                push_unit(units, &run.prefix, run.group, self.nodes[anchor].uuid.clone(), self.text_of(at));
+            if chars(&run.prefix) + 1 + node.size() <= options.target_chars {
+                push_unit(units, options, &run.prefix, run.group, self.nodes[anchor].uuid.clone(), self.text_of(at));
                 continue;
             }
             // too big for one chunk: the block's own text, then its children under it
             let mut pushed_crumb = false;
             if let Some(own) = &node.own {
-                push_unit(units, &run.prefix, run.group, node.uuid.clone(), own.clone());
+                push_unit(units, options, &run.prefix, run.group, node.uuid.clone(), own.clone());
                 crumbs.push(shorten(first_line(own), CRUMB_MAX_CHARS));
                 pushed_crumb = true;
             }
-            let prefix = breadcrumb(title, &crumbs);
+            let prefix = crumb_line(options, title, &crumbs);
             runs.push(Run { next: at + 1, stop: node.end, prefix, group: groups.fresh(), pushed_crumb });
         }
     }
@@ -308,7 +334,7 @@ impl Unit {
 
 /// Adds `text` to the last unit when it is a sibling with room, else as a unit of its own, split
 /// when it is more than a chunk can hold.
-fn push_unit(units: &mut Vec<Unit>, prefix: &str, group: usize, anchor: BlockUuid, text: String) {
+fn push_unit(units: &mut Vec<Unit>, options: ChunkOptions, prefix: &str, group: usize, anchor: BlockUuid, text: String) {
     let room = MAX_CHUNK_CHARS - chars(prefix) - 1;
     if chars(&text) > room {
         for piece in split_text(&text, room) {
@@ -320,7 +346,7 @@ fn push_unit(units: &mut Vec<Unit>, prefix: &str, group: usize, anchor: BlockUui
         && !last.sealed
         && last.group == group
         && last.prefix == prefix
-        && chars(prefix) + 1 + chars(&last.body) + 1 + chars(&text) <= TARGET_CHUNK_CHARS
+        && chars(prefix) + 1 + chars(&last.body) + 1 + chars(&text) <= options.target_chars
     {
         last.body.push('\n');
         last.body.push_str(&text);
@@ -374,6 +400,11 @@ fn property_name(line: &str) -> Option<&str> {
 
 fn is_bookkeeping_property(line: &str) -> bool {
     property_name(line).is_some_and(|name| BOOKKEEPING_PROPERTIES.contains(&name))
+}
+
+/// The breadcrumb of a chunk, or nothing when the options leave it off (then `join_prefix` writes the body alone).
+fn crumb_line(options: ChunkOptions, title: &str, crumbs: &[String]) -> String {
+    if options.breadcrumb { breadcrumb(title, crumbs) } else { String::new() }
 }
 
 /// `title > a > b`: the page title and the ancestors, the outermost ancestors replaced by `...`
