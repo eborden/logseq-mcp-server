@@ -21,10 +21,17 @@
 //!
 //! A tag is a `#` followed by one or more characters that are neither white space
 //! ([`char::is_whitespace`]) nor `#`. The `#` starts a tag only at the start of the text, after
-//! white space, or right where another tag's run ends. So `a #b` and `#a#b` hold tags, but
-//! `page#section`, `issue#12` and `a#b#c` hold none (a `#` inside a word or a URL fragment is text).
-//! The run ends at the next `#`, which starts a tag of its own, and takes in everything else, so
-//! `#a,` is the tag `a,`.
+//! white space, right after an opening bracket or quote ([`is_opener`]), or right where another
+//! tag's run ends. So `a #b`, `(#b)` and `#a#b` hold tags, but `page#section`, `issue#12` and
+//! `a#b#c` hold none (a `#` inside a word or a URL fragment is text; so is the target of a
+//! markdown link, `[text](#frag)`).
+//!
+//! The run ends at white space or the next `#` (which starts a tag of its own), and takes in
+//! everything else, mid-run punctuation included: `#a,b` is the tag `a,b`. Then the run is
+//! trimmed at its end: [`is_trailing`] characters (`. , ; : ! ?` and a straight `"` or `'`) are not
+//! part of the name, so `#done.` is `done` and `#b-c,` is `b-c`. A closing bracket stays in the
+//! name, as it does in LogSeq: `(#t)` is `t)`, and `(see #done).` is `done)`. A run of nothing but
+//! such characters, `#?`, is no tag.
 //!
 //! A bracketed tag, `#[[tag with spaces]]`, is another spelling of `#abc` for a name with spaces.
 //! It is one tag whose text is the name between the brackets (no `#`, no brackets), under the name
@@ -287,6 +294,35 @@ pub fn page_refs_outside_code(text: &str) -> Vec<PageRef<'_>> {
     found
 }
 
+/// A character after which a `#` starts a tag: an opening bracket or quote, in ASCII or the usual
+/// Unicode forms. (White space and the start of the text start one too, and so does the end of
+/// another tag's run; those are not characters of this set.)
+fn is_opener(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '[' | '{' | '<' | '"' | '\'' | '\u{201c}' | '\u{2018}' | '\u{ab}' | '\u{2039}' | '\u{ff08}' | '\u{ff3b}' | '\u{ff5b}' | '\u{300c}'
+            | '\u{300e}' | '\u{3010}' | '\u{300a}' | '\u{3008}'
+    )
+}
+
+/// A character a tag's name does not end with: sentence punctuation and a straight quote, as in
+/// LogSeq. A closing bracket is not one, nor is a curly quote or a CJK stop.
+fn is_trailing(c: char) -> bool {
+    matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'')
+}
+
+/// Whether a `#` that follows `before` starts a tag (apart from the end of another tag's run).
+fn follows_a_start(before: &str) -> bool {
+    let mut back = before.chars().rev();
+    match back.next() {
+        None => true,
+        Some(c) if c.is_whitespace() => true,
+        // `](#frag)` is the target of a markdown link
+        Some('(') => back.next() != Some(']'),
+        Some(c) => is_opener(c),
+    }
+}
+
 /// Every tag in `text`, without its `#`, in order. A bracketed tag, `#[[tag with spaces]]`, is one
 /// tag whose text is the name between the brackets.
 pub fn tags(text: &str) -> Vec<&str> {
@@ -297,7 +333,7 @@ pub fn tags(text: &str) -> Vec<&str> {
     while let Some(offset) = text[at..].find('#') {
         let hash = at + offset;
         let start = hash + 1;
-        let starts_tag = hash == 0 || tag_end == Some(hash) || text[..hash].ends_with(char::is_whitespace);
+        let starts_tag = hash == 0 || tag_end == Some(hash) || follows_a_start(&text[..hash]);
         if !starts_tag {
             at = start;
             continue;
@@ -311,8 +347,9 @@ pub fn tags(text: &str) -> Vec<&str> {
             continue;
         }
         let len = text[start..].find(|c: char| c == '#' || c.is_whitespace()).unwrap_or(text.len() - start);
-        if len > 0 {
-            found.push(&text[start..start + len]);
+        let name = text[start..start + len].trim_end_matches(is_trailing);
+        if !name.is_empty() {
+            found.push(name);
             tag_end = Some(start + len);
         }
         // The run stops before the `#` or space that ended it, so a `#` there starts the next tag
@@ -547,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_tag_runs_to_white_space_or_the_next_hash() {
-        assert_eq!(tags("#a #b-c, # d #\u{e9}t\u{e9}\n#e"), ["a", "b-c,", "\u{e9}t\u{e9}", "e"]);
+        assert_eq!(tags("#a #b-c, # d #\u{e9}t\u{e9}\n#e"), ["a", "b-c", "\u{e9}t\u{e9}", "e"]);
         assert_eq!(tags("###"), Vec::<&str>::new());
         assert_eq!(tags("end#"), Vec::<&str>::new());
         assert_eq!(tags("#a#b"), ["a", "b"]);
@@ -560,16 +597,55 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_keeps_its_trailing_punctuation_and_none_starts_after_a_bracket_or_quote_which_is_current_behaviour_until_662() {
-        // Pinned before #662 changes the grammar; the change flips every line here.
-        assert_eq!(tags("#done."), ["done."]);
-        assert_eq!(tags("#a, #b; #c: #d! #e?"), ["a,", "b;", "c:", "d!", "e?"]);
-        assert_eq!(tags("#a... #b\" #c'"), ["a...", "b\"", "c'"]);
-        assert_eq!(tags("(see #done)."), ["done)."]);
-        assert_eq!(tags("(#t) [#u] \"#v\" {#w}"), Vec::<&str>::new());
-        assert_eq!(tags("a#b.c [x](#frag)"), Vec::<&str>::new());
-        assert_eq!(tags("#a.#b"), ["a.", "b"]);
-        assert_eq!(tags("#?"), ["?"]);
+    fn a_tag_loses_its_trailing_sentence_punctuation_and_a_straight_quote_but_keeps_what_is_inside() {
+        // #662: `. , ; : ! ?`, a straight `"` or `\'` and `...` at the end of the run are not the name
+        assert_eq!(tags("#done."), ["done"]);
+        assert_eq!(tags("#a, #b; #c: #d! #e?"), ["a", "b", "c", "d", "e"]);
+        assert_eq!(tags("#a... #b\" #c\' #d?! #e.,;"), ["a", "b", "c", "d", "e"]);
+        assert_eq!(tags("#b-c, #x.y. #1.5"), ["b-c", "x.y", "1.5"]);
+        // no cut in the middle of a run
+        assert_eq!(tags("#a,b #a:b #a!b #a?b #a\"b #a'b #a;b #a.b"), ["a,b", "a:b", "a!b", "a?b", "a\"b", "a'b", "a;b", "a.b"]);
+        // a name of nothing but those characters is no tag
+        assert_eq!(tags("#? #... #\" #,"), Vec::<&str>::new());
+        // it still ends a tag at the next `#`, which starts one
+        assert_eq!(tags("#a.#b #c,#d"), ["a", "b", "c", "d"]);
+        assert_eq!(tags("#a..#b"), ["a", "b"]);
+        // a bracketed tag is unchanged
+        assert_eq!(tags("#[[x y]]. #[[z]],"), ["x y", "z"]);
+    }
+
+    #[test]
+    fn a_closing_bracket_or_a_curly_or_cjk_closer_stays_in_the_name_as_it_does_in_logseq() {
+        assert_eq!(tags("(#t)"), ["t)"]);
+        assert_eq!(tags("[#t]"), ["t]"]);
+        assert_eq!(tags("{#t}"), ["t}"]);
+        assert_eq!(tags("(see #done)."), ["done)"]);
+        assert_eq!(tags("(see #done.)"), ["done.)"]);
+        assert_eq!(tags("#q\u{201d} #q\u{2019} #q\u{bb} #q\u{ff09} #q\u{300d} #q\u{3002} #q\u{2026}"), ["q\u{201d}", "q\u{2019}", "q\u{bb}", "q\u{ff09}", "q\u{300d}", "q\u{3002}", "q\u{2026}"]);
+        assert_eq!(tags("#\u{65e5}\u{672c}\u{8a9e}\u{3002}. #\u{e9}."), ["\u{65e5}\u{672c}\u{8a9e}\u{3002}", "\u{e9}"]);
+        assert_eq!(tags("#(x) #a(b)"), ["(x)", "a(b)"]);
+    }
+
+    #[test]
+    fn a_tag_starts_after_an_opening_bracket_or_quote_and_nowhere_else_inside_a_word() {
+        assert_eq!(tags("a (#t"), ["t"]);
+        assert_eq!(tags("a [#t b {#u <#v"), ["t", "u", "v"]);
+        assert_eq!(tags("a \"#q\" \'#r\'"), ["q", "r"]);
+        assert_eq!(tags("(#t)"), ["t)"]);
+        assert_eq!(tags("\"#q\""), ["q"]);
+        assert_eq!(tags("a \u{201c}#q \u{2018}#r \u{ab}#s \u{ff08}#t \u{300c}#u"), ["q", "r", "s", "t", "u"]);
+        // an opening bracket in the middle of a word still opens one
+        assert_eq!(tags("f(#t)"), ["t)"]);
+        // a closer, a stop or an operator before the `#` does not
+        assert_eq!(tags("a) #t b)#u a,#v a.#w a:#x a-#y a/#z a=#e"), ["t"]);
+        // a URL fragment, an entity and a word-internal `#` stay text (#641)
+        assert_eq!(tags("see https://x.test/p#intro &#39; issue#12 a#b#c"), Vec::<&str>::new());
+        assert_eq!(tags("<https://x.test/#frag>"), Vec::<&str>::new());
+        // so does the target of a markdown link
+        assert_eq!(tags("[text](#frag) and [a](#b) #real"), ["real"]);
+        assert_eq!(tags("a (#t) b"), ["t)"]);
+        // a bracketed tag opens the same way
+        assert_eq!(tags("(#[[bracket three]])"), ["bracket three"]);
     }
 
     #[test]
