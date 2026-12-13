@@ -1,0 +1,1502 @@
+{
+ "version": 1,
+ "graph": "synthetic",
+ "cases": [
+  {
+   "id": "para-garden-drip",
+   "kind": "paraphrase",
+   "query": "why were my climbing gourd plants drooping and what did I change about the sprinkler schedule",
+   "page": "cucumber bed log",
+   "answer": "Reset the drip timer to run at dawn on Tuesdays and Saturdays after the vines started wilting (ref KX-4417)",
+   "distractors": []
+  },
+  {
+   "id": "exact-garden-drip",
+   "kind": "exact",
+   "query": "KX-4417",
+   "page": "cucumber bed log",
+   "answer": "Reset the drip timer to run at dawn on Tuesdays and Saturdays after the vines started wilting (ref KX-4417)",
+   "distractors": [
+    {
+     "page": "pepper bed log",
+     "answer": "Reset the drip timer to run at dusk on Mondays and Thursdays after the leaves scorched (ref KX-4471)"
+    }
+   ]
+  },
+  {
+   "id": "near-garden-drip",
+   "kind": "near-miss",
+   "query": "when does the drip timer run for the cucumber bed",
+   "page": "cucumber bed log",
+   "answer": "Reset the drip timer to run at dawn on Tuesdays and Saturdays after the vines started wilting (ref KX-4417)",
+   "distractors": [
+    {
+     "page": "pepper bed log",
+     "answer": "Reset the drip timer to run at dusk on Mondays and Thursdays after the leaves scorched (ref KX-4471)"
+    }
+   ]
+  },
+  {
+   "id": "para-bike-brakes",
+   "kind": "paraphrase",
+   "query": "what did I do so my two-wheeler ceased shrieking when I decelerate",
+   "page": "commuter bike upkeep",
+   "answer": "the squeal stopped after bedding them in over twelve downhill stops (part BP-2208)",
+   "distractors": []
+  },
+  {
+   "id": "exact-bike-brakes",
+   "kind": "exact",
+   "query": "BP-2208",
+   "page": "commuter bike upkeep",
+   "answer": "the squeal stopped after bedding them in over twelve downhill stops (part BP-2208)",
+   "distractors": [
+    {
+     "page": "gravel bike upkeep",
+     "answer": "Fitted organic disc pads; the squeal persisted after twenty hard stops (part BP-2280)"
+    }
+   ]
+  },
+  {
+   "id": "near-bike-brakes",
+   "kind": "near-miss",
+   "query": "did the sintered pads stop the squeal on the commuter bike",
+   "page": "commuter bike upkeep",
+   "answer": "the squeal stopped after bedding them in over twelve downhill stops (part BP-2208)",
+   "distractors": [
+    {
+     "page": "gravel bike upkeep",
+     "answer": "Fitted organic disc pads; the squeal persisted after twenty hard stops (part BP-2280)"
+    }
+   ]
+  },
+  {
+   "id": "para-sourdough",
+   "kind": "paraphrase",
+   "query": "my bread sank in the oven, what caused it and how long should it rest",
+   "page": "sourdough starter log",
+   "answer": "the dough proofed overnight in a warm kitchen; next time use the cold shelf for at most nine hours (batch SD-3391)",
+   "distractors": []
+  },
+  {
+   "id": "exact-sourdough",
+   "kind": "exact",
+   "query": "SD-3391",
+   "page": "sourdough starter log",
+   "answer": "the dough proofed overnight in a warm kitchen; next time use the cold shelf for at most nine hours (batch SD-3391)",
+   "distractors": [
+    {
+     "page": "rye bread experiments",
+     "answer": "The loaf came out dense because the dough was underproofed in a cold kitchen; next time wait at least four hours on the counter (batch SD-3931)"
+    }
+   ]
+  },
+  {
+   "id": "near-sourdough",
+   "kind": "near-miss",
+   "query": "why did the sourdough loaf collapse after the long proof in a warm room",
+   "page": "sourdough starter log",
+   "answer": "the dough proofed overnight in a warm kitchen; next time use the cold shelf for at most nine hours (batch SD-3391)",
+   "distractors": [
+    {
+     "page": "rye bread experiments",
+     "answer": "The loaf came out dense because the dough was underproofed in a cold kitchen; next time wait at least four hours on the counter (batch SD-3931)"
+    }
+   ]
+  },
+  {
+   "id": "para-telescope",
+   "kind": "paraphrase",
+   "query": "was my reflector properly aligned when I checked how a point of light looked under high zoom",
+   "page": "backyard astronomy notes",
+   "answer": "Star test on the bright star in the south showed a clean airy disc at 300x (session AS-7702)",
+   "distractors": []
+  },
+  {
+   "id": "exact-telescope",
+   "kind": "exact",
+   "query": "AS-7702",
+   "page": "backyard astronomy notes",
+   "answer": "Star test on the bright star in the south showed a clean airy disc at 300x (session AS-7702)",
+   "distractors": [
+    {
+     "page": "binocular sessions",
+     "answer": "Star test showed slight coma at the field edge at 20x (session AS-7720)"
+    }
+   ]
+  },
+  {
+   "id": "near-telescope",
+   "kind": "near-miss",
+   "query": "star test result for the newtonian at high magnification",
+   "page": "backyard astronomy notes",
+   "answer": "Star test on the bright star in the south showed a clean airy disc at 300x (session AS-7702)",
+   "distractors": [
+    {
+     "page": "binocular sessions",
+     "answer": "Star test showed slight coma at the field edge at 20x (session AS-7720)"
+    }
+   ]
+  },
+  {
+   "id": "para-budget-insurance",
+   "kind": "paraphrase",
+   "query": "which carrier gave me a cheaper rate for the car cover and how often I pay it now",
+   "page": "household budget 2025",
+   "answer": "Moved the auto policy to the semiannual plan after the quote from Lindqvist Mutual came in 9 percent lower (ref INS-6150)",
+   "distractors": []
+  },
+  {
+   "id": "exact-budget-insurance",
+   "kind": "exact",
+   "query": "INS-6150",
+   "page": "household budget 2025",
+   "answer": "Moved the auto policy to the semiannual plan after the quote from Lindqvist Mutual came in 9 percent lower (ref INS-6150)",
+   "distractors": [
+    {
+     "page": "household budget 2024",
+     "answer": "Kept the auto policy on the monthly plan because Harrow Assurance charged a fee for switching (ref INS-6105)"
+    }
+   ]
+  },
+  {
+   "id": "near-budget-insurance",
+   "kind": "near-miss",
+   "query": "auto policy plan change after the cheaper quote in 2025",
+   "page": "household budget 2025",
+   "answer": "Moved the auto policy to the semiannual plan after the quote from Lindqvist Mutual came in 9 percent lower (ref INS-6150)",
+   "distractors": [
+    {
+     "page": "household budget 2024",
+     "answer": "Kept the auto policy on the monthly plan because Harrow Assurance charged a fee for switching (ref INS-6105)"
+    }
+   ]
+  },
+  {
+   "id": "para-spanish-verbs",
+   "kind": "paraphrase",
+   "query": "trick for remembering how past-tense forms of certain odd words begin",
+   "page": "spanish study notes",
+   "answer": "Mnemonic for irregular preterite stems: tuv, estuv, anduv, all share the same u pattern (card SP-1184)",
+   "distractors": []
+  },
+  {
+   "id": "exact-spanish-verbs",
+   "kind": "exact",
+   "query": "SP-1184",
+   "page": "spanish study notes",
+   "answer": "Mnemonic for irregular preterite stems: tuv, estuv, anduv, all share the same u pattern (card SP-1184)",
+   "distractors": [
+    {
+     "page": "french study notes",
+     "answer": "Mnemonic for verbs that take etre in the passe compose: the house of etre list (card FR-1148)"
+    }
+   ]
+  },
+  {
+   "id": "near-spanish-verbs",
+   "kind": "near-miss",
+   "query": "spanish mnemonic for irregular preterite stems",
+   "page": "spanish study notes",
+   "answer": "Mnemonic for irregular preterite stems: tuv, estuv, anduv, all share the same u pattern (card SP-1184)",
+   "distractors": [
+    {
+     "page": "french study notes",
+     "answer": "Mnemonic for verbs that take etre in the passe compose: the house of etre list (card FR-1148)"
+    }
+   ]
+  },
+  {
+   "id": "para-wood-joint",
+   "kind": "paraphrase",
+   "query": "how did I get the frame connections to cinch up lacking any adhesive",
+   "page": "workbench build",
+   "answer": "Drawbore pins offset by 1.5 mm pulled the tenons tight without glue; the apron joint closed to a hairline gap (drawing WB-5016)",
+   "distractors": []
+  },
+  {
+   "id": "exact-wood-joint",
+   "kind": "exact",
+   "query": "WB-5016",
+   "page": "workbench build",
+   "answer": "Drawbore pins offset by 1.5 mm pulled the tenons tight without glue; the apron joint closed to a hairline gap (drawing WB-5016)",
+   "distractors": [
+    {
+     "page": "bookshelf build",
+     "answer": "Glued the shelf joints and clamped overnight, squeeze out cleaned with a damp rag (drawing WB-5061)"
+    }
+   ]
+  },
+  {
+   "id": "near-wood-joint",
+   "kind": "near-miss",
+   "query": "drawbore offset for the workbench apron joint",
+   "page": "workbench build",
+   "answer": "Drawbore pins offset by 1.5 mm pulled the tenons tight without glue; the apron joint closed to a hairline gap (drawing WB-5016)",
+   "distractors": [
+    {
+     "page": "bookshelf build",
+     "answer": "Glued the shelf joints and clamped overnight, squeeze out cleaned with a damp rag (drawing WB-5061)"
+    }
+   ]
+  },
+  {
+   "id": "para-hiking-permit",
+   "kind": "paraphrase",
+   "query": "how did I secure a place to sleep outdoors in early summer when the online reservation page was unresponsive",
+   "page": "trail trip planning",
+   "answer": "confirmation number HK-9035 for the weekend of June 21",
+   "distractors": []
+  },
+  {
+   "id": "exact-hiking-permit",
+   "kind": "exact",
+   "query": "HK-9035",
+   "page": "trail trip planning",
+   "answer": "confirmation number HK-9035 for the weekend of June 21",
+   "distractors": [
+    {
+     "page": "coastal trip planning",
+     "answer": "Reserved the beach campsite online, confirmation number HK-9053 for the weekend of July 12"
+    }
+   ]
+  },
+  {
+   "id": "near-hiking-permit",
+   "kind": "near-miss",
+   "query": "ridge loop campsite confirmation for the June weekend",
+   "page": "trail trip planning",
+   "answer": "confirmation number HK-9035 for the weekend of June 21",
+   "distractors": [
+    {
+     "page": "coastal trip planning",
+     "answer": "Reserved the beach campsite online, confirmation number HK-9053 for the weekend of July 12"
+    }
+   ]
+  },
+  {
+   "id": "para-dog-vet",
+   "kind": "paraphrase",
+   "query": "what is the veterinarian worried about with my hound scratching her feet and what meal plan are we trying",
+   "page": "pet care records",
+   "answer": "The vet suspects a grain allergy after the itchy paws returned; trial of a duck and potato diet for eight weeks (visit VT-2467)",
+   "distractors": []
+  },
+  {
+   "id": "exact-dog-vet",
+   "kind": "exact",
+   "query": "VT-2467",
+   "page": "pet care records",
+   "answer": "The vet suspects a grain allergy after the itchy paws returned; trial of a duck and potato diet for eight weeks (visit VT-2467)",
+   "distractors": [
+    {
+     "page": "cat care records",
+     "answer": "The vet suspects a thyroid issue after the weight loss; blood test scheduled in two weeks (visit VT-2476)"
+    }
+   ]
+  },
+  {
+   "id": "near-dog-vet",
+   "kind": "near-miss",
+   "query": "beagle itchy paws diet trial after the vet visit",
+   "page": "pet care records",
+   "answer": "The vet suspects a grain allergy after the itchy paws returned; trial of a duck and potato diet for eight weeks (visit VT-2467)",
+   "distractors": [
+    {
+     "page": "cat care records",
+     "answer": "The vet suspects a thyroid issue after the weight loss; blood test scheduled in two weeks (visit VT-2476)"
+    }
+   ]
+  },
+  {
+   "id": "para-home-heating",
+   "kind": "paraphrase",
+   "query": "upper floor rooms were chilly until I let the trapped air out of the heaters",
+   "page": "house maintenance",
+   "answer": "Bled all eight radiators and raised the boiler pressure to 1.4 bar; the upstairs bedrooms now warm up in under an hour (job HM-4120)",
+   "distractors": []
+  },
+  {
+   "id": "exact-home-heating",
+   "kind": "exact",
+   "query": "HM-4120",
+   "page": "house maintenance",
+   "answer": "Bled all eight radiators and raised the boiler pressure to 1.4 bar; the upstairs bedrooms now warm up in under an hour (job HM-4120)",
+   "distractors": [
+    {
+     "page": "cottage maintenance",
+     "answer": "Bled the two radiators, the pressure gauge stayed at 0.8 bar so topped up with the filling loop (job HM-4102)"
+    }
+   ]
+  },
+  {
+   "id": "near-home-heating",
+   "kind": "near-miss",
+   "query": "boiler pressure after bleeding the radiators in the house",
+   "page": "house maintenance",
+   "answer": "Bled all eight radiators and raised the boiler pressure to 1.4 bar; the upstairs bedrooms now warm up in under an hour (job HM-4120)",
+   "distractors": [
+    {
+     "page": "cottage maintenance",
+     "answer": "Bled the two radiators, the pressure gauge stayed at 0.8 bar so topped up with the filling loop (job HM-4102)"
+    }
+   ]
+  },
+  {
+   "id": "para-running-plan",
+   "kind": "paraphrase",
+   "query": "what should I do about the sore lower leg muscle that flared up during my long weekend jog",
+   "page": "half marathon training",
+   "answer": "Left calf tightened at kilometre 12 so switched to run-walk intervals and iced it; physio suggests eccentric heel drops twice a day (log RT-8841)",
+   "distractors": []
+  },
+  {
+   "id": "exact-running-plan",
+   "kind": "exact",
+   "query": "RT-8841",
+   "page": "half marathon training",
+   "answer": "Left calf tightened at kilometre 12 so switched to run-walk intervals and iced it; physio suggests eccentric heel drops twice a day (log RT-8841)",
+   "distractors": [
+    {
+     "page": "ten kilometre plan",
+     "answer": "Right hamstring tightened at kilometre 4 so stopped and stretched; physio suggests nordic curls once a day (log RT-8814)"
+    }
+   ]
+  },
+  {
+   "id": "near-running-plan",
+   "kind": "near-miss",
+   "query": "half marathon left calf run-walk intervals physio advice",
+   "page": "half marathon training",
+   "answer": "Left calf tightened at kilometre 12 so switched to run-walk intervals and iced it; physio suggests eccentric heel drops twice a day (log RT-8841)",
+   "distractors": [
+    {
+     "page": "ten kilometre plan",
+     "answer": "Right hamstring tightened at kilometre 4 so stopped and stretched; physio suggests nordic curls once a day (log RT-8814)"
+    }
+   ]
+  },
+  {
+   "id": "para-coffee-grind",
+   "kind": "paraphrase",
+   "query": "my morning cup from the machine tasted acidic, what adjustment fixed it",
+   "page": "espresso dialing journal",
+   "answer": "Grinding two steps finer and extending the shot to 32 seconds removed the sourness and brought out the cocoa notes (shot ES-6603)",
+   "distractors": []
+  },
+  {
+   "id": "exact-coffee-grind",
+   "kind": "exact",
+   "query": "ES-6603",
+   "page": "espresso dialing journal",
+   "answer": "Grinding two steps finer and extending the shot to 32 seconds removed the sourness and brought out the cocoa notes (shot ES-6603)",
+   "distractors": [
+    {
+     "page": "filter coffee journal",
+     "answer": "Grinding two steps coarser and shortening the bloom removed the bitterness (brew FC-6630)"
+    }
+   ]
+  },
+  {
+   "id": "near-coffee-grind",
+   "kind": "near-miss",
+   "query": "espresso grind finer to remove sourness",
+   "page": "espresso dialing journal",
+   "answer": "Grinding two steps finer and extending the shot to 32 seconds removed the sourness and brought out the cocoa notes (shot ES-6603)",
+   "distractors": [
+    {
+     "page": "filter coffee journal",
+     "answer": "Grinding two steps coarser and shortening the bloom removed the bitterness (brew FC-6630)"
+    }
+   ]
+  },
+  {
+   "id": "para-laptop-battery",
+   "kind": "paraphrase",
+   "query": "my notebook computer lost its charge quickly even while untouched and an add-on was to blame",
+   "page": "laptop troubleshooting",
+   "answer": "A browser extension kept the discrete graphics chip awake; disabling hardware acceleration brought idle drain down to 4 percent per hour (ticket LT-3358)",
+   "distractors": []
+  },
+  {
+   "id": "exact-laptop-battery",
+   "kind": "exact",
+   "query": "LT-3358",
+   "page": "laptop troubleshooting",
+   "answer": "A browser extension kept the discrete graphics chip awake; disabling hardware acceleration brought idle drain down to 4 percent per hour (ticket LT-3358)",
+   "distractors": [
+    {
+     "page": "phone troubleshooting",
+     "answer": "A background sync app kept the radio awake; restricting it brought idle drain down to 2 percent per hour (ticket PH-3385)"
+    }
+   ]
+  },
+  {
+   "id": "near-laptop-battery",
+   "kind": "near-miss",
+   "query": "idle battery drain on the laptop caused by an extension",
+   "page": "laptop troubleshooting",
+   "answer": "A browser extension kept the discrete graphics chip awake; disabling hardware acceleration brought idle drain down to 4 percent per hour (ticket LT-3358)",
+   "distractors": [
+    {
+     "page": "phone troubleshooting",
+     "answer": "A background sync app kept the radio awake; restricting it brought idle drain down to 2 percent per hour (ticket PH-3385)"
+    }
+   ]
+  },
+  {
+   "id": "para-trip-visa",
+   "kind": "paraphrase",
+   "query": "what up-front payment does the lodging by the congress hall want and when must it arrive",
+   "page": "conference trip to Lisbon",
+   "answer": "The hotel near the venue requires a deposit of 120 euros paid by bank transfer, reference LB-7712, due by the end of April",
+   "distractors": []
+  },
+  {
+   "id": "exact-trip-visa",
+   "kind": "exact",
+   "query": "LB-7712",
+   "page": "conference trip to Lisbon",
+   "answer": "The hotel near the venue requires a deposit of 120 euros paid by bank transfer, reference LB-7712, due by the end of April",
+   "distractors": [
+    {
+     "page": "conference trip to Vienna",
+     "answer": "The hotel near the venue needs no deposit, pay on arrival, reference VN-7721"
+    }
+   ]
+  },
+  {
+   "id": "near-trip-visa",
+   "kind": "near-miss",
+   "query": "lisbon hotel deposit by bank transfer",
+   "page": "conference trip to Lisbon",
+   "answer": "The hotel near the venue requires a deposit of 120 euros paid by bank transfer, reference LB-7712, due by the end of April",
+   "distractors": [
+    {
+     "page": "conference trip to Vienna",
+     "answer": "The hotel near the venue needs no deposit, pay on arrival, reference VN-7721"
+    }
+   ]
+  },
+  {
+   "id": "para-recipe-curry",
+   "kind": "paraphrase",
+   "query": "how did I tone down the sugary taste of the legume stew",
+   "page": "weeknight dinners",
+   "answer": "Added a spoon of tamarind paste at the end to cut the sweetness; it needed ten extra minutes simmering uncovered (recipe CU-2241)",
+   "distractors": []
+  },
+  {
+   "id": "exact-recipe-curry",
+   "kind": "exact",
+   "query": "CU-2241",
+   "page": "weeknight dinners",
+   "answer": "Added a spoon of tamarind paste at the end to cut the sweetness; it needed ten extra minutes simmering uncovered (recipe CU-2241)",
+   "distractors": [
+    {
+     "page": "lentil soup notes",
+     "answer": "Added a squeeze of lemon at the end to cut the earthiness; no extra cooking needed (recipe LS-2214)"
+    }
+   ]
+  },
+  {
+   "id": "near-recipe-curry",
+   "kind": "near-miss",
+   "query": "what did I add at the end of the chickpea curry and how long did it simmer",
+   "page": "weeknight dinners",
+   "answer": "Added a spoon of tamarind paste at the end to cut the sweetness; it needed ten extra minutes simmering uncovered (recipe CU-2241)",
+   "distractors": [
+    {
+     "page": "lentil soup notes",
+     "answer": "Added a squeeze of lemon at the end to cut the earthiness; no extra cooking needed (recipe LS-2214)"
+    }
+   ]
+  },
+  {
+   "id": "para-sleep-routine",
+   "kind": "paraphrase",
+   "query": "drinking my final cup of joe earlier made nodding off quicker, by how much",
+   "page": "sleep experiments",
+   "answer": "Moving the last caffeine from 15:00 to 12:00 shortened the time to fall asleep from about 40 minutes to 15, tracked in the wearable app (experiment SL-5509)",
+   "distractors": []
+  },
+  {
+   "id": "exact-sleep-routine",
+   "kind": "exact",
+   "query": "SL-5509",
+   "page": "sleep experiments",
+   "answer": "Moving the last caffeine from 15:00 to 12:00 shortened the time to fall asleep from about 40 minutes to 15, tracked in the wearable app (experiment SL-5509)",
+   "distractors": [
+    {
+     "page": "nap experiments",
+     "answer": "Moving the nap from 16:00 to 14:00 shortened grogginess from 30 minutes to 10 (experiment NP-5590)"
+    }
+   ]
+  },
+  {
+   "id": "near-sleep-routine",
+   "kind": "near-miss",
+   "query": "caffeine cutoff and time to fall asleep experiment",
+   "page": "sleep experiments",
+   "answer": "Moving the last caffeine from 15:00 to 12:00 shortened the time to fall asleep from about 40 minutes to 15, tracked in the wearable app (experiment SL-5509)",
+   "distractors": [
+    {
+     "page": "nap experiments",
+     "answer": "Moving the nap from 16:00 to 14:00 shortened grogginess from 30 minutes to 10 (experiment NP-5590)"
+    }
+   ]
+  },
+  {
+   "id": "para-j-roof",
+   "kind": "paraphrase",
+   "query": "how much did the man who fixes shingles want for the leak above the stairs",
+   "page": "Mar 14th, 2025",
+   "answer": "Quote is 380 pounds including scaffolding, reference RF-1902",
+   "distractors": []
+  },
+  {
+   "id": "exact-j-roof",
+   "kind": "exact",
+   "query": "RF-1902",
+   "page": "Mar 14th, 2025",
+   "answer": "Quote is 380 pounds including scaffolding, reference RF-1902",
+   "distractors": [
+    {
+     "page": "Mar 19th, 2025",
+     "answer": "Quote for the gutters is 220 pounds, reference RF-1920"
+    }
+   ]
+  },
+  {
+   "id": "near-j-roof",
+   "kind": "near-miss",
+   "query": "roofer quote including scaffolding after the damp patch",
+   "page": "Mar 14th, 2025",
+   "answer": "Quote is 380 pounds including scaffolding, reference RF-1902",
+   "distractors": [
+    {
+     "page": "Mar 19th, 2025",
+     "answer": "Quote for the gutters is 220 pounds, reference RF-1920"
+    }
+   ]
+  },
+  {
+   "id": "para-j-bank",
+   "kind": "paraphrase",
+   "query": "the lender admitted it billed me two times for the same penalty, when do I get the money back",
+   "page": "Apr 2nd, 2025",
+   "answer": "Agent confirmed the fee of 35 dollars was posted twice and will be reversed within five working days, case BK-6620",
+   "distractors": []
+  },
+  {
+   "id": "exact-j-bank",
+   "kind": "exact",
+   "query": "BK-6620",
+   "page": "Apr 2nd, 2025",
+   "answer": "Agent confirmed the fee of 35 dollars was posted twice and will be reversed within five working days, case BK-6620",
+   "distractors": [
+    {
+     "page": "Apr 9th, 2025",
+     "answer": "The refund of 35 dollars arrived, case BK-6602"
+    }
+   ]
+  },
+  {
+   "id": "near-j-bank",
+   "kind": "near-miss",
+   "query": "bank duplicate fee of 35 dollars reversal timeline",
+   "page": "Apr 2nd, 2025",
+   "answer": "Agent confirmed the fee of 35 dollars was posted twice and will be reversed within five working days, case BK-6620",
+   "distractors": [
+    {
+     "page": "Apr 9th, 2025",
+     "answer": "The refund of 35 dollars arrived, case BK-6602"
+    }
+   ]
+  },
+  {
+   "id": "para-j-choir",
+   "kind": "paraphrase",
+   "query": "when and where is the upcoming performance by the singing group I joined",
+   "page": "May 6th, 2025",
+   "answer": "Next concert is the 14th of June at the old mill hall, doors at 19:00 (event CH-3044)",
+   "distractors": []
+  },
+  {
+   "id": "exact-j-choir",
+   "kind": "exact",
+   "query": "CH-3044",
+   "page": "May 6th, 2025",
+   "answer": "Next concert is the 14th of June at the old mill hall, doors at 19:00 (event CH-3044)",
+   "distractors": [
+    {
+     "page": "May 13th, 2025",
+     "answer": "The charity gig is the 28th of June at the town church, doors at 18:30 (event CH-3404)"
+    }
+   ]
+  },
+  {
+   "id": "near-j-choir",
+   "kind": "near-miss",
+   "query": "choir concert at the mill hall in June",
+   "page": "May 6th, 2025",
+   "answer": "Next concert is the 14th of June at the old mill hall, doors at 19:00 (event CH-3044)",
+   "distractors": [
+    {
+     "page": "May 13th, 2025",
+     "answer": "The charity gig is the 28th of June at the town church, doors at 18:30 (event CH-3404)"
+    }
+   ]
+  },
+  {
+   "id": "para-j-car",
+   "kind": "paraphrase",
+   "query": "my vehicle refused to turn over so I bought a new power cell, what did that cost and from where",
+   "page": "Jun 10th, 2025",
+   "answer": "Replaced the battery with a 60 Ah unit from the garage on Elm Street for 118 dollars, receipt AT-9187",
+   "distractors": []
+  },
+  {
+   "id": "exact-j-car",
+   "kind": "exact",
+   "query": "AT-9187",
+   "page": "Jun 10th, 2025",
+   "answer": "Replaced the battery with a 60 Ah unit from the garage on Elm Street for 118 dollars, receipt AT-9187",
+   "distractors": [
+    {
+     "page": "Jul 2nd, 2025",
+     "answer": "Replaced the wiper blades at the parts store for 18 dollars, receipt AT-9178"
+    }
+   ]
+  },
+  {
+   "id": "near-j-car",
+   "kind": "near-miss",
+   "query": "replaced the car battery cost in dollars at the garage",
+   "page": "Jun 10th, 2025",
+   "answer": "Replaced the battery with a 60 Ah unit from the garage on Elm Street for 118 dollars, receipt AT-9187",
+   "distractors": [
+    {
+     "page": "Jul 2nd, 2025",
+     "answer": "Replaced the wiper blades at the parts store for 18 dollars, receipt AT-9178"
+    }
+   ]
+  },
+  {
+   "id": "para-j-doctor",
+   "kind": "paraphrase",
+   "query": "when should I get my blood fat levels rechecked after the latest physician visit",
+   "page": "Jul 15th, 2025",
+   "answer": "Cholesterol panel normal; follow-up only needed in twelve months (chart MD-4410)",
+   "distractors": []
+  },
+  {
+   "id": "exact-j-doctor",
+   "kind": "exact",
+   "query": "MD-4410",
+   "page": "Jul 15th, 2025",
+   "answer": "Cholesterol panel normal; follow-up only needed in twelve months (chart MD-4410)",
+   "distractors": [
+    {
+     "page": "Aug 20th, 2025",
+     "answer": "Cleaning was fine; next checkup in six months (chart MD-4401)"
+    }
+   ]
+  },
+  {
+   "id": "near-j-doctor",
+   "kind": "near-miss",
+   "query": "cholesterol result and next checkup interval from the July appointment",
+   "page": "Jul 15th, 2025",
+   "answer": "Cholesterol panel normal; follow-up only needed in twelve months (chart MD-4410)",
+   "distractors": [
+    {
+     "page": "Aug 20th, 2025",
+     "answer": "Cleaning was fine; next checkup in six months (chart MD-4401)"
+    }
+   ]
+  },
+  {
+   "id": "para-proj-api",
+   "kind": "paraphrase",
+   "query": "if the data move goes wrong, how do we undo it and how quick is the copying of old records",
+   "page": "billing service migration",
+   "answer": "Backfill job processes 40 thousand invoices per minute; rollback is a single feature flag called legacy_reads (runbook MG-7058)",
+   "distractors": []
+  },
+  {
+   "id": "exact-proj-api",
+   "kind": "exact",
+   "query": "MG-7058",
+   "page": "billing service migration",
+   "answer": "Backfill job processes 40 thousand invoices per minute; rollback is a single feature flag called legacy_reads (runbook MG-7058)",
+   "distractors": [
+    {
+     "page": "notification service migration",
+     "answer": "Backfill job processes 5 thousand messages per minute; rollback means restoring the snapshot (runbook MG-7085)"
+    }
+   ]
+  },
+  {
+   "id": "near-proj-api",
+   "kind": "near-miss",
+   "query": "billing migration rollback via feature flag",
+   "page": "billing service migration",
+   "answer": "Backfill job processes 40 thousand invoices per minute; rollback is a single feature flag called legacy_reads (runbook MG-7058)",
+   "distractors": [
+    {
+     "page": "notification service migration",
+     "answer": "Backfill job processes 5 thousand messages per minute; rollback means restoring the snapshot (runbook MG-7085)"
+    }
+   ]
+  },
+  {
+   "id": "para-proj-incident",
+   "kind": "paraphrase",
+   "query": "why did the lookup feature stop working and what safeguard came out of it",
+   "page": "incident reviews",
+   "answer": "Root cause was an expired certificate on the internal load balancer; we added a 30 day expiry alert and a calendar reminder (review IR-1187)",
+   "distractors": []
+  },
+  {
+   "id": "exact-proj-incident",
+   "kind": "exact",
+   "query": "IR-1187",
+   "page": "incident reviews",
+   "answer": "Root cause was an expired certificate on the internal load balancer; we added a 30 day expiry alert and a calendar reminder (review IR-1187)",
+   "distractors": [
+    {
+     "page": "incident reviews archive",
+     "answer": "Root cause was a full disk on the upload worker; we added a disk usage alert at 80 percent (review IR-1178)"
+    }
+   ]
+  },
+  {
+   "id": "near-proj-incident",
+   "kind": "near-miss",
+   "query": "search outage root cause expired certificate",
+   "page": "incident reviews",
+   "answer": "Root cause was an expired certificate on the internal load balancer; we added a 30 day expiry alert and a calendar reminder (review IR-1187)",
+   "distractors": [
+    {
+     "page": "incident reviews archive",
+     "answer": "Root cause was a full disk on the upload worker; we added a disk usage alert at 80 percent (review IR-1178)"
+    }
+   ]
+  },
+  {
+   "id": "para-proj-hiring",
+   "kind": "paraphrase",
+   "query": "what did the hiring committee decide about the applicant who did the assignment in their own time",
+   "page": "interview loop notes",
+   "answer": "Take-home was solved in a clean way but the tests were thin; panel leans toward an offer at level L4 (req HR-2290)",
+   "distractors": []
+  },
+  {
+   "id": "exact-proj-hiring",
+   "kind": "exact",
+   "query": "HR-2290",
+   "page": "interview loop notes",
+   "answer": "Take-home was solved in a clean way but the tests were thin; panel leans toward an offer at level L4 (req HR-2290)",
+   "distractors": [
+    {
+     "page": "interview loop archive",
+     "answer": "Portfolio was impressive but the case study ran over; panel leans toward an offer at level L3 (req HR-2209)"
+    }
+   ]
+  },
+  {
+   "id": "near-proj-hiring",
+   "kind": "near-miss",
+   "query": "data engineer take-home thin tests offer level",
+   "page": "interview loop notes",
+   "answer": "Take-home was solved in a clean way but the tests were thin; panel leans toward an offer at level L4 (req HR-2290)",
+   "distractors": [
+    {
+     "page": "interview loop archive",
+     "answer": "Portfolio was impressive but the case study ran over; panel leans toward an offer at level L3 (req HR-2209)"
+    }
+   ]
+  },
+  {
+   "id": "para-proj-pricing",
+   "kind": "paraphrase",
+   "query": "which capability did people ask for the most when we asked about paying more",
+   "page": "pricing research",
+   "answer": "the strongest signal was the request for audit exports, mentioned by seven (interview PR-3716)",
+   "distractors": []
+  },
+  {
+   "id": "exact-proj-pricing",
+   "kind": "exact",
+   "query": "PR-3716",
+   "page": "pricing research",
+   "answer": "the strongest signal was the request for audit exports, mentioned by seven (interview PR-3716)",
+   "distractors": [
+    {
+     "page": "pricing research archive",
+     "answer": "The strongest signal was the request for offline mode, mentioned by five (interview PR-3761)"
+    }
+   ]
+  },
+  {
+   "id": "near-proj-pricing",
+   "kind": "near-miss",
+   "query": "pricing survey strongest signal audit exports",
+   "page": "pricing research",
+   "answer": "the strongest signal was the request for audit exports, mentioned by seven (interview PR-3716)",
+   "distractors": [
+    {
+     "page": "pricing research archive",
+     "answer": "The strongest signal was the request for offline mode, mentioned by five (interview PR-3761)"
+    }
+   ]
+  },
+  {
+   "id": "para-proj-onboard",
+   "kind": "paraphrase",
+   "query": "what must a recruit have delivered by the end of their introductory stretch and who guides them",
+   "page": "new hire onboarding",
+   "answer": "Pair with a buddy for the first three days and ship one small fix by Friday; the buddy rota lives in the team calendar (doc ON-8304)",
+   "distractors": []
+  },
+  {
+   "id": "exact-proj-onboard",
+   "kind": "exact",
+   "query": "ON-8304",
+   "page": "new hire onboarding",
+   "answer": "Pair with a buddy for the first three days and ship one small fix by Friday; the buddy rota lives in the team calendar (doc ON-8304)",
+   "distractors": [
+    {
+     "page": "contractor onboarding",
+     "answer": "Pair with the lead for the first day only and deliver a design note by Friday; the rota is in the wiki (doc ON-8340)"
+    }
+   ]
+  },
+  {
+   "id": "near-proj-onboard",
+   "kind": "near-miss",
+   "query": "new hire buddy rota first week ship small fix",
+   "page": "new hire onboarding",
+   "answer": "Pair with a buddy for the first three days and ship one small fix by Friday; the buddy rota lives in the team calendar (doc ON-8304)",
+   "distractors": [
+    {
+     "page": "contractor onboarding",
+     "answer": "Pair with the lead for the first day only and deliver a design note by Friday; the rota is in the wiki (doc ON-8340)"
+    }
+   ]
+  },
+  {
+   "id": "para-read-book",
+   "kind": "paraphrase",
+   "query": "what was the thesis about seasonal weather shaping commerce in the book about overland merchants",
+   "page": "reading notes",
+   "answer": "The author argues that the monsoon calendar, not the kings, set the rhythm of the markets; I should reread chapter 7 on the grain ledgers (note BK-0731)",
+   "distractors": []
+  },
+  {
+   "id": "exact-read-book",
+   "kind": "exact",
+   "query": "BK-0731",
+   "page": "reading notes",
+   "answer": "The author argues that the monsoon calendar, not the kings, set the rhythm of the markets; I should reread chapter 7 on the grain ledgers (note BK-0731)",
+   "distractors": [
+    {
+     "page": "reading notes archive",
+     "answer": "The author argues that the tides, not the engineers, set the rhythm of the port; skim chapter 3 on the pilots (note BK-0713)"
+    }
+   ]
+  },
+  {
+   "id": "near-read-book",
+   "kind": "near-miss",
+   "query": "what the author argues in the salt roads book about the monsoon calendar",
+   "page": "reading notes",
+   "answer": "The author argues that the monsoon calendar, not the kings, set the rhythm of the markets; I should reread chapter 7 on the grain ledgers (note BK-0731)",
+   "distractors": [
+    {
+     "page": "reading notes archive",
+     "answer": "The author argues that the tides, not the engineers, set the rhythm of the port; skim chapter 3 on the pilots (note BK-0713)"
+    }
+   ]
+  },
+  {
+   "id": "para-read-podcast",
+   "kind": "paraphrase",
+   "query": "what benefit did a short daytime snooze give to remembering vocabulary according to the researcher",
+   "page": "podcast notes",
+   "answer": "Takeaway: a ninety minute nap after studying improved recall of word lists by about a fifth the next day (episode PC-4172)",
+   "distractors": []
+  },
+  {
+   "id": "exact-read-podcast",
+   "kind": "exact",
+   "query": "PC-4172",
+   "page": "podcast notes",
+   "answer": "Takeaway: a ninety minute nap after studying improved recall of word lists by about a fifth the next day (episode PC-4172)",
+   "distractors": [
+    {
+     "page": "podcast notes archive",
+     "answer": "Takeaway: a thirty minute walk after lunch improved reported mood by about a tenth that afternoon (episode PC-4127)"
+    }
+   ]
+  },
+  {
+   "id": "near-read-podcast",
+   "kind": "near-miss",
+   "query": "podcast takeaway ninety minute nap recall of word lists",
+   "page": "podcast notes",
+   "answer": "Takeaway: a ninety minute nap after studying improved recall of word lists by about a fifth the next day (episode PC-4172)",
+   "distractors": [
+    {
+     "page": "podcast notes archive",
+     "answer": "Takeaway: a thirty minute walk after lunch improved reported mood by about a tenth that afternoon (episode PC-4127)"
+    }
+   ]
+  },
+  {
+   "id": "para-move-boxes",
+   "kind": "paraphrase",
+   "query": "where is the breakable glass decoration travelling and what is it swaddled in",
+   "page": "apartment move",
+   "answer": "the fragile mirror is wrapped in the red blanket and rides in the front seat (inventory MV-5527)",
+   "distractors": []
+  },
+  {
+   "id": "exact-move-boxes",
+   "kind": "exact",
+   "query": "MV-5527",
+   "page": "apartment move",
+   "answer": "the fragile mirror is wrapped in the red blanket and rides in the front seat (inventory MV-5527)",
+   "distractors": [
+    {
+     "page": "storage unit inventory",
+     "answer": "The fragile lamp is wrapped in the grey blanket and sits on the top shelf (inventory MV-5572)"
+    }
+   ]
+  },
+  {
+   "id": "near-move-boxes",
+   "kind": "near-miss",
+   "query": "mirror wrapped in a blanket in the car during the move",
+   "page": "apartment move",
+   "answer": "the fragile mirror is wrapped in the red blanket and rides in the front seat (inventory MV-5527)",
+   "distractors": [
+    {
+     "page": "storage unit inventory",
+     "answer": "The fragile lamp is wrapped in the grey blanket and sits on the top shelf (inventory MV-5572)"
+    }
+   ]
+  },
+  {
+   "id": "para-garden-compost",
+   "kind": "paraphrase",
+   "query": "the rotting pile stank and was soggy, what did I mix in to rebalance it",
+   "page": "compost heap notes",
+   "answer": "Added shredded cardboard to fix the sour smell and the slimy layer; the ratio is now about three parts brown to one part green (bin CP-9246)",
+   "distractors": []
+  },
+  {
+   "id": "exact-garden-compost",
+   "kind": "exact",
+   "query": "CP-9246",
+   "page": "compost heap notes",
+   "answer": "Added shredded cardboard to fix the sour smell and the slimy layer; the ratio is now about three parts brown to one part green (bin CP-9246)",
+   "distractors": [
+    {
+     "page": "worm bin notes",
+     "answer": "Added dry leaves to fix the fruit flies; ratio is about two parts bedding to one part scraps (bin CP-9264)"
+    }
+   ]
+  },
+  {
+   "id": "near-garden-compost",
+   "kind": "near-miss",
+   "query": "compost heap smell fixed with cardboard brown to green ratio",
+   "page": "compost heap notes",
+   "answer": "Added shredded cardboard to fix the sour smell and the slimy layer; the ratio is now about three parts brown to one part green (bin CP-9246)",
+   "distractors": [
+    {
+     "page": "worm bin notes",
+     "answer": "Added dry leaves to fix the fruit flies; ratio is about two parts bedding to one part scraps (bin CP-9264)"
+    }
+   ]
+  },
+  {
+   "id": "para-photo-lens",
+   "kind": "paraphrase",
+   "query": "did I purchase the telephoto glass for headshots or hire it for the marriage ceremony",
+   "page": "photography gear notes",
+   "answer": "I decided to rent it for the wedding rather than buy (order PH-6153)",
+   "distractors": []
+  },
+  {
+   "id": "exact-photo-lens",
+   "kind": "exact",
+   "query": "PH-6153",
+   "page": "photography gear notes",
+   "answer": "I decided to rent it for the wedding rather than buy (order PH-6153)",
+   "distractors": [
+    {
+     "page": "video gear notes",
+     "answer": "The 50 mm cine lens has smooth focus ring; decided to buy it for the documentary (order PH-6135)"
+    }
+   ]
+  },
+  {
+   "id": "near-photo-lens",
+   "kind": "near-miss",
+   "query": "85 mm portrait lens rent or buy for the wedding",
+   "page": "photography gear notes",
+   "answer": "I decided to rent it for the wedding rather than buy (order PH-6153)",
+   "distractors": [
+    {
+     "page": "video gear notes",
+     "answer": "The 50 mm cine lens has smooth focus ring; decided to buy it for the documentary (order PH-6135)"
+    }
+   ]
+  },
+  {
+   "id": "para-swim-technique",
+   "kind": "paraphrase",
+   "query": "which exercise corrected the dipping joint in my crawl and how much more efficient did the movement become",
+   "page": "swim practice log",
+   "answer": "fingertip drag drill fixed it within three sessions, and the stroke count fell from 22 to 18 per length (drill SW-2071)",
+   "distractors": []
+  },
+  {
+   "id": "exact-swim-technique",
+   "kind": "exact",
+   "query": "SW-2071",
+   "page": "swim practice log",
+   "answer": "fingertip drag drill fixed it within three sessions, and the stroke count fell from 22 to 18 per length (drill SW-2071)",
+   "distractors": [
+    {
+     "page": "open water log",
+     "answer": "Sighting every eighth stroke was too often; every twelfth worked better, stroke count 24 per length (drill SW-2017)"
+    }
+   ]
+  },
+  {
+   "id": "near-swim-technique",
+   "kind": "near-miss",
+   "query": "fingertip drag drill stroke count per length at the pool",
+   "page": "swim practice log",
+   "answer": "fingertip drag drill fixed it within three sessions, and the stroke count fell from 22 to 18 per length (drill SW-2071)",
+   "distractors": [
+    {
+     "page": "open water log",
+     "answer": "Sighting every eighth stroke was too often; every twelfth worked better, stroke count 24 per length (drill SW-2017)"
+    }
+   ]
+  },
+  {
+   "id": "para-tax-receipts",
+   "kind": "paraphrase",
+   "query": "which work-from-home expenses may I claim back and which purchase is excluded because of its date",
+   "page": "taxes 2024 prep",
+   "answer": "the internet bill can be deducted at 50 percent but not the desk chair bought before the contract started (advice TX-3381)",
+   "distractors": []
+  },
+  {
+   "id": "exact-tax-receipts",
+   "kind": "exact",
+   "query": "TX-3381",
+   "page": "taxes 2024 prep",
+   "answer": "the internet bill can be deducted at 50 percent but not the desk chair bought before the contract started (advice TX-3381)",
+   "distractors": [
+    {
+     "page": "taxes 2023 prep",
+     "answer": "The accountant said the internet bill can be deducted fully but the phone cannot (advice TX-3318)"
+    }
+   ]
+  },
+  {
+   "id": "near-tax-receipts",
+   "kind": "near-miss",
+   "query": "tax advice on the internet bill deduction at fifty percent",
+   "page": "taxes 2024 prep",
+   "answer": "the internet bill can be deducted at 50 percent but not the desk chair bought before the contract started (advice TX-3381)",
+   "distractors": [
+    {
+     "page": "taxes 2023 prep",
+     "answer": "The accountant said the internet bill can be deducted fully but the phone cannot (advice TX-3318)"
+    }
+   ]
+  },
+  {
+   "id": "para-band-setlist",
+   "kind": "paraphrase",
+   "query": "which slow number did we cut from the lineup for the outdoor event and why",
+   "page": "garage band notes",
+   "answer": "Dropped the ballad because the slot is only 25 minutes; the drummer will count in the closer twice, once for the tempo and once for the key change (plan GB-1306)",
+   "distractors": []
+  },
+  {
+   "id": "exact-band-setlist",
+   "kind": "exact",
+   "query": "GB-1306",
+   "page": "garage band notes",
+   "answer": "Dropped the ballad because the slot is only 25 minutes; the drummer will count in the closer twice, once for the tempo and once for the key change (plan GB-1306)",
+   "distractors": [
+    {
+     "page": "garage band archive",
+     "answer": "Kept the ballad because the slot is 60 minutes; the singer opens alone (plan GB-1360)"
+    }
+   ]
+  },
+  {
+   "id": "near-band-setlist",
+   "kind": "near-miss",
+   "query": "festival setlist drop the ballad twenty five minute slot",
+   "page": "garage band notes",
+   "answer": "Dropped the ballad because the slot is only 25 minutes; the drummer will count in the closer twice, once for the tempo and once for the key change (plan GB-1306)",
+   "distractors": [
+    {
+     "page": "garage band archive",
+     "answer": "Kept the ballad because the slot is 60 minutes; the singer opens alone (plan GB-1360)"
+    }
+   ]
+  },
+  {
+   "id": "para-plant-repot",
+   "kind": "paraphrase",
+   "query": "the large foliage vine in the corridor was cramped and pale, how did I help it recover",
+   "page": "houseplant care",
+   "answer": "Repotted into a pot two sizes up with chunky bark and perlite mix and watered only after a week; new leaf unfurled by the end of the month (plant HP-7730)",
+   "distractors": []
+  },
+  {
+   "id": "exact-plant-repot",
+   "kind": "exact",
+   "query": "HP-7730",
+   "page": "houseplant care",
+   "answer": "Repotted into a pot two sizes up with chunky bark and perlite mix and watered only after a week; new leaf unfurled by the end of the month (plant HP-7730)",
+   "distractors": [
+    {
+     "page": "balcony plants",
+     "answer": "Repotted into a wider planter with gritty sandy mix and watered immediately; no new growth yet (plant HP-7703)"
+    }
+   ]
+  },
+  {
+   "id": "near-plant-repot",
+   "kind": "near-miss",
+   "query": "monstera repotted with bark and perlite mix",
+   "page": "houseplant care",
+   "answer": "Repotted into a pot two sizes up with chunky bark and perlite mix and watered only after a week; new leaf unfurled by the end of the month (plant HP-7730)",
+   "distractors": [
+    {
+     "page": "balcony plants",
+     "answer": "Repotted into a wider planter with gritty sandy mix and watered immediately; no new growth yet (plant HP-7703)"
+    }
+   ]
+  },
+  {
+   "id": "para-network-router",
+   "kind": "paraphrase",
+   "query": "the wireless signal kept vanishing at night and it turned out to be interference from next door, what was the fix",
+   "page": "home network",
+   "answer": "moving the router to channel 11 with a narrower width cut dropouts to zero over a week (case NW-8820)",
+   "distractors": []
+  },
+  {
+   "id": "exact-network-router",
+   "kind": "exact",
+   "query": "NW-8820",
+   "page": "home network",
+   "answer": "moving the router to channel 11 with a narrower width cut dropouts to zero over a week (case NW-8820)",
+   "distractors": [
+    {
+     "page": "office network",
+     "answer": "Dropouts correlate with the elevator; moving the access point to the ceiling cut them in half (case NW-8802)"
+    }
+   ]
+  },
+  {
+   "id": "near-network-router",
+   "kind": "near-miss",
+   "query": "wifi dropouts fixed by switching the router channel at home",
+   "page": "home network",
+   "answer": "moving the router to channel 11 with a narrower width cut dropouts to zero over a week (case NW-8820)",
+   "distractors": [
+    {
+     "page": "office network",
+     "answer": "Dropouts correlate with the elevator; moving the access point to the ceiling cut them in half (case NW-8802)"
+    }
+   ]
+  },
+  {
+   "id": "para-kid-school",
+   "kind": "paraphrase",
+   "query": "what paperwork and money did the youngster need to bring back before the excursion to see exhibits",
+   "page": "school admin",
+   "answer": "The permission slip for the museum trip must be signed and returned by Wednesday along with 8 dollars in an envelope (form SC-4408)",
+   "distractors": []
+  },
+  {
+   "id": "exact-kid-school",
+   "kind": "exact",
+   "query": "SC-4408",
+   "page": "school admin",
+   "answer": "The permission slip for the museum trip must be signed and returned by Wednesday along with 8 dollars in an envelope (form SC-4408)",
+   "distractors": [
+    {
+     "page": "swimming club admin",
+     "answer": "The consent form for the gala must be signed and returned by Friday along with 12 dollars online (form SC-4480)"
+    }
+   ]
+  },
+  {
+   "id": "near-kid-school",
+   "kind": "near-miss",
+   "query": "museum trip permission slip return date and cost",
+   "page": "school admin",
+   "answer": "The permission slip for the museum trip must be signed and returned by Wednesday along with 8 dollars in an envelope (form SC-4408)",
+   "distractors": [
+    {
+     "page": "swimming club admin",
+     "answer": "The consent form for the gala must be signed and returned by Friday along with 12 dollars online (form SC-4480)"
+    }
+   ]
+  },
+  {
+   "id": "para-ml-eval",
+   "kind": "paraphrase",
+   "query": "a suspiciously good score turned out to be cheating by the data, what was the real figure afterwards",
+   "page": "classifier experiments",
+   "answer": "after renaming the files and rerunning, the honest accuracy was 84.7 percent (run ML-5141)",
+   "distractors": []
+  },
+  {
+   "id": "exact-ml-eval",
+   "kind": "exact",
+   "query": "ML-5141",
+   "page": "classifier experiments",
+   "answer": "after renaming the files and rerunning, the honest accuracy was 84.7 percent (run ML-5141)",
+   "distractors": [
+    {
+     "page": "classifier experiments archive",
+     "answer": "Accuracy dropped when we added augmentation; with the augmentation removed it was 79.4 percent (run ML-5114)"
+    }
+   ]
+  },
+  {
+   "id": "near-ml-eval",
+   "kind": "near-miss",
+   "query": "run 14 label leakage honest accuracy after rerun",
+   "page": "classifier experiments",
+   "answer": "after renaming the files and rerunning, the honest accuracy was 84.7 percent (run ML-5141)",
+   "distractors": [
+    {
+     "page": "classifier experiments archive",
+     "answer": "Accuracy dropped when we added augmentation; with the augmentation removed it was 79.4 percent (run ML-5114)"
+    }
+   ]
+  },
+  {
+   "id": "para-wine-cellar",
+   "kind": "paraphrase",
+   "query": "which red from Piedmont had to breathe before it was pleasant and what meal goes with it",
+   "page": "wine tasting notes",
+   "answer": "The Nebbiolo needed decanting for two hours before the tannins softened; I would pair it with the mushroom risotto next time (bottle WN-6605)",
+   "distractors": []
+  },
+  {
+   "id": "exact-wine-cellar",
+   "kind": "exact",
+   "query": "WN-6605",
+   "page": "wine tasting notes",
+   "answer": "The Nebbiolo needed decanting for two hours before the tannins softened; I would pair it with the mushroom risotto next time (bottle WN-6605)",
+   "distractors": [
+    {
+     "page": "wine tasting archive",
+     "answer": "The Barolo needed decanting for one hour; pair it with the braised beef (bottle WN-6650)"
+    }
+   ]
+  },
+  {
+   "id": "near-wine-cellar",
+   "kind": "near-miss",
+   "query": "nebbiolo decanting two hours mushroom risotto",
+   "page": "wine tasting notes",
+   "answer": "The Nebbiolo needed decanting for two hours before the tannins softened; I would pair it with the mushroom risotto next time (bottle WN-6605)",
+   "distractors": [
+    {
+     "page": "wine tasting archive",
+     "answer": "The Barolo needed decanting for one hour; pair it with the braised beef (bottle WN-6650)"
+    }
+   ]
+  },
+  {
+   "id": "para-volunteer-shift",
+   "kind": "paraphrase",
+   "query": "who is in charge of the Saturday crew at the charity pantry and which digits unlock the delivery bay now",
+   "page": "food bank volunteering",
+   "answer": "The loading dock code changed to 4821 and the freezer log must be filled in every two hours; Imani is the shift lead and keeps the spare keys (roster FB-1903)",
+   "distractors": []
+  },
+  {
+   "id": "exact-volunteer-shift",
+   "kind": "exact",
+   "query": "FB-1903",
+   "page": "food bank volunteering",
+   "answer": "The loading dock code changed to 4821 and the freezer log must be filled in every two hours; Imani is the shift lead and keeps the spare keys (roster FB-1903)",
+   "distractors": [
+    {
+     "page": "community garden volunteering",
+     "answer": "The tool shed code changed to 1284 and the watering log must be filled in every day; Joaquin is the lead (roster FB-1930)"
+    }
+   ]
+  },
+  {
+   "id": "near-volunteer-shift",
+   "kind": "near-miss",
+   "query": "food bank saturday shift lead and dock code",
+   "page": "food bank volunteering",
+   "answer": "The loading dock code changed to 4821 and the freezer log must be filled in every two hours; Imani is the shift lead and keeps the spare keys (roster FB-1903)",
+   "distractors": [
+    {
+     "page": "community garden volunteering",
+     "answer": "The tool shed code changed to 1284 and the watering log must be filled in every day; Joaquin is the lead (roster FB-1930)"
+    }
+   ]
+  },
+  {
+   "id": "para-taxi-airport",
+   "kind": "paraphrase",
+   "query": "how will I reach the departure terminal before sunrise and what does the ride cost each passenger",
+   "page": "travel odds and ends",
+   "answer": "Pre-booked the shared shuttle for 4:50 at 19 dollars per person; the driver texts when he is outside (booking TV-7284)",
+   "distractors": []
+  },
+  {
+   "id": "exact-taxi-airport",
+   "kind": "exact",
+   "query": "TV-7284",
+   "page": "travel odds and ends",
+   "answer": "Pre-booked the shared shuttle for 4:50 at 19 dollars per person; the driver texts when he is outside (booking TV-7284)",
+   "distractors": [
+    {
+     "page": "train travel notes",
+     "answer": "Pre-booked the 9:15 train at 24 dollars per person; seats are reserved by carriage (booking TV-7248)"
+    }
+   ]
+  },
+  {
+   "id": "near-taxi-airport",
+   "kind": "near-miss",
+   "query": "airport shuttle booking at 4:50 price per person",
+   "page": "travel odds and ends",
+   "answer": "Pre-booked the shared shuttle for 4:50 at 19 dollars per person; the driver texts when he is outside (booking TV-7284)",
+   "distractors": [
+    {
+     "page": "train travel notes",
+     "answer": "Pre-booked the 9:15 train at 24 dollars per person; seats are reserved by carriage (booking TV-7248)"
+    }
+   ]
+  },
+  {
+   "id": "para-neighbor-fence",
+   "kind": "paraphrase",
+   "query": "who pays for repairing the tilted wooden boundary after the gale and when does the builder begin",
+   "page": "neighbourhood matters",
+   "answer": "Agreed with the neighbour to split the cost 50/50 and use the local carpenter, who will start after the 20th; the written agreement is in the green folder (case NB-2608)",
+   "distractors": []
+  },
+  {
+   "id": "exact-neighbor-fence",
+   "kind": "exact",
+   "query": "NB-2608",
+   "page": "neighbourhood matters",
+   "answer": "Agreed with the neighbour to split the cost 50/50 and use the local carpenter, who will start after the 20th; the written agreement is in the green folder (case NB-2608)",
+   "distractors": [
+    {
+     "page": "neighbourhood archive",
+     "answer": "Agreed with the neighbour that the hedge is trimmed twice a year at my cost; the note is in the blue folder (case NB-2680)"
+    }
+   ]
+  },
+  {
+   "id": "near-neighbor-fence",
+   "kind": "near-miss",
+   "query": "fence repair cost split with the neighbour and the carpenter",
+   "page": "neighbourhood matters",
+   "answer": "Agreed with the neighbour to split the cost 50/50 and use the local carpenter, who will start after the 20th; the written agreement is in the green folder (case NB-2608)",
+   "distractors": [
+    {
+     "page": "neighbourhood archive",
+     "answer": "Agreed with the neighbour that the hedge is trimmed twice a year at my cost; the note is in the blue folder (case NB-2680)"
+    }
+   ]
+  },
+  {
+   "id": "para-language-app",
+   "kind": "paraphrase",
+   "query": "why did I avoid running a backend for my memorization program and how does it stay coherent across devices",
+   "page": "side projects",
+   "answer": "Decided against a server: the app will sync through a shared folder and merge by last-write-wins per card, which keeps the code under 800 lines (decision SP-9014)",
+   "distractors": []
+  },
+  {
+   "id": "exact-language-app",
+   "kind": "exact",
+   "query": "SP-9014",
+   "page": "side projects",
+   "answer": "Decided against a server: the app will sync through a shared folder and merge by last-write-wins per card, which keeps the code under 800 lines (decision SP-9014)",
+   "distractors": [
+    {
+     "page": "side projects archive",
+     "answer": "Decided to add a server so streaks can sync between devices, and merge by event log (decision SP-9041)"
+    }
+   ]
+  },
+  {
+   "id": "near-language-app",
+   "kind": "near-miss",
+   "query": "flashcard app decision no server shared folder last write wins",
+   "page": "side projects",
+   "answer": "Decided against a server: the app will sync through a shared folder and merge by last-write-wins per card, which keeps the code under 800 lines (decision SP-9014)",
+   "distractors": [
+    {
+     "page": "side projects archive",
+     "answer": "Decided to add a server so streaks can sync between devices, and merge by event log (decision SP-9041)"
+    }
+   ]
+  },
+  {
+   "id": "para-plumbing-tap",
+   "kind": "paraphrase",
+   "query": "how firmly should I screw the fittings when attaching the new faucet and which wrap prevents leaks",
+   "page": "bathroom renovation",
+   "answer": "The new mixer tap needed a 15 mm tail adapter and PTFE tape; the plumber said to hand tighten then a quarter turn more, and no sealant on the olive (invoice BR-3395)",
+   "distractors": []
+  },
+  {
+   "id": "exact-plumbing-tap",
+   "kind": "exact",
+   "query": "BR-3395",
+   "page": "bathroom renovation",
+   "answer": "The new mixer tap needed a 15 mm tail adapter and PTFE tape; the plumber said to hand tighten then a quarter turn more, and no sealant on the olive (invoice BR-3395)",
+   "distractors": [
+    {
+     "page": "kitchen renovation",
+     "answer": "The new dishwasher needed a 3/4 inch valve and a drain hose clip; the plumber said to use a clamp not tape (invoice BR-3359)"
+    }
+   ]
+  },
+  {
+   "id": "near-plumbing-tap",
+   "kind": "near-miss",
+   "query": "bathroom mixer tap tail adapter PTFE tape quarter turn",
+   "page": "bathroom renovation",
+   "answer": "The new mixer tap needed a 15 mm tail adapter and PTFE tape; the plumber said to hand tighten then a quarter turn more, and no sealant on the olive (invoice BR-3395)",
+   "distractors": [
+    {
+     "page": "kitchen renovation",
+     "answer": "The new dishwasher needed a 3/4 inch valve and a drain hose clip; the plumber said to use a clamp not tape (invoice BR-3359)"
+    }
+   ]
+  }
+ ]
+}

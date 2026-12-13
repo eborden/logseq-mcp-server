@@ -76,6 +76,13 @@ rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The harness behind `scripts/measure-semantic.ts` (#790): never shipped (the release builds the binary only), and its own tests run
+# with `cargo test` (the scoring, the fusion, the sweep and the system phase, with the fake embedder).
+[[example]]
+name = "semantic_eval"
+path = "examples/semantic_eval/main.rs"
+test = true
+
 [dev-dependencies]
 tokio = { version = "1.47", default-features = false, features = ["rt", "macros", "net", "io-util", "time"] }
 

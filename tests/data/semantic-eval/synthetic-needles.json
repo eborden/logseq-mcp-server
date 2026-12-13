@@ -1,0 +1,2077 @@
+{
+ "version": 1,
+ "note": "Planted pages of the synthetic graph: each topic has a target page and one or two near-miss distractor pages. Made up (BR-0001).",
+ "pages": [
+  {
+   "name": "cucumber bed log",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Cucumber bed log, season notes",
+     "children": []
+    },
+    {
+     "content": "Week 6",
+     "children": [
+      {
+       "content": "Vines reached the second trellis wire",
+       "children": []
+      },
+      {
+       "content": "Reset the drip timer to run at dawn on Tuesdays and Saturdays after the vines started wilting (ref KX-4417)",
+       "children": []
+      },
+      {
+       "content": "Mulched with straw to keep the roots cool",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Harvest so far: nine fruits, all small",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "pepper bed log",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Pepper bed log, season notes",
+     "children": []
+    },
+    {
+     "content": "Week 6",
+     "children": [
+      {
+       "content": "Seedlings hardened off in the cold frame",
+       "children": []
+      },
+      {
+       "content": "Reset the drip timer to run at dusk on Mondays and Thursdays after the leaves scorched (ref KX-4471)",
+       "children": []
+      },
+      {
+       "content": "Added a shade cloth on the south side",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "commuter bike upkeep",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Commuter bike upkeep",
+     "children": []
+    },
+    {
+     "content": "Brakes",
+     "children": [
+      {
+       "content": "Front rotor measured at 1.8 mm, still above the minimum",
+       "children": []
+      },
+      {
+       "content": "Swapped the front disc pads for sintered ones; the squeal stopped after bedding them in over twelve downhill stops (part BP-2208)",
+       "children": []
+      },
+      {
+       "content": "Rear pads have about a third left",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Chain checked with the wear gauge, fine until spring",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "gravel bike upkeep",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Gravel bike upkeep",
+     "children": []
+    },
+    {
+     "content": "Brakes",
+     "children": [
+      {
+       "content": "Fitted organic disc pads; the squeal persisted after twenty hard stops (part BP-2280)",
+       "children": []
+      },
+      {
+       "content": "Bled the rear line, lever feels firm now",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sourdough starter log",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Sourdough starter log",
+     "children": []
+    },
+    {
+     "content": "February",
+     "children": [
+      {
+       "content": "Fed the starter every twelve hours with equal flour and water",
+       "children": []
+      },
+      {
+       "content": "The loaf collapsed because the dough proofed overnight in a warm kitchen; next time use the cold shelf for at most nine hours (batch SD-3391)",
+       "children": []
+      },
+      {
+       "content": "Switched to a heavier cast iron pot",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "rye bread experiments",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Rye bread experiments",
+     "children": []
+    },
+    {
+     "content": "March",
+     "children": [
+      {
+       "content": "The loaf came out dense because the dough was underproofed in a cold kitchen; next time wait at least four hours on the counter (batch SD-3931)",
+       "children": []
+      },
+      {
+       "content": "Caraway seeds toasted first helped",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "backyard astronomy notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Backyard astronomy notes",
+     "children": []
+    },
+    {
+     "content": "Collimation",
+     "children": [
+      {
+       "content": "Used the Cheshire eyepiece and tweaked the secondary mirror screws until the donut looked symmetric",
+       "children": []
+      },
+      {
+       "content": "Star test on the bright star in the south showed a clean airy disc at 300x (session AS-7702)",
+       "children": []
+      },
+      {
+       "content": "Dew heater batteries last about four hours",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "binocular sessions",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Binocular sessions",
+     "children": []
+    },
+    {
+     "content": "Collimation",
+     "children": [
+      {
+       "content": "Checked the prisms against a distant rooftop, the images merge well",
+       "children": []
+      },
+      {
+       "content": "Star test showed slight coma at the field edge at 20x (session AS-7720)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "household budget 2025",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Household budget 2025",
+     "children": []
+    },
+    {
+     "content": "Insurance",
+     "children": [
+      {
+       "content": "The renter policy renews on the first of November and costs 14 dollars less per month if paid yearly",
+       "children": []
+      },
+      {
+       "content": "Moved the auto policy to the semiannual plan after the quote from Lindqvist Mutual came in 9 percent lower (ref INS-6150)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Utilities average 142 dollars a month",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "household budget 2024",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Household budget 2024",
+     "children": []
+    },
+    {
+     "content": "Insurance",
+     "children": [
+      {
+       "content": "Kept the auto policy on the monthly plan because Harrow Assurance charged a fee for switching (ref INS-6105)",
+       "children": []
+      },
+      {
+       "content": "The renter policy renews in November",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "spanish study notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Spanish study notes",
+     "children": []
+    },
+    {
+     "content": "Grammar",
+     "children": [
+      {
+       "content": "The subjunctive after quiero que is still shaky, drilled forty sentences on Thursday",
+       "children": []
+      },
+      {
+       "content": "Mnemonic for irregular preterite stems: tuv, estuv, anduv, all share the same u pattern (card SP-1184)",
+       "children": []
+      },
+      {
+       "content": "Reading a short story each Sunday",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "french study notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "French study notes",
+     "children": []
+    },
+    {
+     "content": "Grammar",
+     "children": [
+      {
+       "content": "Mnemonic for verbs that take etre in the passe compose: the house of etre list (card FR-1148)",
+       "children": []
+      },
+      {
+       "content": "Dictation practice on Wednesdays",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "workbench build",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Workbench build",
+     "children": []
+    },
+    {
+     "content": "Joinery",
+     "children": [
+      {
+       "content": "Cut the legs from 4x4 ash and let them acclimate for two weeks",
+       "children": []
+      },
+      {
+       "content": "Drawbore pins offset by 1.5 mm pulled the tenons tight without glue; the apron joint closed to a hairline gap (drawing WB-5016)",
+       "children": []
+      },
+      {
+       "content": "Top is three laminated maple boards",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "bookshelf build",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Bookshelf build",
+     "children": []
+    },
+    {
+     "content": "Joinery",
+     "children": [
+      {
+       "content": "Dados cut with a router and a straight edge, fit snugly with a mallet",
+       "children": []
+      },
+      {
+       "content": "Glued the shelf joints and clamped overnight, squeeze out cleaned with a damp rag (drawing WB-5061)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "trail trip planning",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Trail trip planning",
+     "children": []
+    },
+    {
+     "content": "Permits",
+     "children": [
+      {
+       "content": "The overnight quota for the ridge loop opens at 8 am Pacific on the first Monday of March",
+       "children": []
+      },
+      {
+       "content": "Booked the second campsite by phone because the website kept timing out; confirmation number HK-9035 for the weekend of June 21",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Bear canisters can be rented at the ranger station",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "coastal trip planning",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Coastal trip planning",
+     "children": []
+    },
+    {
+     "content": "Permits",
+     "children": [
+      {
+       "content": "Tide tables show a low tide at 6 am, needed for the headland crossing",
+       "children": []
+      },
+      {
+       "content": "Reserved the beach campsite online, confirmation number HK-9053 for the weekend of July 12",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "pet care records",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Pet care records",
+     "children": []
+    },
+    {
+     "content": "Biscuit the beagle",
+     "children": [
+      {
+       "content": "Weight 11.2 kg at the checkup, a little over target",
+       "children": []
+      },
+      {
+       "content": "The vet suspects a grain allergy after the itchy paws returned; trial of a duck and potato diet for eight weeks (visit VT-2467)",
+       "children": []
+      },
+      {
+       "content": "Heartworm tablet due on the 3rd of every month",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "cat care records",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Cat care records",
+     "children": []
+    },
+    {
+     "content": "Pepper the tabby",
+     "children": [
+      {
+       "content": "The vet suspects a thyroid issue after the weight loss; blood test scheduled in two weeks (visit VT-2476)",
+       "children": []
+      },
+      {
+       "content": "Dental cleaning booked for October",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "house maintenance",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "House maintenance",
+     "children": []
+    },
+    {
+     "content": "Heating",
+     "children": [
+      {
+       "content": "Radiators in the upstairs rooms stay cold at the top",
+       "children": []
+      },
+      {
+       "content": "Bled all eight radiators and raised the boiler pressure to 1.4 bar; the upstairs bedrooms now warm up in under an hour (job HM-4120)",
+       "children": []
+      },
+      {
+       "content": "Service visit booked for September",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "cottage maintenance",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Cottage maintenance",
+     "children": []
+    },
+    {
+     "content": "Heating",
+     "children": [
+      {
+       "content": "Bled the two radiators, the pressure gauge stayed at 0.8 bar so topped up with the filling loop (job HM-4102)",
+       "children": []
+      },
+      {
+       "content": "Chimney sweep comes in October",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "half marathon training",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Half marathon training",
+     "children": []
+    },
+    {
+     "content": "Week 9",
+     "children": [
+      {
+       "content": "Long run of 16 km at an easy pace, heart rate stayed under 150",
+       "children": []
+      },
+      {
+       "content": "Left calf tightened at kilometre 12 so switched to run-walk intervals and iced it; physio suggests eccentric heel drops twice a day (log RT-8841)",
+       "children": []
+      },
+      {
+       "content": "Rest day on Friday",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ten kilometre plan",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Ten kilometre plan",
+     "children": []
+    },
+    {
+     "content": "Week 3",
+     "children": [
+      {
+       "content": "Tempo session of 5 km, calf felt fine",
+       "children": []
+      },
+      {
+       "content": "Right hamstring tightened at kilometre 4 so stopped and stretched; physio suggests nordic curls once a day (log RT-8814)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "espresso dialing journal",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Espresso dialing journal",
+     "children": []
+    },
+    {
+     "content": "Beans from the new roaster",
+     "children": [
+      {
+       "content": "Dose 18 g in, 36 g out in 28 seconds tasted sour",
+       "children": []
+      },
+      {
+       "content": "Grinding two steps finer and extending the shot to 32 seconds removed the sourness and brought out the cocoa notes (shot ES-6603)",
+       "children": []
+      },
+      {
+       "content": "Water at 93 degrees",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "filter coffee journal",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Filter coffee journal",
+     "children": []
+    },
+    {
+     "content": "Beans from the market stall",
+     "children": [
+      {
+       "content": "Grinding two steps coarser and shortening the bloom removed the bitterness (brew FC-6630)",
+       "children": []
+      },
+      {
+       "content": "Water at 96 degrees",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "laptop troubleshooting",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Laptop troubleshooting",
+     "children": []
+    },
+    {
+     "content": "Battery drain",
+     "children": [
+      {
+       "content": "Battery went from 100 to 40 percent in two hours while idle",
+       "children": []
+      },
+      {
+       "content": "A browser extension kept the discrete graphics chip awake; disabling hardware acceleration brought idle drain down to 4 percent per hour (ticket LT-3358)",
+       "children": []
+      },
+      {
+       "content": "Replaced the charger cable last month",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "phone troubleshooting",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Phone troubleshooting",
+     "children": []
+    },
+    {
+     "content": "Battery drain",
+     "children": [
+      {
+       "content": "A background sync app kept the radio awake; restricting it brought idle drain down to 2 percent per hour (ticket PH-3385)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "conference trip to Lisbon",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Conference trip to Lisbon",
+     "children": []
+    },
+    {
+     "content": "Logistics",
+     "children": [
+      {
+       "content": "Flights are refundable until 14 days before departure",
+       "children": []
+      },
+      {
+       "content": "The hotel near the venue requires a deposit of 120 euros paid by bank transfer, reference LB-7712, due by the end of April",
+       "children": []
+      },
+      {
+       "content": "Airport train runs every ten minutes",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "conference trip to Vienna",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Conference trip to Vienna",
+     "children": []
+    },
+    {
+     "content": "Logistics",
+     "children": [
+      {
+       "content": "The hotel near the venue needs no deposit, pay on arrival, reference VN-7721",
+       "children": []
+      },
+      {
+       "content": "Flights are not refundable",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "weeknight dinners",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Weeknight dinners",
+     "children": []
+    },
+    {
+     "content": "Chickpea curry",
+     "children": [
+      {
+       "content": "Two cans of chickpeas, one can of coconut milk, a big spoon of curry paste",
+       "children": []
+      },
+      {
+       "content": "Added a spoon of tamarind paste at the end to cut the sweetness; it needed ten extra minutes simmering uncovered (recipe CU-2241)",
+       "children": []
+      },
+      {
+       "content": "Serves four with rice",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "lentil soup notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Lentil soup notes",
+     "children": []
+    },
+    {
+     "content": "Red lentil soup",
+     "children": [
+      {
+       "content": "Added a squeeze of lemon at the end to cut the earthiness; no extra cooking needed (recipe LS-2214)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sleep experiments",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Sleep experiments",
+     "children": []
+    },
+    {
+     "content": "Evening routine",
+     "children": [
+      {
+       "content": "No screens after 21:30 for two weeks",
+       "children": []
+      },
+      {
+       "content": "Moving the last caffeine from 15:00 to 12:00 shortened the time to fall asleep from about 40 minutes to 15, tracked in the wearable app (experiment SL-5509)",
+       "children": []
+      },
+      {
+       "content": "Room temperature at 18 degrees",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "nap experiments",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Nap experiments",
+     "children": []
+    },
+    {
+     "content": "Afternoon routine",
+     "children": [
+      {
+       "content": "Moving the nap from 16:00 to 14:00 shortened grogginess from 30 minutes to 10 (experiment NP-5590)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Mar 14th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Rainy morning, a damp patch showed on the landing ceiling",
+     "children": []
+    },
+    {
+     "content": "Called the roofer",
+     "children": [
+      {
+       "content": "Tiles slipped on the north slope above the chimney; he can come on the 22nd",
+       "children": []
+      },
+      {
+       "content": "Quote is 380 pounds including scaffolding, reference RF-1902",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Dinner with the neighbours",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "Mar 19th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Sunny again",
+     "children": []
+    },
+    {
+     "content": "Quote for the gutters is 220 pounds, reference RF-1920",
+     "children": []
+    },
+    {
+     "content": "Walked by the canal",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "Apr 2nd, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Tax paperwork day",
+     "children": []
+    },
+    {
+     "content": "Phoned the bank about the duplicate charge",
+     "children": [
+      {
+       "content": "Agent confirmed the fee of 35 dollars was posted twice and will be reversed within five working days, case BK-6620",
+       "children": []
+      },
+      {
+       "content": "Asked for a letter by email",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Finished the expense spreadsheet",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "Apr 9th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Checked the statement again",
+     "children": []
+    },
+    {
+     "content": "The refund of 35 dollars arrived, case BK-6602",
+     "children": []
+    },
+    {
+     "content": "Bought stamps",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "May 6th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "First rehearsal with the new conductor",
+     "children": []
+    },
+    {
+     "content": "Seating and parts",
+     "children": [
+      {
+       "content": "Moved from the second tenors to the baritones because the section was short by three voices",
+       "children": []
+      },
+      {
+       "content": "Next concert is the 14th of June at the old mill hall, doors at 19:00 (event CH-3044)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Bought sheet music folders",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "May 13th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Rehearsal ran long",
+     "children": []
+    },
+    {
+     "content": "The charity gig is the 28th of June at the town church, doors at 18:30 (event CH-3404)",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "Jun 10th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Car would not start in the morning",
+     "children": []
+    },
+    {
+     "content": "Diagnosis",
+     "children": [
+      {
+       "content": "Multimeter showed 11.6 volts at the terminals, the battery is nearly flat",
+       "children": []
+      },
+      {
+       "content": "Replaced the battery with a 60 Ah unit from the garage on Elm Street for 118 dollars, receipt AT-9187",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Took the train instead",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "Jul 2nd, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Oil change day",
+     "children": []
+    },
+    {
+     "content": "Replaced the wiper blades at the parts store for 18 dollars, receipt AT-9178",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "Jul 15th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Appointment with Dr Okafor at 10:20",
+     "children": []
+    },
+    {
+     "content": "Results",
+     "children": [
+      {
+       "content": "Blood pressure 128 over 82, advised to cut back on salt and walk 30 minutes daily",
+       "children": []
+      },
+      {
+       "content": "Cholesterol panel normal; follow-up only needed in twelve months (chart MD-4410)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "content": "Picked up the prescription on the way home",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "Aug 20th, 2025",
+   "journal": true,
+   "blocks": [
+    {
+     "content": "Dentist visit",
+     "children": []
+    },
+    {
+     "content": "Cleaning was fine; next checkup in six months (chart MD-4401)",
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "billing service migration",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Billing service migration",
+     "children": []
+    },
+    {
+     "content": "Cutover plan",
+     "children": [
+      {
+       "content": "Freeze writes on the legacy table at 02:00 UTC on Sunday",
+       "children": []
+      },
+      {
+       "content": "Backfill job processes 40 thousand invoices per minute; rollback is a single feature flag called legacy_reads (runbook MG-7058)",
+       "children": []
+      },
+      {
+       "content": "Notify finance before the freeze",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "notification service migration",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Notification service migration",
+     "children": []
+    },
+    {
+     "content": "Cutover plan",
+     "children": [
+      {
+       "content": "Backfill job processes 5 thousand messages per minute; rollback means restoring the snapshot (runbook MG-7085)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "incident reviews",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Incident reviews",
+     "children": []
+    },
+    {
+     "content": "Search outage on the 3rd",
+     "children": [
+      {
+       "content": "Timeline: alerts fired at 14:05, the on-call acknowledged within four minutes",
+       "children": []
+      },
+      {
+       "content": "Root cause was an expired certificate on the internal load balancer; we added a 30 day expiry alert and a calendar reminder (review IR-1187)",
+       "children": []
+      },
+      {
+       "content": "Customer impact: about 20 minutes of failed queries",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "incident reviews archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Incident reviews archive",
+     "children": []
+    },
+    {
+     "content": "Upload outage on the 19th",
+     "children": [
+      {
+       "content": "Root cause was a full disk on the upload worker; we added a disk usage alert at 80 percent (review IR-1178)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "interview loop notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Interview loop notes",
+     "children": []
+    },
+    {
+     "content": "Candidate for the data engineer role",
+     "children": [
+      {
+       "content": "Strong on pipelines, asked good questions about on-call",
+       "children": []
+      },
+      {
+       "content": "Take-home was solved in a clean way but the tests were thin; panel leans toward an offer at level L4 (req HR-2290)",
+       "children": []
+      },
+      {
+       "content": "Reference checks next week",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "interview loop archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Interview loop archive",
+     "children": []
+    },
+    {
+     "content": "Candidate for the designer role",
+     "children": [
+      {
+       "content": "Portfolio was impressive but the case study ran over; panel leans toward an offer at level L3 (req HR-2209)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "pricing research",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Pricing research",
+     "children": []
+    },
+    {
+     "content": "Survey of twelve customers",
+     "children": [
+      {
+       "content": "Most said the annual plan felt fair at 190 dollars",
+       "children": []
+      },
+      {
+       "content": "Three would pay for a team tier if it included single sign-on; the strongest signal was the request for audit exports, mentioned by seven (interview PR-3716)",
+       "children": []
+      },
+      {
+       "content": "Two churned because of the mobile app",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "pricing research archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Pricing research archive",
+     "children": []
+    },
+    {
+     "content": "Survey of eight customers",
+     "children": [
+      {
+       "content": "The strongest signal was the request for offline mode, mentioned by five (interview PR-3761)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "new hire onboarding",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "New hire onboarding",
+     "children": []
+    },
+    {
+     "content": "First week checklist",
+     "children": [
+      {
+       "content": "Laptop shipped by IT, arrives Monday",
+       "children": []
+      },
+      {
+       "content": "Pair with a buddy for the first three days and ship one small fix by Friday; the buddy rota lives in the team calendar (doc ON-8304)",
+       "children": []
+      },
+      {
+       "content": "Access requests go through the portal",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "contractor onboarding",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Contractor onboarding",
+     "children": []
+    },
+    {
+     "content": "First week checklist",
+     "children": [
+      {
+       "content": "Pair with the lead for the first day only and deliver a design note by Friday; the rota is in the wiki (doc ON-8340)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "reading notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Reading notes",
+     "children": []
+    },
+    {
+     "content": "The Salt Roads of Tamsin",
+     "children": [
+      {
+       "content": "A slow first third, but the middle chapters on caravan trade are the best part",
+       "children": []
+      },
+      {
+       "content": "The author argues that the monsoon calendar, not the kings, set the rhythm of the markets; I should reread chapter 7 on the grain ledgers (note BK-0731)",
+       "children": []
+      },
+      {
+       "content": "Rating four out of five",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "reading notes archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Reading notes archive",
+     "children": []
+    },
+    {
+     "content": "The Glass Harbor",
+     "children": [
+      {
+       "content": "The author argues that the tides, not the engineers, set the rhythm of the port; skim chapter 3 on the pilots (note BK-0713)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "podcast notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Podcast notes",
+     "children": []
+    },
+    {
+     "content": "Episode on sleep and memory",
+     "children": [
+      {
+       "content": "The guest is a neuroscientist who studies how naps help consolidation",
+       "children": []
+      },
+      {
+       "content": "Takeaway: a ninety minute nap after studying improved recall of word lists by about a fifth the next day (episode PC-4172)",
+       "children": []
+      },
+      {
+       "content": "Recommended reading list in the show notes",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "podcast notes archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Podcast notes archive",
+     "children": []
+    },
+    {
+     "content": "Episode on exercise and mood",
+     "children": [
+      {
+       "content": "Takeaway: a thirty minute walk after lunch improved reported mood by about a tenth that afternoon (episode PC-4127)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "apartment move",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Apartment move",
+     "children": []
+    },
+    {
+     "content": "Packing",
+     "children": [
+      {
+       "content": "Books go in small boxes, no more than 15 kg each",
+       "children": []
+      },
+      {
+       "content": "Labelled boxes by room and color: blue for the kitchen, green for the study; the fragile mirror is wrapped in the red blanket and rides in the front seat (inventory MV-5527)",
+       "children": []
+      },
+      {
+       "content": "Utilities transfer on the 30th",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "storage unit inventory",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Storage unit inventory",
+     "children": []
+    },
+    {
+     "content": "Shelf B",
+     "children": [
+      {
+       "content": "The fragile lamp is wrapped in the grey blanket and sits on the top shelf (inventory MV-5572)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "compost heap notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Compost heap notes",
+     "children": []
+    },
+    {
+     "content": "Turning schedule",
+     "children": [
+      {
+       "content": "Turned the heap with a fork on Sunday, core temperature 58 degrees",
+       "children": []
+      },
+      {
+       "content": "Added shredded cardboard to fix the sour smell and the slimy layer; the ratio is now about three parts brown to one part green (bin CP-9246)",
+       "children": []
+      },
+      {
+       "content": "Covered with a tarp for the rain",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "worm bin notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Worm bin notes",
+     "children": []
+    },
+    {
+     "content": "Feeding schedule",
+     "children": [
+      {
+       "content": "Added dry leaves to fix the fruit flies; ratio is about two parts bedding to one part scraps (bin CP-9264)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "photography gear notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Photography gear notes",
+     "children": []
+    },
+    {
+     "content": "Lens comparison",
+     "children": [
+      {
+       "content": "The 35 mm prime is sharper wide open than the zoom at the same aperture",
+       "children": []
+      },
+      {
+       "content": "For portraits the 85 mm at f/2 gives creamy backgrounds but needs a stop more light indoors; I decided to rent it for the wedding rather than buy (order PH-6153)",
+       "children": []
+      },
+      {
+       "content": "Filter threads are 62 mm on both",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "video gear notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Video gear notes",
+     "children": []
+    },
+    {
+     "content": "Lens comparison",
+     "children": [
+      {
+       "content": "The 50 mm cine lens has smooth focus ring; decided to buy it for the documentary (order PH-6135)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "swim practice log",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Swim practice log",
+     "children": []
+    },
+    {
+     "content": "Technique drills",
+     "children": [
+      {
+       "content": "Catch-up drill, six lengths",
+       "children": []
+      },
+      {
+       "content": "The coach noticed my right elbow drops during the pull; fingertip drag drill fixed it within three sessions, and the stroke count fell from 22 to 18 per length (drill SW-2071)",
+       "children": []
+      },
+      {
+       "content": "Pool is closed on Mondays",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "open water log",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Open water log",
+     "children": []
+    },
+    {
+     "content": "Sighting drills",
+     "children": [
+      {
+       "content": "Sighting every eighth stroke was too often; every twelfth worked better, stroke count 24 per length (drill SW-2017)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "taxes 2024 prep",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Taxes 2024 prep",
+     "children": []
+    },
+    {
+     "content": "Home office",
+     "children": [
+      {
+       "content": "Measured the office at 9 square metres out of 85 for the home office share",
+       "children": []
+      },
+      {
+       "content": "The accountant said the internet bill can be deducted at 50 percent but not the desk chair bought before the contract started (advice TX-3381)",
+       "children": []
+      },
+      {
+       "content": "Keep receipts for seven years",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "taxes 2023 prep",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Taxes 2023 prep",
+     "children": []
+    },
+    {
+     "content": "Home office",
+     "children": [
+      {
+       "content": "The accountant said the internet bill can be deducted fully but the phone cannot (advice TX-3318)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "garage band notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Garage band notes",
+     "children": []
+    },
+    {
+     "content": "Setlist for the festival",
+     "children": [
+      {
+       "content": "Opening with the fast number to wake up the crowd",
+       "children": []
+      },
+      {
+       "content": "Dropped the ballad because the slot is only 25 minutes; the drummer will count in the closer twice, once for the tempo and once for the key change (plan GB-1306)",
+       "children": []
+      },
+      {
+       "content": "Soundcheck at 15:00",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "garage band archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Garage band archive",
+     "children": []
+    },
+    {
+     "content": "Setlist for the pub night",
+     "children": [
+      {
+       "content": "Kept the ballad because the slot is 60 minutes; the singer opens alone (plan GB-1360)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "houseplant care",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Houseplant care",
+     "children": []
+    },
+    {
+     "content": "Monstera in the hall",
+     "children": [
+      {
+       "content": "Roots circling the pot, leaves yellowing at the edges",
+       "children": []
+      },
+      {
+       "content": "Repotted into a pot two sizes up with chunky bark and perlite mix and watered only after a week; new leaf unfurled by the end of the month (plant HP-7730)",
+       "children": []
+      },
+      {
+       "content": "Moved away from the radiator",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "balcony plants",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Balcony plants",
+     "children": []
+    },
+    {
+     "content": "Lavender in the planter",
+     "children": [
+      {
+       "content": "Repotted into a wider planter with gritty sandy mix and watered immediately; no new growth yet (plant HP-7703)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "home network",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Home network",
+     "children": []
+    },
+    {
+     "content": "Wi-Fi dropouts",
+     "children": [
+      {
+       "content": "Dropouts happen every evening around nine",
+       "children": []
+      },
+      {
+       "content": "The microwave was not the culprit; the neighbour network on the same channel was, and moving the router to channel 11 with a narrower width cut dropouts to zero over a week (case NW-8820)",
+       "children": []
+      },
+      {
+       "content": "Router firmware is current",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "office network",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Office network",
+     "children": []
+    },
+    {
+     "content": "Wi-Fi dropouts",
+     "children": [
+      {
+       "content": "Dropouts correlate with the elevator; moving the access point to the ceiling cut them in half (case NW-8802)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "school admin",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "School admin",
+     "children": []
+    },
+    {
+     "content": "Term dates and forms",
+     "children": [
+      {
+       "content": "Parent evening is on the 12th at 17:30, slots are fifteen minutes",
+       "children": []
+      },
+      {
+       "content": "The permission slip for the museum trip must be signed and returned by Wednesday along with 8 dollars in an envelope (form SC-4408)",
+       "children": []
+      },
+      {
+       "content": "Uniform order closes on the 1st",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "swimming club admin",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Swimming club admin",
+     "children": []
+    },
+    {
+     "content": "Term dates and forms",
+     "children": [
+      {
+       "content": "The consent form for the gala must be signed and returned by Friday along with 12 dollars online (form SC-4480)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "classifier experiments",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Classifier experiments",
+     "children": []
+    },
+    {
+     "content": "Run 14",
+     "children": [
+      {
+       "content": "Validation accuracy 91.2 percent after eight epochs",
+       "children": []
+      },
+      {
+       "content": "Accuracy jumped but it was label leakage: the file name contained the class; after renaming the files and rerunning, the honest accuracy was 84.7 percent (run ML-5141)",
+       "children": []
+      },
+      {
+       "content": "Learning rate 3e-4",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "classifier experiments archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Classifier experiments archive",
+     "children": []
+    },
+    {
+     "content": "Run 9",
+     "children": [
+      {
+       "content": "Accuracy dropped when we added augmentation; with the augmentation removed it was 79.4 percent (run ML-5114)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "wine tasting notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Wine tasting notes",
+     "children": []
+    },
+    {
+     "content": "Dinner party bottles",
+     "children": [
+      {
+       "content": "The Riesling from the Mosel was crisp with lime and wet stone",
+       "children": []
+      },
+      {
+       "content": "The Nebbiolo needed decanting for two hours before the tannins softened; I would pair it with the mushroom risotto next time (bottle WN-6605)",
+       "children": []
+      },
+      {
+       "content": "Corkscrew broke, buy a new one",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "wine tasting archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Wine tasting archive",
+     "children": []
+    },
+    {
+     "content": "Birthday bottles",
+     "children": [
+      {
+       "content": "The Barolo needed decanting for one hour; pair it with the braised beef (bottle WN-6650)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "food bank volunteering",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Food bank volunteering",
+     "children": []
+    },
+    {
+     "content": "Saturday shift",
+     "children": [
+      {
+       "content": "Arrive at 8:30 and sign in at the side door",
+       "children": []
+      },
+      {
+       "content": "The loading dock code changed to 4821 and the freezer log must be filled in every two hours; Imani is the shift lead and keeps the spare keys (roster FB-1903)",
+       "children": []
+      },
+      {
+       "content": "Closed-toe shoes required",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "community garden volunteering",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Community garden volunteering",
+     "children": []
+    },
+    {
+     "content": "Sunday shift",
+     "children": [
+      {
+       "content": "The tool shed code changed to 1284 and the watering log must be filled in every day; Joaquin is the lead (roster FB-1930)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "travel odds and ends",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Travel odds and ends",
+     "children": []
+    },
+    {
+     "content": "Getting to the airport at dawn",
+     "children": [
+      {
+       "content": "The first bus leaves the depot at 5:40, too late for the 7:10 flight",
+       "children": []
+      },
+      {
+       "content": "Pre-booked the shared shuttle for 4:50 at 19 dollars per person; the driver texts when he is outside (booking TV-7284)",
+       "children": []
+      },
+      {
+       "content": "Check in online the night before",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "train travel notes",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Train travel notes",
+     "children": []
+    },
+    {
+     "content": "Getting to the coast",
+     "children": [
+      {
+       "content": "Pre-booked the 9:15 train at 24 dollars per person; seats are reserved by carriage (booking TV-7248)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "neighbourhood matters",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Neighbourhood matters",
+     "children": []
+    },
+    {
+     "content": "Fence dispute",
+     "children": [
+      {
+       "content": "The back fence leans about ten degrees after the storm",
+       "children": []
+      },
+      {
+       "content": "Agreed with the neighbour to split the cost 50/50 and use the local carpenter, who will start after the 20th; the written agreement is in the green folder (case NB-2608)",
+       "children": []
+      },
+      {
+       "content": "Photos of the damage saved in the album",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "neighbourhood archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Neighbourhood archive",
+     "children": []
+    },
+    {
+     "content": "Hedge dispute",
+     "children": [
+      {
+       "content": "Agreed with the neighbour that the hedge is trimmed twice a year at my cost; the note is in the blue folder (case NB-2680)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "side projects",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Side projects",
+     "children": []
+    },
+    {
+     "content": "Flashcard app",
+     "children": [
+      {
+       "content": "Spaced repetition uses a simple doubling interval with a cap of 60 days",
+       "children": []
+      },
+      {
+       "content": "Decided against a server: the app will sync through a shared folder and merge by last-write-wins per card, which keeps the code under 800 lines (decision SP-9014)",
+       "children": []
+      },
+      {
+       "content": "UI sketches are in the drawing app",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "side projects archive",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Side projects archive",
+     "children": []
+    },
+    {
+     "content": "Habit tracker",
+     "children": [
+      {
+       "content": "Decided to add a server so streaks can sync between devices, and merge by event log (decision SP-9041)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "bathroom renovation",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Bathroom renovation",
+     "children": []
+    },
+    {
+     "content": "Plumbing",
+     "children": [
+      {
+       "content": "Shut off the mains and drained the pipes before removing the old basin",
+       "children": []
+      },
+      {
+       "content": "The new mixer tap needed a 15 mm tail adapter and PTFE tape; the plumber said to hand tighten then a quarter turn more, and no sealant on the olive (invoice BR-3395)",
+       "children": []
+      },
+      {
+       "content": "Tiles arrive on Thursday",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "kitchen renovation",
+   "journal": false,
+   "blocks": [
+    {
+     "content": "Kitchen renovation",
+     "children": []
+    },
+    {
+     "content": "Plumbing",
+     "children": [
+      {
+       "content": "The new dishwasher needed a 3/4 inch valve and a drain hose clip; the plumber said to use a clamp not tape (invoice BR-3359)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
