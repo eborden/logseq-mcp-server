@@ -12,6 +12,11 @@
 //!    are reused), embeds the rest in one pooled request set per batch, and replaces the page in one transaction.
 //! 5. Removes the pages the graph no longer has, and records when the pass finished.
 //!
+//! **The graph is checked before anything is written from it.** The listing's page ids are used for the whole pass, so a batch asks
+//! LogSeq which graph is open (`getCurrentGraph`) after it fetched the blocks and before it embeds or writes anything, and the removals
+//! ask once more. A graph switched mid-pass stops the pass with nothing of the other graph in the index. What this does not see: a
+//! LogSeq re-index of the same graph, which renumbers the ids under the pass (the next pass finds the pages again by uuid and signal).
+//!
 //! **Every step can fail after the one before it succeeded**, and a second server may be doing the same. So:
 //! - A page is written whole or not at all ([`IndexWriter::replace_page`]), and the same record twice leaves the same state, so a
 //!   pass that is killed anywhere and run again ends where an uninterrupted one would, with no chunk twice.
@@ -167,6 +172,8 @@ pub enum Stop {
     NoAnswer(&'static str),
     /// The graph has more pages than a pass lists, or a listing has more than it may.
     TooMany(&'static str),
+    /// LogSeq listed no pages while the index holds some. The index is left alone: `[]` is what LogSeq answers while it loads or re-indexes.
+    EmptyListing,
     Store(StoreError),
     /// The embedder failed past the retries, [`Settings::max_consecutive_failures`] batches in a row.
     Embedder(EmbedError),
@@ -178,7 +185,8 @@ impl Stop {
     /// The reason the status carries.
     pub fn unavailable(&self) -> Unavailable {
         match self {
-            Stop::Logseq(_) | Stop::Response(_) | Stop::NoAnswer(_) | Stop::TooMany(_) => Unavailable::LogSeq,
+            Stop::Logseq(_) | Stop::Response(_) | Stop::NoAnswer(_) | Stop::EmptyListing => Unavailable::LogSeq,
+            Stop::TooMany(_) => Unavailable::TooManyPages,
             Stop::Store(StoreError::LeaseLost | StoreError::FileGone | StoreError::LeaseHeld) => Unavailable::WriterStopped,
             Stop::Store(_) => Unavailable::Index,
             Stop::Embedder(_) => Unavailable::Embedder,
@@ -195,6 +203,7 @@ impl std::fmt::Display for Stop {
             Stop::Response(error) => write!(f, "LogSeq answered {} in a shape this server can't read ({}: {})", error.method, error.path, error.problem),
             Stop::NoAnswer(what) => write!(f, "LogSeq gave no answer to the query for {what} (no graph open, or a re-index in progress)"),
             Stop::TooMany(what) => write!(f, "{what}"),
+            Stop::EmptyListing => f.write_str("LogSeq listed no pages while the index holds some, so the index was left alone (a graph that is loading or re-indexing answers an empty list); delete the index file to empty it"),
             Stop::Store(error) => write!(f, "{error}"),
             Stop::Embedder(error) => write!(f, "{error}"),
             Stop::GraphChanged => f.write_str("LogSeq switched to another graph during the pass"),
@@ -310,6 +319,9 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         report.pages_listed = listing.len() as u64;
         self.status.update(|s| s.pages_total = Some(listing.len() as u64));
         let stored: HashMap<PageUuid, PageEntry> = self.stored_pages().await?;
+        if listing.is_empty() && !stored.is_empty() {
+            return Err(Stop::EmptyListing);
+        }
 
         let listed: HashSet<&PageUuid> = listing.iter().map(|pending| &pending.page.uuid).collect();
         let stale: Vec<PageUuid> = {
@@ -348,7 +360,8 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             }
         }
 
-        if report.pages_written > 0 || !stale.is_empty() {
+        // Every batch checked the graph before it wrote. The removals are the other step that acts on the listing's say-so.
+        if !stale.is_empty() {
             self.same_graph().await?;
         }
         for page in stale {
@@ -454,17 +467,25 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         for pending in batch {
             let rows = by_page.remove(&(pending.page.id.get() as i64)).unwrap_or_default();
             let hash = outline::content_hash(&pending.page.title, &rows);
+            // A page with a file and no blocks is told by its content too: LogSeq may know the file's time before it has parsed the blocks,
+            // and recording the file's signal then would skip the page until its file changed again.
+            let signal = if rows.is_empty() { None } else { pending.signal.clone() };
             // A page told by its content is unchanged when its stored hash is this one (a page missing a chunk stores another).
-            if pending.signal.is_none() && stored.get(&pending.page.uuid).is_some_and(|entry| entry.signal.as_str().is_empty() && entry.content_hash == hash) {
+            if signal.is_none() && stored.get(&pending.page.uuid).is_some_and(|entry| entry.signal.as_str().is_empty() && entry.content_hash == hash) {
                 report.pages_unchanged += 1;
                 continue;
             }
             let page = outline::page_of(&pending.page.title, pending.page.is_journal, rows);
             let chunks: Vec<(BlockUuid, ContentHash, String)> = chunk_page(&page).into_iter().map(|chunk: chunker::Chunk| (chunk.block_uuid, hash_text(&chunk.text), chunk.text)).collect();
             drop(page);
-            works.push(Work { page: pending.page.clone(), signal: pending.signal.clone(), hash, chunks });
+            works.push(Work { page: pending.page.clone(), signal, hash, chunks });
         }
         tokio::task::yield_now().await;
+        if works.is_empty() {
+            return Ok(None);
+        }
+        // The blocks came by the listing's ids. Before anything of them is embedded or written, make sure they are the graph's the index is for.
+        self.same_graph().await?;
 
         // What the index already holds, and what is left to embed, by key.
         let mut keys: Vec<Key> = Vec::new();
@@ -517,6 +538,11 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
                             }
                         }
                         if own.is_empty() {
+                            continue;
+                        }
+                        if *consecutive >= self.settings.max_consecutive_failures {
+                            // The pass is about to stop: don't spend the retry budget of the rest of the batch on a dead endpoint.
+                            deferred.insert(work.page.uuid.clone());
                             continue;
                         }
                         let texts: Vec<String> = own.iter().map(|(_, text)| text.clone()).collect();
