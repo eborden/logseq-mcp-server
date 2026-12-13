@@ -99,6 +99,8 @@ struct Index {
     dir: PathBuf,
     path: IndexPath,
     status: Arc<StatusCell>,
+    pages: u64,
+    chunks: u64,
 }
 
 impl Drop for Index {
@@ -144,20 +146,32 @@ async fn index_of(blocks: &[(i64, i64, &str)], graph: &str) -> Index {
     }
     writer.mark_reconciled().unwrap();
     drop(writer);
-    let status = Arc::new(StatusCell::new());
-    status.publish_site(IndexSite { path: path.clone(), graph: GraphId::parse(graph).unwrap() });
-    let (indexed, chunks) = (pages.len() as u64, blocks.len() as u64);
-    status.update(|s| {
-        s.state = State::Idle;
-        s.pages_total = Some(indexed);
-        s.pages_indexed = indexed;
-        s.chunks = chunks;
-        s.last_pass = Some(PassEnd::Finished);
-    });
-    Index { dir, path, status }
+    let (pages, chunks) = (pages.len() as u64, blocks.len() as u64);
+    let mut index = Index { dir, path, status: Arc::new(StatusCell::new()), pages, chunks };
+    index.status = index.staged_for(graph, |_| {});
+    index
 }
 
 impl Index {
+    /// A status a pass that finished leaves, changed by `change`, with the index placed as the reconciler of `graph` would place it.
+    fn staged_for(&self, graph: &str, change: impl FnOnce(&mut logseq_mcp_server::semantic::status::IndexStatus)) -> Arc<StatusCell> {
+        let site = IndexSite { path: self.path.clone(), graph: GraphId::parse(graph).unwrap() };
+        let (pages, chunks) = (self.pages, self.chunks);
+        Arc::new(StatusCell::staged(Some(site), |s| {
+            s.state = State::Idle;
+            s.pages_total = Some(pages);
+            s.pages_indexed = pages;
+            s.chunks = chunks;
+            s.last_pass = Some(PassEnd::Finished);
+            change(s);
+        }))
+    }
+
+    /// A search whose status the reconciler would have left changed by `change`.
+    fn search_staged(&self, change: impl FnOnce(&mut logseq_mcp_server::semantic::status::IndexStatus)) -> SemanticSearch {
+        SemanticSearch::with_embedder(self.staged_for("graph alpha", change), fake())
+    }
+
     fn search(&self) -> SemanticSearch {
         SemanticSearch::with_embedder(Arc::clone(&self.status), fake())
     }
@@ -341,12 +355,11 @@ async fn a_ranking_over_the_cap_says_how_many_chunks_it_ranks() {
 async fn a_partial_index_still_ranks_and_says_how_much_of_the_graph_it_holds() {
     let logseq = logseq_holding(&main_graph()).await;
     let index = main_index().await;
-    index.status.update(|s| {
+    let search = index.search_staged(|s| {
         s.state = State::Indexing;
         s.pages_total = Some(12);
         s.pages_indexed = 3;
     });
-    let search = index.search();
     let (results, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
     assert_eq!(results.len(), 5, "what is indexed is ranked");
     let partial = warning(&meta, "index_partial");
@@ -359,11 +372,10 @@ async fn a_partial_index_still_ranks_and_says_how_much_of_the_graph_it_holds() {
 async fn a_pass_that_stopped_is_read_from_the_status_and_its_reason_is_in_the_warning() {
     let logseq = logseq_holding(&main_graph()).await;
     let index = main_index().await;
-    index.status.update(|s| {
+    let search = index.search_staged(|s| {
         s.pages_total = Some(9);
         s.last_pass = Some(PassEnd::Stopped(Unavailable::Embedder));
     });
-    let search = index.search();
     let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
     let message = warning(&meta, "index_partial")["message"].as_str().unwrap().to_owned();
     assert!(message.contains("The last indexing pass stopped: the embedding endpoint did not answer in a way this server can use"), "{message}");
@@ -418,12 +430,11 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
         (Unavailable::Embedder, "the embedding endpoint did not answer in a way this server can use", "starts the embedding server"),
         (Unavailable::LogSeq, "LogSeq did not answer in a way this server can use", "opens LogSeq"),
         (Unavailable::GraphUnknown, "LogSeq reports no open graph with a directory, so the index can't be kept out of it", "opens a graph"),
-        (Unavailable::TooManyPages, "the graph has more pages than the semantic index holds, so it is not indexed", "Narrow with"),
+        (Unavailable::TooManyPages, "the graph has more pages than the semantic index holds, so it is not indexed", "helps the literal search that ran instead"),
         (Unavailable::Index, "the semantic index file can't be opened", "moves the config file"),
         (Unavailable::WriterStopped, "the index writer stopped (its lease or its file was lost)", "restarts the server"),
     ];
     let secret = "http://user:hunter2@203.0.113.9:11434";
-    let status = Arc::new(StatusCell::new());
     let config = SemanticConfig {
         endpoint: secret.to_owned(),
         model: "made-up-model".to_owned(),
@@ -434,9 +445,8 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
         request_timeout: Duration::from_secs(5),
         connect_timeout: Duration::from_secs(1),
     };
-    let search = SemanticSearch::new(config, Arc::clone(&status));
     for (reason, text, next) in reasons {
-        status.update(|s| s.state = State::Unavailable(reason));
+        let search = SemanticSearch::new(config.clone(), Arc::new(StatusCell::staged(None, |s| s.state = State::Unavailable(reason))));
         // every call, not the first only
         for _ in 0..2 {
             let (results, message) = fell_back(&logseq, Some(&search)).await;
@@ -452,11 +462,10 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
 #[tokio::test]
 async fn a_pass_that_stopped_is_said_in_the_fallback_too() {
     let logseq = logseq_holding(&main_graph()).await;
-    let status = Arc::new(StatusCell::new());
-    status.update(|s| {
+    let status = Arc::new(StatusCell::staged(None, |s| {
         s.state = State::Unavailable(Unavailable::Index);
         s.last_pass = Some(PassEnd::Stopped(Unavailable::LogSeq));
-    });
+    }));
     let search = SemanticSearch::with_embedder(status, fake());
     let (_, message) = fell_back(&logseq, Some(&search)).await;
     assert!(message.contains("The last indexing pass stopped: LogSeq did not answer in a way this server can use. It is finished on the next server start."), "{message}");
@@ -569,8 +578,8 @@ async fn an_index_that_is_missing_built_for_another_graph_or_model_empty_or_unre
 
     // Built for another graph: its vectors are not used, and the message says what differs and not the graph's name.
     let other = index_of(&[(1, 5, "the importer crashes on large files")], "graph beta").await;
-    other.status.publish_site(IndexSite { path: other.path.clone(), graph: GraphId::parse("graph alpha").unwrap() });
-    let (_, message) = fell_back(&logseq, Some(&other.search())).await;
+    let other_search = SemanticSearch::with_embedder(other.staged_for("graph alpha", |_| {}), fake());
+    let (_, message) = fell_back(&logseq, Some(&other_search)).await;
     assert!(message.starts_with("The semantic index was built for another graph, so its vectors can't be compared with this query"), "{message}");
     assert!(!message.contains("beta") && !message.contains("alpha"), "{message}");
 
@@ -589,7 +598,9 @@ async fn an_index_that_is_missing_built_for_another_graph_or_model_empty_or_unre
     let broken = main_index().await;
     std::fs::write(broken.path.as_path(), b"this is not a database at all, and long enough to be read as a header").unwrap();
     let (_, message) = fell_back(&logseq, Some(&broken.search())).await;
-    assert!(message.starts_with("The semantic index can't be read") && message.contains("Deleting the index file"), "{message}");
+    assert!(message.starts_with("The semantic index can't be read"), "{message}");
+    // A file that is not a database is somebody's: the store refuses to empty it, so the advice is never to delete it
+    assert!(message.contains("is never deleted or emptied by it") && message.contains("moves the config file") && !message.contains("Deleting"), "{message}");
 }
 
 #[tokio::test]
@@ -729,4 +740,94 @@ async fn a_cursor_of_a_fallback_listing_pages_the_literal_list_and_a_ranked_curs
     assert_eq!(codes(&meta)[0], "semantic_unavailable", "every page of a literal fallback says so");
     let error = call(&logseq, &snapshots, None, json!({"cursor": cursor_of(&meta), "query": "other"})).await.unwrap_err();
     assert!(error.to_string().contains("query"), "{error}");
+}
+
+// ---- filters and blocks that do not anchor a chunk (BR-0006) ----
+
+/// The main graph and two `doing` blocks (101, 102) the index does not have.
+fn graph_with_blocks_the_index_lacks() -> Graph {
+    let graph = main_graph();
+    graph.lock().unwrap().push(block(101, 8, "the importer crashes in a nested block", true));
+    graph.lock().unwrap().push(block(102, 8, "importer crashes on startup", true));
+    graph
+}
+
+#[tokio::test]
+async fn filters_that_leave_blocks_with_no_chunk_of_their_own_are_searched_literally_and_say_so_never_an_empty_list() {
+    // The index has blocks 1 to 5. The filter leaves 101 and 102, which anchor no chunk of it (a block inside a larger chunk, a page not
+    // indexed yet, or another graph open in LogSeq): a ranking of them is empty, and an empty list with no warning would read as "no match".
+    let graph = graph_of(vec![block(101, 8, "the importer crashes in a nested block", true), block(102, 8, "importer crashes on startup", true)]);
+    let logseq = logseq_holding(&graph).await;
+    let index = main_index().await;
+    let search = index.search();
+    let (results, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes", "property": "status", "value": "doing"})).await.unwrap();
+    assert_eq!(ids(&results).len(), 2, "the blocks the filters match are listed, by the literal search");
+    assert!(meta.get("ranking").is_none(), "a literal result is not said to be ranked");
+    let message = warning(&meta, "semantic_unavailable")["message"].as_str().unwrap().to_owned();
+    assert!(message.starts_with("None of the 2 blocks the filters match has a chunk of its own in the semantic index"), "{message}");
+    assert!(message.contains("another graph open in LogSeq") && message.contains("`query` was searched literally as the exact phrase instead") && message.contains("use `text` with the same filters"), "{message}");
+    assert!(!meta.to_string().contains("No match"), "{meta}");
+    assert_eq!(methods(&logseq).len(), 2, "the filtered list that left nothing to rank, and the literal search that lists them");
+}
+
+#[tokio::test]
+async fn a_filtered_ranking_that_leaves_some_matching_blocks_out_counts_them_in_a_warning() {
+    // 2, 3 and 5 are `doing` and in the index; 101 and 102 are `doing` and are not
+    let graph = graph_with_blocks_the_index_lacks();
+    let logseq = logseq_holding(&graph).await;
+    let index = main_index().await;
+    let search = index.search();
+    let (results, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes on files", "property": "status", "value": "doing"})).await.unwrap();
+    let expected = ranked(&index, "importer crashes on files", Some(&[2, 3, 5])).await;
+    assert_eq!(ids(&results), expected.iter().map(|id| uuid(*id)).collect::<Vec<_>>());
+    assert_eq!((meta["ranking"]["ranked"].clone(), meta["ranking"]["candidates"].clone()), (json!(3), json!(5)));
+    let message = warning(&meta, "blocks_not_ranked")["message"].as_str().unwrap().to_owned();
+    assert!(message.starts_with("2 of the 5 blocks the filters match are not listed"), "{message}");
+    assert!(message.contains("use `text` with the same filters"), "{message}");
+    assert_eq!(methods(&logseq).len(), 1, "no call beyond the filtered list");
+}
+
+#[tokio::test]
+async fn filters_over_a_graph_the_index_was_not_built_for_are_not_ranked_and_say_which_graph_may_be_open() {
+    // The index is of another graph than the one LogSeq has open: nothing the filters leave is in it
+    let other_graph = graph_of((201..=203).map(|id| block(id, 9, "the importer crashes in another graph", true)).collect());
+    let logseq = logseq_holding(&other_graph).await;
+    let index = main_index().await;
+    let (results, meta) = call(&logseq, &snapshots(), Some(&index.search()), json!({"query": "importer crashes", "property": "status", "value": "doing"})).await.unwrap();
+    assert_eq!(results.len(), 3);
+    assert!(warning(&meta, "semantic_unavailable")["message"].as_str().unwrap().contains("a graph the index was not built for"), "{meta}");
+}
+
+// ---- a cursor whose list can not be read again as it was ----
+
+#[tokio::test]
+async fn a_cursor_of_a_ranked_list_whose_rebuild_is_literal_starts_the_new_list_from_the_top_and_says_the_kind_changed() {
+    let (blocks, graph) = thirty();
+    let logseq = logseq_holding(&graph).await;
+    let index = thirty_index(&blocks).await;
+    let search = index.search();
+    let (first, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "shared topic", "limit": 12})).await.unwrap();
+    assert_eq!(first.len(), 12);
+    // The snapshot is gone and the embedder is not there now: the list is rebuilt literally (newest first, a different order)
+    let (second, meta) = call(&logseq, &snapshots(), None, json!({"cursor": cursor_of(&meta)})).await.unwrap();
+    assert_eq!(ids(&second)[0], uuid(30), "the literal list from its top, not at the place the ranked anchor had");
+    let stale = warning(&meta, "cursor_stale")["message"].as_str().unwrap().to_owned();
+    assert!(stale.contains("was ranked by meaning") && stale.contains("now searched literally") && stale.contains("starts from the top"), "{stale}");
+    assert!(codes(&meta).contains(&"semantic_unavailable".to_owned()), "the literal list says why too: {meta}");
+}
+
+#[tokio::test]
+async fn a_cursor_of_a_literal_list_whose_rebuild_is_ranked_starts_the_new_list_from_the_top_and_says_the_kind_changed() {
+    let (blocks, graph) = thirty();
+    let logseq = logseq_holding(&graph).await;
+    let index = thirty_index(&blocks).await;
+    let search = index.search();
+    let (first, meta) = call(&logseq, &snapshots(), None, json!({"query": "shared topic", "limit": 12})).await.unwrap();
+    assert_eq!(ids(&first)[0], uuid(30));
+    // The snapshot is gone and the embedder is back: the list is ranked now
+    let (second, meta) = call(&logseq, &snapshots(), Some(&search), json!({"cursor": cursor_of(&meta)})).await.unwrap();
+    let expected = ranked(&index, "shared topic", None).await;
+    assert_eq!(ids(&second)[..12], expected[..12].iter().map(|id| uuid(*id)).collect::<Vec<_>>()[..], "the ranked list from its top");
+    let stale = warning(&meta, "cursor_stale")["message"].as_str().unwrap().to_owned();
+    assert!(stale.contains("was searched literally") && stale.contains("now ranked by meaning"), "{stale}");
 }

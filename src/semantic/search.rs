@@ -54,6 +54,8 @@ pub const PARTIAL_CODE: &str = "index_partial";
 pub const LIMITED_CODE: &str = "ranking_limited";
 /// The code of the warning on a ranking whose hits include blocks the graph no longer has.
 pub const STALE_INDEX_CODE: &str = "index_stale";
+/// The code of the warning on a filtered ranking that lists fewer blocks than the filters match.
+pub const NOT_RANKED_CODE: &str = "blocks_not_ranked";
 
 /// Where the embedder of a query comes from.
 enum Source {
@@ -193,6 +195,8 @@ pub enum Cause {
     IndexUnreadable(StoreError),
     /// The filters match more blocks than a ranking can be limited to.
     TooManyCandidates(usize),
+    /// The filters match this many blocks and none of them anchors a chunk of the index.
+    NoRankableBlocks(usize),
 }
 
 /// A search by meaning that can't run, and everything its warning says. Never an error of the call (BR-0003 is about the graph, which is still
@@ -237,6 +241,9 @@ impl Fallback {
             Cause::TooManyCandidates(count) => format!(
                 "The filters match {count} blocks, more than the {MAX_CANDIDATE_BLOCKS} a ranking can cover"
             ),
+            Cause::NoRankableBlocks(count) => format!(
+                "None of the {count} blocks the filters match has a chunk of its own in the semantic index (a block inside a larger indexed chunk, a block on a page not indexed yet, or a graph the index was not built for, such as another graph open in LogSeq)"
+            ),
         };
         let next = match &self.cause {
             Cause::NotConfigured => "To search by meaning the user adds a `semantic` section to the config file (the \"Semantic search\" section of the configuration docs, and Ollama or a compatible embedder running on this machine), then restarts the server.",
@@ -245,7 +252,7 @@ impl Fallback {
             Cause::Unavailable(Unavailable::Embedder) => "The user starts the embedding server and pulls the model named in `semantic.model`, then restarts the server; the index is kept.",
             Cause::Unavailable(Unavailable::LogSeq) => "The user opens LogSeq with its HTTP API on, then restarts the server.",
             Cause::Unavailable(Unavailable::GraphUnknown) => "The user opens a graph in LogSeq, then restarts the server.",
-            Cause::Unavailable(Unavailable::TooManyPages) => "Narrow with `page`, `links_to` or a period, and try shorter keywords.",
+            Cause::Unavailable(Unavailable::TooManyPages) => "This graph has more pages than the index holds, so it is not ranked at all here. Narrowing with `page`, `links_to` or a period helps the literal search that ran instead, and a shorter phrase finds more of it.",
             Cause::Unavailable(Unavailable::Index) => "The user moves the config file out of the repository or the graph (the index is kept next to it), then restarts the server.",
             Cause::Unavailable(Unavailable::WriterStopped) => "The user restarts the server, which builds the index again.",
             Cause::Embedder(EmbedError::Permanent(_)) => "The user checks that `semantic.model` names an embedding model the endpoint has.",
@@ -255,8 +262,10 @@ impl Fallback {
             Cause::IndexMismatch(_) => "The server builds it again for the current setup; try again after that.",
             Cause::IndexEmpty => "The server is building it in the background; try again later.",
             Cause::IndexUnreadable(StoreError::Busy | StoreError::Timeout) => "It is busy; try `query` again in a moment.",
+            Cause::IndexUnreadable(StoreError::NotAnIndex) => "The file at the index path, next to the config file, is not this server's index and is never deleted or emptied by it. The user looks at what it is, and moves the config file (or the file) so the index gets its own path, then restarts the server.",
             Cause::IndexUnreadable(_) => "Deleting the index file next to the config file, then restarting the server, builds it again.",
             Cause::TooManyCandidates(_) => "Narrow with `page`, `links_to` or a period to rank them.",
+            Cause::NoRankableBlocks(_) => "To list every match, use `text` with the same filters. The index is kept up to date in the background; try `query` again after the next server start.",
         };
         let mut message = format!("{what}. `query` was searched literally as the exact phrase instead, so synonyms and related words are not found. {next}");
         if let Some(PassEnd::Stopped(reason)) = self.status.last_pass {

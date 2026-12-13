@@ -49,7 +49,7 @@ use crate::entity::{id_of, page_display_name};
 use crate::errors::{InvalidParameter, ToolError};
 use crate::meta::{ResultMeta, ResultWarning};
 use crate::pages_by_ids::pages_by_ids;
-use crate::paging::{Cut, PagedCut, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
+use crate::paging::{Cut, PagedCut, STALE_CODE, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::period::{Period, Selection, resolve_period};
 use crate::property::{PropertyFilter, property_filter};
 use crate::resolve::RETRY_ADVICE;
@@ -290,11 +290,16 @@ struct Resume {
     anchor: i64,
     /// The token as sent, for a refusal
     token: String,
+    /// The list the cursor came from was ranked by relevance (#789). A list rebuilt after its snapshot is gone may be of the other kind
+    /// (the embedder is down now, say), and then the anchor and the position mean nothing in it.
+    ranked: bool,
 }
 
 impl Resume {
     fn read(token: &str) -> Result<(Args, Resume), InvalidParameter> {
-        let cursor = decode(token, NAME)?;
+        let mut cursor = decode(token, NAME)?;
+        // Not an argument: what kind of list the page before was read from, put in the token by `next_cursor`'s caller
+        let ranked = cursor.args.remove(RANKED_KEY) == Some(Value::Bool(true));
         let Position::Index { at } = cursor.position else {
             return Err(invalid(token, NAME, "this is not a cursor of this tool: its position is not one hit"));
         };
@@ -304,7 +309,7 @@ impl Resume {
         // The arguments the token holds are read as any call's are. A cursor holds none of its own
         let args = parse_args::<Args>(Some(&cursor.args)).ok().filter(|args| args.cursor.is_none());
         let args = args.ok_or_else(|| invalid(token, NAME, "its arguments are not ones this tool takes"))?;
-        Ok((args, Resume { cursor, at, anchor, token: token.to_owned() }))
+        Ok((args, Resume { cursor, at, anchor, token: token.to_owned(), ranked }))
     }
 
     /// A token whose arguments no longer make a search: the same refusal as one that doesn't parse.
@@ -312,6 +317,9 @@ impl Resume {
         invalid(&self.token, NAME, reason)
     }
 }
+
+/// The key a cursor holds beside the arguments when its list was ranked by relevance. It is not part of the snapshot's identity.
+const RANKED_KEY: &str = "ranked";
 
 /// The arguments of a search as a cursor carries them: what the call asked, with a `last_n` or a preset as the dates it
 /// meant, so a page read again after midnight reads the same days (ADR-0038). Read again by [`Args`].
@@ -378,6 +386,15 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snaps
     call_with(client, tips_enabled, clock, snapshots, None, arguments).await
 }
 
+/// What the next cursor carries as arguments: the list's own, and whether it was ranked.
+fn token_args(stored: &Map<String, Value>, ranked: bool) -> Map<String, Value> {
+    let mut args = stored.clone();
+    if ranked {
+        args.insert(RANKED_KEY.to_owned(), Value::Bool(true));
+    }
+    args
+}
+
 /// [`call`] with semantic search (#789): a `query` is ranked by meaning when `semantic` can do it, and is searched literally, with a warning
 /// that says why, when it can't (`None` is a server with no `semantic` section).
 pub async fn call_with(
@@ -413,8 +430,21 @@ pub async fn call_with(
     };
 
     let total = matches.len();
+    let ranked_now = listing.ranking.is_some();
+    // A list built again for a cursor can be of the other kind than the one the cursor came from (ranked, then the embedder is down, or the
+    // reverse): its order is another, so the cursor's anchor and position say nothing about it. It starts from the top, and says so.
+    let kind_changed = resume.as_ref().is_some_and(|resume| !served.hit && resume.ranked != ranked_now);
+    let mut notes = listing.notes.clone();
+    if kind_changed {
+        let (was, now) = if ranked_now { ("searched literally, newest first", "ranked by meaning") } else { ("ranked by meaning", "searched literally, newest first") };
+        notes.warnings.push(ResultWarning::new(
+            STALE_CODE,
+            format!("The list this cursor came from was {was}, and it is now {now} (the setup for searching by meaning changed between the pages, so the list could not be read from memory). It is another list in another order, so this page starts from the top of it: some hits may repeat. Call again without the cursor for a fresh list."),
+        ));
+    }
     let (start, stale) = match &resume {
         None => (0, None),
+        Some(_) if kind_changed => (0, None),
         Some(resume) => {
             // The list is newest first, so the hits after the anchor are the first ones with a lower id: found by key,
             // which holds when the list gained a newer hit, or lost the anchor itself, since the last page
@@ -437,7 +467,7 @@ pub async fn call_with(
     let view = View {
         anchors: matches[start..start + reach].iter().map(block_id).collect(),
         results,
-        notes: listing.notes.clone(),
+        notes,
         first_page,
         stale,
         start,
@@ -450,7 +480,7 @@ pub async fn call_with(
         text: listing.searched_text.clone(),
         ranking: listing.ranking.clone(),
         tips_enabled,
-        token: Some(Token { args: stored.clone(), key: served.key }),
+        token: Some(Token { args: token_args(&stored, ranked_now), key: served.key }),
     };
     let page = page_of(total, start, page_size, |kept| view.size(kept));
     // A list that fits one page needs no snapshot, and a hit is kept already
