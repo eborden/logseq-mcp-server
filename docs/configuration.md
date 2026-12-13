@@ -16,9 +16,9 @@ The server reads one config file, `~/.logseq-mcp/config.json`, once at startup. 
 | `timeoutMs` | `30000` | How long each LogSeq API call may take before it fails with a timeout error. A whole number of milliseconds from 1 to 2147483647. The limit applies per call, not per tool run |
 | `tips` | `true` | Whether four tools (`find_blocks`, `get_page`, `explore_timeline`, `find_pages`) add a trailing `meta.tips` block suggesting a next call. Set `false` to drop them |
 
-## Semantic search (opt-in, not yet used by any tool)
+## Semantic search (opt-in, no tool uses the index yet)
 
-An optional `semantic` section names an embedding endpoint you run yourself (an Ollama-compatible `/api/embed`). With no section, semantic search is off and nothing about the server changes. Today the server only checks the section at startup; the tools that use it come later (plan #781).
+An optional `semantic` section names an embedding endpoint you run yourself (an Ollama-compatible `/api/embed`). With no section, semantic search is off and nothing about the server changes: no task, no file and no call. With one, the server builds and keeps an index of your graph in the background from every boot (#788, below); the tool that ranks by it comes later (plan #781).
 
 ```json
 {
@@ -35,13 +35,25 @@ Semantic settings are read from the config file only, not from environment varia
 
 | Setting | Default | What it does |
 |---|---|---|
-| `semantic.endpoint` | none, required | The endpoint's base URL, checked as `apiUrl` is. The embedder then accepts only plain `http` to `localhost` or a loopback address: this build has no TLS and the endpoint receives your text, so any other endpoint is refused when the embedder starts. That check runs when the embedder is built, not when the config loads, so a non-loopback or `https` endpoint passes config validation today. The background reconciler (#788) will report it at server startup, naming `semantic.endpoint` |
+| `semantic.endpoint` | none, required | The endpoint's base URL, checked as `apiUrl` is. The embedder then accepts only plain `http` to `localhost` or a loopback address: this build has no TLS and the endpoint receives your text, so any other endpoint is refused when the embedder starts. That check runs when the embedder is built, not when the config loads, so a non-loopback or `https` endpoint passes config validation. The server checks it at boot, before any request: it writes one line to stderr naming `semantic.endpoint` (never its value, which may carry a password), starts no indexing, and serves every tool as it does without the section |
 | `semantic.model` | none, required | The embedding model's name, as the endpoint knows it. A non-empty string without control characters |
 | `semantic.dimension` | learned from the first answer | The length of the model's vectors, a whole number from 1 to 65536, if you want it checked |
 | `semantic.queryPrefix`, `semantic.documentPrefix` | none | Text put before a query or a document when it is embedded, for models that expect one. At most 256 characters each |
 | `semantic.batchSize` | `32` | The most texts in one embedding request, from 1 to 256 |
 | `semantic.requestTimeoutMs` | `60000` | How long one embedding request may take in all, as `timeoutMs` is checked |
 | `semantic.connectTimeoutMs` | `2000` | How long opening the connection may take, as `timeoutMs` is checked |
+
+### What the server does at boot (the background reconciler, #788)
+
+With a `semantic` section the server, after the MCP handshake (so it never delays it), starts one background task. Nothing it does is written to stdout, and a failure of any step leaves every tool working as before.
+
+- **Where the index is:** `semantic-index.sqlite` next to the config file (so `LOGSEQ_MCP_CONFIG` moves it too). It holds text from your graph, so it is created readable by you only, and never inside the graph directory or inside the repository the server was started from. If the config file is in either, the index is not made and one line on stderr says so. (If your home directory is itself a git repository and the server is started from it, the default config directory is inside that repository: start the server from another directory, or keep the config file elsewhere with `LOGSEQ_MCP_CONFIG`.)
+- **Delete it any time.** It is a cache: the server is slower without it and still right, and the next boot builds it again. A writer that finds its file deleted stops, says so on stderr, and one more pass builds it again from the start. A changed model, model digest, dimension, prefix, graph or chunking rule rebuilds it too.
+- **One writer.** If another server process is keeping the index (it holds a lease of 30 seconds, renewed while it works), this one only reads it.
+- **What it asks of LogSeq.** One call lists every page with the last-modified time of its file; one lists the pages that have text; one more per 200 pages that have text and no file (the journal of today, once something is typed in it). A page is read again only when that time changed (or, with no file, when its text did), in queries of 20 pages with a pause of 250 ms between them. A boot with nothing changed makes three calls and sends nothing to the model. `:block/updated-at` is not used: it does not follow edits.
+- **When LogSeq or the endpoint is not up yet** (they may start after the server), the server retries about five times over some thirty seconds. After that the index waits for the next boot.
+- **A model that refuses a chunk** (one longer than its context: the server asks the endpoint to refuse and not to cut) costs that chunk, never its page or the run. The page is searched without it, and looked at again on the next boot.
+- **Coverage.** The reconciler keeps a status (state, pages indexed over pages counted, chunks, pages failed, when the last pass finished) for the search path (#789). It never claims the index is fresh: an edit is picked up on the next boot, and LogSeq itself takes seconds to notice a change in a file.
 
 ## Environment variables
 
