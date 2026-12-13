@@ -7,7 +7,12 @@
  * the config in LOGSEQ_MCP_CONFIG. It never falls back to ~/.logseq-mcp/config.json, the personal
  * graph (#90): with neither, or with a config on port 12315, it stops before any network call. The fixture reproduces every
  * constraint; row counts differ from the real-graph numbers in docs/datalog.md.
+ *
+ * `PROBE_EDIT=1` also runs the change-signal edit check (#783): it edits one page file in the
+ * instance's own copy of the fixture, then puts it back. See `probeChangeSignals`.
  */
+import { appendFile, readFile, realpath, stat, utimes, writeFile } from 'fs/promises';
+import { basename, dirname, join } from 'path';
 import { loadConfig, LogseqClient } from './lib/logseq-api.js';
 import { assertNotPersonalLogseq, resolveFixtureConfigPath } from '../tests/integration/helpers/instance-config.js';
 
@@ -317,6 +322,179 @@ async function probeJournalDay(client: LogseqClient) {
   console.log(`${'extra rows without the name clause'.padEnd(58)} ${withoutName - withName}`);
 }
 
+/**
+ * Which signal tells a reconciler that a page changed? (#783, part of the semantic-search plan #781)
+ * Candidates: `:file/last-modified-at` reached through `:block/file`, `:block/updated-at`, the
+ * file's `:file/content` (to hash), the Datascript transaction id on a datom, and any HTTP API
+ * method that reports changes. Prints counts, shapes and verdicts only, never names or content.
+ *
+ * Always read-only. Whether an edit moves each signal needs a write, so that part is opt in:
+ * `PROBE_EDIT=1` appends a line to one page file in this worktree's instance copy of the fixture
+ * (`.logseq-instance/graph/`, never the committed `tests/fixtures/graph/`; it refuses any other
+ * graph), waits for LogSeq's file watcher, reads the signals, then restores the file's content
+ * and its mtime. It leaves block uuids of that page re-parsed, so restart the instance
+ * (`stop`, `start` makes a fresh copy) before running the integration tests afterwards.
+ *
+ * Checked by hand on the same copy, not repeated here (they also write): `Editor.insertBlock`
+ * moves the file's last-modified-at but not the page's `:block/updated-at`, `Editor.updateBlock`
+ * moves both; deleting a page file removes the page entity (referenced or not); renaming a file
+ * makes the old name disappear and the new name appear with the old last-modified-at (a rename
+ * keeps the disk mtime); a new file appears as a page within a few seconds.
+ */
+async function probeChangeSignals(client: LogseqClient) {
+  const query = <T = any>(q: string, ...inputs: unknown[]) =>
+    client.callAPI<T>('logseq.DB.datascriptQuery', [q, ...inputs.map(v => JSON.stringify(v))]);
+  const count = async (where: string) => (await query<number | null>(`[:find (count ?p) . :where ${where}]`)) ?? 0;
+  const line = (label: string, value: unknown) => console.log(`${label.padEnd(58)} ${value}`);
+  console.log('\n== Change signals for a reconciler (#783)');
+
+  // (a) :file/last-modified-at through :block/file
+  const pages = await count(`[?p :block/name]`);
+  const withFile = await count(`[?p :block/name] [?p :block/file]`);
+  const withLmt = await count(`[?p :block/name] [?p :block/file ?f] [?f :file/last-modified-at]`);
+  line('pages total / with a file / with :file/last-modified-at', `${pages} / ${withFile} / ${withLmt}`);
+  const journals = await count(`[?p :block/name] [?p :block/journal? true]`);
+  const journalLmt = await count(`[?p :block/name] [?p :block/journal? true] [?p :block/file ?f] [?f :file/last-modified-at]`);
+  line('journal pages / with last-modified-at', `${journals} / ${journalLmt}`);
+  const noFile = await query<Array<[string, number]>>(
+    `[:find ?n (count ?b) :where [?p :block/name ?n] (not [?p :block/file]) [?b :block/page ?p]]`
+  );
+  line('pages without a file / of those, with blocks', `${pages - withFile} / ${noFile.length}`);
+  const lmts = (await query<Array<[unknown]>>(`[:find ?l :where [?f :file/last-modified-at ?l]]`)).map(([l]) => l);
+  const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+  line('last-modified-at distinct values: types / ISO-8601 UTC strings', `${[...new Set(lmts.map(shapeOf))].join('|')} / ${lmts.filter(l => typeof l === 'string' && iso.test(l)).length} of ${lmts.length}`);
+  line('files owned by no page (config, plugins)', (await query<unknown[]>(`[:find ?f :where [?f :file/path] (not [?p :block/file ?f])]`)).length);
+  line('files owned by more than one page (must be 0)', (await query<Array<[number, number]>>(`[:find ?f (count ?p) :where [?p :block/file ?f]]`)).filter(([, n]) => n > 1).length);
+
+  // (b) :block/updated-at, for comparison
+  const withUpdated = await count(`[?p :block/name] [?p :block/updated-at]`);
+  const missingFile = await count(`[?p :block/name] (not [?p :block/updated-at]) [?p :block/file]`);
+  line('pages with :block/updated-at / missing it', `${withUpdated} / ${pages - withUpdated}`);
+  line('... of those missing it, with a file / without', `${missingFile} / ${pages - withUpdated - missingFile}`);
+  line('blocks with :block/updated-at', (await query<number | null>(`[:find (count ?b) . :where [?b :block/page] [?b :block/updated-at]]`)) ?? 0);
+  const all = (await client.callAPI<any[] | null>('logseq.Editor.getAllPages')) ?? [];
+  line('getAllPages entities / with updatedAt / with file', `${all.length} / ${all.filter(p => p && 'updatedAt' in p).length} / ${all.filter(p => p && 'file' in p).length}`);
+
+  // (c) :file/content, for a hash
+  const contents = await query<Array<[string, string]>>(`[:find ?path ?c :where [?f :file/path ?path] [?f :file/content ?c]]`);
+  const chars = contents.reduce((n, [, c]) => n + c.length, 0);
+  line('files with :file/content / characters in all / per file', `${contents.length} / ${chars} / ${Math.round(chars / Math.max(contents.length, 1))}`);
+  report('(count ?c) on :file/content (a cheap size check)', await raw(client, 'logseq.DB.datascriptQuery', [`[:find ?n . :where [?f :file/content ?c] [(count ?c) ?n]]`]));
+  report('(hash ?c) on :file/content (a digest in Datalog)', await raw(client, 'logseq.DB.datascriptQuery', [`[:find ?h . :where [?f :file/content ?c] [(hash ?c) ?h]]`]));
+
+  // The one-query form: every page's name and token in one call. Bytes and time per call.
+  const tokenQuery = `[:find ?n ?l :where [?p :block/name ?n] [?p :block/file ?f] [?f :file/last-modified-at ?l]]`;
+  const started = Date.now();
+  const rows = await query<Array<[string, string]>>(tokenQuery);
+  const bytes = JSON.stringify(rows).length;
+  line('one query, name + last-modified-at: rows / bytes / ms', `${rows.length} / ${bytes} / ${Date.now() - started}`);
+  line('... bytes per page, per 1000 pages', `${(bytes / Math.max(rows.length, 1)).toFixed(1)} / ${Math.round((bytes / Math.max(rows.length, 1)) * 1000)}`);
+  const sized = await query<Array<[string, string]>>(`[:find ?n ?c :where [?p :block/name ?n] [?p :block/file ?f] [?f :file/content ?c]]`);
+  const contentBytes = JSON.stringify(sized).length;
+  line('all pages with their content: rows / bytes per page', `${sized.length} / ${Math.round(contentBytes / Math.max(sized.length, 1))}`);
+
+  // (e) the Datascript transaction id, as a session-local change counter
+  const tx = await query<Array<[number]>>(`[:find ?t :where [?b :block/content _ ?t]]`);
+  line('tx ids on :block/content datoms: distinct / max', `${tx.length} / ${Math.max(0, ...tx.map(([t]) => t))}`);
+  const newest = await raw(client, 'logseq.DB.datascriptQuery', [`[:find (count ?p) . :in $ ?since :where [?b :block/content _ ?t] [(> ?t ?since)] [?b :block/page ?p]]`, String(Math.max(0, ...tx.map(([t]) => t)) - 1)]);
+  report('a tx-id range query (pages with a block datom at the max tx)', newest);
+
+  // (d) does the HTTP API report changes? Names a change feed would plausibly have; getters only.
+  console.log('-- HTTP API methods that might report changes (MethodNotExist = absent)');
+  const methods = [
+    'logseq.DB.onChanged', 'logseq.DB.onBlockChanged', 'logseq.DB.getChanges', 'logseq.DB.getChangesSince',
+    'logseq.DB.getTxReport', 'logseq.DB.getLatestTx', 'logseq.DB.getModifiedPages', 'logseq.App.getRecentChanges',
+    'logseq.App.getGraphChanges', 'logseq.App.getGraphDigest', 'logseq.Editor.getChangedPages',
+    'logseq.Editor.getRecentlyModifiedPages', 'logseq.App.getCurrentGraphRecent', 'logseq.App.getStateFromStore'
+  ];
+  let present = 0;
+  for (const m of methods) {
+    const o = await raw(client, m, []);
+    const absent = !o.ok && /MethodNotExist/.test(o.error ?? '');
+    if (!absent) present++;
+    line(m, absent ? 'absent' : `present, answers ${o.ok ? (o.rows !== undefined ? `array(${o.rows})` : shapeOf(o.value)) : 'an error'}`);
+  }
+  line('methods present (none is a change feed; see the docs)', `${present} of ${methods.length}`);
+
+  if (process.env.PROBE_EDIT === '1') await probeChangeEdit(client, query);
+  else console.log('(set PROBE_EDIT=1 to edit a page file in the instance copy and see which signals move)');
+}
+
+/** The edit half of `probeChangeSignals`: refuses any graph that is not the instance's own copy. */
+async function probeChangeEdit(
+  client: LogseqClient,
+  query: <T = any>(q: string, ...inputs: unknown[]) => Promise<T>
+) {
+  console.log('-- edit check (PROBE_EDIT=1)');
+  const graph: any = await client.callAPI('logseq.App.getCurrentGraph');
+  const graphDir = typeof graph?.path === 'string' ? await realpath(graph.path) : '';
+  const sentinel = join(graphDir, 'pages', 'logseq-mcp-fixture-sentinel.md');
+  const isCopy = basename(graphDir) === 'graph' && basename(dirname(graphDir)) === '.logseq-instance';
+  if (!isCopy || !(await stat(sentinel).then(() => true, () => false))) {
+    console.log('REFUSED: the open graph is not a fixture instance copy (.logseq-instance/graph); nothing written');
+    return;
+  }
+
+  const signals = async (path: string) => {
+    const rows = await query<Array<[number, string, string]>>(
+      `[:find ?u ?l ?c :in $ ?path :where [?f :file/path ?path] [?p :block/file ?f] [(get-else $ ?p :block/updated-at 0) ?u] [?f :file/last-modified-at ?l] [?f :file/content ?c]]`,
+      path
+    );
+    const tx = await query<number | null>(
+      `[:find (max ?t) . :in $ ?path :where [?f :file/path ?path] [?p :block/file ?f] [?b :block/page ?p] [?b :block/content _ ?t]]`,
+      path
+    );
+    const [updated, lmt, content] = rows[0] ?? [];
+    return { updated, lmt, content: content as string | undefined, tx };
+  };
+  const settle = async (path: string, done: (s: Awaited<ReturnType<typeof signals>>) => boolean) => {
+    for (let i = 0; i < 40; i++) {
+      const s = await signals(path);
+      if (done(s)) return s;
+      await new Promise(r => setTimeout(r, 250));
+    }
+    return signals(path);
+  };
+
+  // Any plain page with a file and a stored updated-at will do
+  const rel = (await query<Array<[string]>>(
+    `[:find ?path :where [?p :block/name] [?p :block/file ?f] [?p :block/updated-at] [?f :file/path ?path] [(clojure.string/starts-with? ?path "pages/")]]`
+  ))[0]?.[0];
+  if (!rel) { console.log('(no page with a file to edit)'); return; }
+  const file = join(graphDir, rel);
+  const original = await readFile(file, 'utf-8');
+  const before = await stat(file);
+  const start = await signals(rel);
+  const lmtMs = (s: { lmt?: string }) => (s.lmt ? Date.parse(s.lmt) : NaN);
+  try {
+    await appendFile(file, '\n- change probe line\n');
+    const edited = await settle(rel, s => s.lmt !== start.lmt);
+    console.log(`${'external edit: file last-modified-at moved / content seen'.padEnd(58)} ${edited.lmt !== start.lmt} / ${edited.content === original + '\n- change probe line\n'}`);
+    console.log(`${'external edit: page :block/updated-at moved'.padEnd(58)} ${edited.updated !== start.updated}`);
+    console.log(`${'external edit: max tx id of the page blocks moved'.padEnd(58)} ${edited.tx !== start.tx}`);
+    console.log(`${'external edit: last-modified-at is the disk mtime'.padEnd(58)} ${Math.abs(lmtMs(edited) - (await stat(file)).mtimeMs) < 2000}`);
+
+    // Same content, new mtime: does the signal move?
+    const future = new Date(Date.now() + 3_600_000);
+    await utimes(file, future, future);
+    await new Promise(r => setTimeout(r, 3000));
+    const touched = await signals(rel);
+    console.log(`${'touch only (same content): last-modified-at moved'.padEnd(58)} ${touched.lmt !== edited.lmt}`);
+
+    // Content change with a past mtime: the signal follows the disk, so it can go backwards
+    await writeFile(file, original + '\n- change probe line two\n');
+    const past = new Date(Date.now() - 86_400_000);
+    await utimes(file, past, past);
+    const rewound = await settle(rel, s => s.content?.endsWith('two\n') === true);
+    console.log(`${'edit with an older mtime: last-modified-at moved backwards'.padEnd(58)} ${lmtMs(rewound) < lmtMs(edited)}`);
+  } finally {
+    await writeFile(file, original);
+    await utimes(file, before.atime, before.mtime);
+  }
+  const restored = await settle(rel, s => s.content === original);
+  console.log(`${'restored: content back / last-modified-at back to the start'.padEnd(58)} ${restored.content === original} / ${restored.lmt === start.lmt}`);
+}
+
 async function main() {
   // LOGSEQ_MCP_CONFIG if set, else the fixture instance's config; never ~/.logseq-mcp/config.json
   const config = await loadConfig(resolveFixtureConfigPath());
@@ -372,6 +550,7 @@ async function main() {
   await probeResolution(client, dq);
   await probeAliasSets(client, dq);
   await probeJournalDay(client);
+  await probeChangeSignals(client);
 
   console.log('\n== Block uuids (:block/uuid) (#18)');
   const uuidRows = await client.callAPI<any[]>('logseq.DB.datascriptQuery', [
