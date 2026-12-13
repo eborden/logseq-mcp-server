@@ -62,7 +62,7 @@ base64 = "0.22"
 # ADR-0023; maintained by gwenn and thomcc; 15 million downloads of this version). `bundled` compiles SQLite's C source into
 # the binary (libsqlite3-sys, MIT; SQLite itself is public domain), with FTS5 on, so no system library is needed and the
 # musl build stays static. It is the one dependency in the tree that compiles C: the release legs need a C compiler (the
-# macOS runners and ubuntu-latest have one), which ADR-0035 did not need before. `default-features = false` drops its
+# macOS runners and ubuntu-latest have one), which ADR-0035 did not need before (ADR-0041: the musl leg installs `musl-tools`). `default-features = false` drops its
 # `cache` feature (hashlink), `modern_sqlite` stays on only through `bundled`, and nothing else is on. It adds
 # libsqlite3-sys, fallible-iterator and fallible-streaming-iterator (MIT OR Apache-2.0) and, as build tools,
 # pkg-config and vcpkg (not in the binary, so not in the notices). bitflags and smallvec were already in the tree. cc (with

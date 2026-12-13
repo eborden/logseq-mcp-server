@@ -57,6 +57,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0038-one-forward-only-cursor-for-paging](0038-one-forward-only-cursor-for-paging.md) | Page every cut result with one forward-only opaque cursor | accepted |
 | [0039-check-links-reads-before-and-after-from-files](0039-check-links-reads-before-and-after-from-files.md) | Let check_links read its before and after texts from files in allow-listed directories | accepted |
 | [0040-derived-semantic-index-outside-the-graph](0040-derived-semantic-index-outside-the-graph.md) | Keep an opt-in, rebuildable semantic index on local disk, outside the graph and the repo | accepted |
+| [0041-one-c-dependency-in-the-release-build](0041-one-c-dependency-in-the-release-build.md) | Allow one C dependency in the release build, and install musl-tools on the musl leg | accepted |
 
 ## File naming rule
 
