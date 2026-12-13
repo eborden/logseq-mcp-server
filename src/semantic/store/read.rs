@@ -184,6 +184,11 @@ fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, ca
 /// The words of `text` as an FTS5 query: each word quoted (so a word that is an FTS5 operator, or has punctuation, is only a word),
 /// joined with OR so a chunk with some of the words ranks, best matches first. At most [`MAX_KEYWORDS`] words, each at most 64 characters; the count of the rest is reported.
 fn match_expression(text: &str) -> (Option<String>, usize) {
+    match_words(text, " OR ")
+}
+
+/// [`match_expression`] with `join` between the words: ` OR ` for a chunk with some of them, ` AND ` for a chunk with every one.
+fn match_words(text: &str, join: &str) -> (Option<String>, usize) {
     const MAX_WORD_CHARS: usize = 64;
     let mut words: Vec<String> = Vec::new();
     let mut too_long: Vec<&str> = Vec::new();
@@ -199,15 +204,27 @@ fn match_expression(text: &str) -> (Option<String>, usize) {
     }
     let ignored = too_long.len() + words.len().saturating_sub(MAX_KEYWORDS);
     words.truncate(MAX_KEYWORDS);
-    if words.is_empty() { (None, ignored) } else { (Some(words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR ")), ignored) }
+    if words.is_empty() { (None, ignored) } else { (Some(words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(join)), ignored) }
 }
 
 /// A keyword search over the chunks' text, best match first. A query with no word in it (only punctuation) is no match, not an error.
 pub(super) fn keywords(conn: &Connection, text: &str, limit: usize) -> Result<Keywords, StoreError> {
+    let (expression, words_ignored) = match_expression(text);
+    run_keywords(conn, expression, words_ignored, limit)
+}
+
+/// A keyword search for the chunks that hold every word of `text`, best match first (#790). A query with a word the search can't use (more than
+/// [`MAX_KEYWORDS`] words, or one over 64 characters) matches nothing and says how many it left out: a chunk can't be said to hold every
+/// word of a query some of whose words were not looked for.
+pub(super) fn keywords_every_word(conn: &Connection, text: &str, limit: usize) -> Result<Keywords, StoreError> {
+    let (expression, words_ignored) = match_words(text, " AND ");
+    run_keywords(conn, if words_ignored > 0 { None } else { expression }, words_ignored, limit)
+}
+
+fn run_keywords(conn: &Connection, expression: Option<String>, words_ignored: usize, limit: usize) -> Result<Keywords, StoreError> {
     if !(1..=MAX_FTS_LIMIT).contains(&limit) {
         return Err(StoreError::Invalid("limit must be from 1 to 200"));
     }
-    let (expression, words_ignored) = match_expression(text);
     let Some(expression) = expression else { return Ok(Keywords { hits: Vec::new(), words_ignored }) };
     let mut statement = conn
         .prepare(
@@ -243,6 +260,12 @@ mod tests {
         assert_eq!(match_expression("alpha AND (beta) \"gamma\" NEAR/2").0.as_deref(), Some("\"alpha\" OR \"AND\" OR \"beta\" OR \"gamma\" OR \"NEAR\" OR \"2\""));
         assert_eq!(match_expression("  ... !!! "), (None, 0));
         assert_eq!(match_expression("same same Same").0.as_deref(), Some("\"same\" OR \"Same\""));
+    }
+
+    #[test]
+    fn every_word_joins_the_same_quoted_words_with_and() {
+        assert_eq!(match_words("alpha AND (beta)", " AND ").0.as_deref(), Some("\"alpha\" AND \"AND\" AND \"beta\""));
+        assert_eq!(match_words("  ... ", " AND "), (None, 0));
     }
 
     #[test]

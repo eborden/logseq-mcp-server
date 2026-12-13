@@ -17,6 +17,8 @@
 //!   index in step with the graph from every server boot, and the [`status::StatusCell`] it reports coverage in. With no `semantic`
 //!   section none of it runs.
 //!
+//! - [`fusion`] (#790): reciprocal rank fusion, which puts the chunks that hold every word of a short query beside the vector ranking.
+//!
 //! - [`search`] (#789): the query side, which `logseq_find_blocks` reads the index through: it embeds a query, opens the index read-only and
 //!   ranks, or says why it can't and the tool searches literally instead.
 //!
@@ -26,6 +28,7 @@ pub mod boot;
 pub mod chunker;
 pub mod config;
 pub mod embedder;
+pub mod fusion;
 pub mod hash;
 pub mod http_embedder;
 pub mod outline;

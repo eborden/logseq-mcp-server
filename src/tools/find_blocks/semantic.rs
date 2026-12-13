@@ -21,7 +21,7 @@
 //! **Calls.** The literal search's one query is the filtered list when there are filters, or the lookup of the ranked hits when there are none;
 //! nothing else is asked of LogSeq (the index's place and graph were published by the reconciler). `include_context` adds its one page lookup as before.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
@@ -78,23 +78,18 @@ pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>,
     }
     let candidate_count = candidates.as_ref().map(Vec::len);
 
-    let top = if candidate_uuids.as_ref().is_some_and(Vec::is_empty) {
+    let ranking = if candidate_uuids.as_ref().is_some_and(Vec::is_empty) {
         None
     } else {
-        match ready.rank(candidate_uuids).await {
-            Ok(top) => Some(top),
+        match ready.rank_blocks(candidate_uuids).await {
+            Ok(ranking) => Some(ranking),
             Err(fallback) => return Ok(Outcome::Literal(fallback.warning())),
         }
     };
 
-    // Best chunk of each block, nearest first: a block anchors several chunks
-    let (mut order, mut seen) = (Vec::new(), HashSet::new());
-    let (chunks, complete) = top.as_ref().map_or((0, true), |top| (top.hits.len(), top.complete));
-    for hit in top.iter().flat_map(|top| &top.hits) {
-        if seen.insert(hit.block.as_str().to_owned()) {
-            order.push(hit.block.clone());
-        }
-    }
+    // Best chunk of each block first, as `Ready::rank` made it: a block anchors several chunks
+    let (chunks, complete, keyword_chunks) = ranking.as_ref().map_or((0, true, 0), |ranking| (ranking.chunks, ranking.complete, ranking.keyword_chunks));
+    let order = ranking.map(|ranking| ranking.order).unwrap_or_default();
 
     let (blocks, gone) = match candidates {
         Some(found) => {
@@ -141,12 +136,12 @@ pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>,
             format!("{gone} of the {} ranked blocks are no longer in the graph (the index is older than the graph, or LogSeq has another graph open) and were left out. Repeat the call later, or search with `text`.", order.len()),
         ));
     }
-    let ranking = ranking_object(&ready, blocks.len(), candidate_count, clock);
+    let ranking = ranking_object(&ready, blocks.len(), candidate_count, keyword_chunks, clock);
     Ok(Outcome::Ranked(Ranked { blocks, warnings, ranking }))
 }
 
 /// `meta.ranking`: that the list is ranked by relevance, over how many, and what the index held and how old it was.
-fn ranking_object(ready: &Ready, ranked: usize, candidates: Option<usize>, clock: Clock) -> Value {
+fn ranking_object(ready: &Ready, ranked: usize, candidates: Option<usize>, keyword_chunks: usize, clock: Clock) -> Value {
     let mut index = serde_json::Map::new();
     index.insert("state".into(), json!(match ready.status.state {
         State::Indexing => "indexing",
@@ -166,6 +161,10 @@ fn ranking_object(ready: &Ready, ranked: usize, candidates: Option<usize>, clock
     object.insert("ranked".into(), json!(ranked));
     if let Some(candidates) = candidates {
         object.insert("candidates".into(), json!(candidates));
+    }
+    // Only when the query's words are in some chunk: a question in plain words is ranked by meaning alone and says nothing more (#790)
+    if keyword_chunks > 0 {
+        object.insert("keywordMatches".into(), json!(keyword_chunks));
     }
     object.insert("index".into(), Value::Object(index));
     Value::Object(object)
