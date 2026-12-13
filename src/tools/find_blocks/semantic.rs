@@ -10,7 +10,7 @@
 //!
 //! **What is cut, and is said.** A ranking is the [`RANK_K`] nearest chunks, so it lists at most that many blocks (several chunks can
 //! be one block). `meta.ranking` carries `k`, `ranked`, `candidates` (the blocks the filters left, when there are filters) and the index's
-//! coverage and age, and `ranking_limited` says when blocks were left unlisted because of the cap (K nearest chunks, or the scan limit).
+//! coverage and age, and, for the chunks that hold every word of the query (#790, fused in by `Ready::rank_blocks`), `keywordChunks` (how many chunks, not blocks), `keywordWordsIgnored` (words it could not look for, so none was fused in) and `keywordsCapped` (it stopped at its 200 best matches), each present only when it is not 0 or false; `ranking_limited` says when blocks were left unlisted because of the cap (K nearest chunks, or the scan limit).
 //! `index_partial` says when the index is not the whole graph, `index_stale` when a ranked block is gone from the graph. A hit is the block a
 //! chunk starts at (a chunk is a block's subtree, or small siblings together, `chunker.rs`), so with filters only a block that matches them
 //! and starts a chunk can be listed. The store keeps no map from a block to the chunk it sits in, and making one means more LogSeq calls and
@@ -88,7 +88,8 @@ pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>,
     };
 
     // Best chunk of each block first, as `Ready::rank` made it: a block anchors several chunks
-    let (chunks, complete, keyword_chunks) = ranking.as_ref().map_or((0, true, 0), |ranking| (ranking.chunks, ranking.complete, ranking.keyword_chunks));
+    let words = ranking.as_ref().map(|ranking| Words { chunks: ranking.keyword_chunks, ignored: ranking.words_ignored, capped: ranking.keywords_capped }).unwrap_or_default();
+    let (chunks, complete) = ranking.as_ref().map_or((0, true), |ranking| (ranking.chunks, ranking.complete));
     let order = ranking.map(|ranking| ranking.order).unwrap_or_default();
 
     let (blocks, gone) = match candidates {
@@ -136,12 +137,23 @@ pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>,
             format!("{gone} of the {} ranked blocks are no longer in the graph (the index is older than the graph, or LogSeq has another graph open) and were left out. Repeat the call later, or search with `text`.", order.len()),
         ));
     }
-    let ranking = ranking_object(&ready, blocks.len(), candidate_count, keyword_chunks, clock);
+    let ranking = ranking_object(&ready, blocks.len(), candidate_count, &words, clock);
     Ok(Outcome::Ranked(Ranked { blocks, warnings, ranking }))
 }
 
+/// What the search for the chunks that hold every word of the query came to (#790), for `meta.ranking`.
+#[derive(Default)]
+struct Words {
+    /// Chunks fused in (after the other filters).
+    chunks: usize,
+    /// Words of the query it could not look for.
+    ignored: usize,
+    /// It stopped at its 200 best matches.
+    capped: bool,
+}
+
 /// `meta.ranking`: that the list is ranked by relevance, over how many, and what the index held and how old it was.
-fn ranking_object(ready: &Ready, ranked: usize, candidates: Option<usize>, keyword_chunks: usize, clock: Clock) -> Value {
+fn ranking_object(ready: &Ready, ranked: usize, candidates: Option<usize>, words: &Words, clock: Clock) -> Value {
     let mut index = serde_json::Map::new();
     index.insert("state".into(), json!(match ready.status.state {
         State::Indexing => "indexing",
@@ -162,9 +174,15 @@ fn ranking_object(ready: &Ready, ranked: usize, candidates: Option<usize>, keywo
     if let Some(candidates) = candidates {
         object.insert("candidates".into(), json!(candidates));
     }
-    // Only when the query's words are in some chunk: a question in plain words is ranked by meaning alone and says nothing more (#790)
-    if keyword_chunks > 0 {
-        object.insert("keywordMatches".into(), json!(keyword_chunks));
+    // What the words of the query did, said only when they did something or could not (#790): a question that no chunk holds every word of says nothing
+    if words.chunks > 0 {
+        object.insert("keywordChunks".into(), json!(words.chunks));
+    }
+    if words.ignored > 0 {
+        object.insert("keywordWordsIgnored".into(), json!(words.ignored));
+    }
+    if words.capped {
+        object.insert("keywordsCapped".into(), json!(true));
     }
     object.insert("index".into(), Value::Object(index));
     Value::Object(object)
