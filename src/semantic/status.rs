@@ -87,6 +87,9 @@ pub struct IndexStatus {
     /// content differed from what the index recorded (rewritten). Reset when a pass begins; `0` and `0` before the sweep has run.
     pub sweep_read: u64,
     pub sweep_differed: u64,
+    /// Pages the sweep asked for and did not read: LogSeq did not answer in time for them alone, or gave no blocks for a page indexed with some.
+    /// They are kept as they are and checked again after a full round (and are not in `pages_failed`, which is the pass's own pages).
+    pub sweep_unread: u64,
     /// When a pass last finished, in milliseconds since the epoch (the store's `last_reconciled_ms`).
     pub last_reconciled_ms: Option<i64>,
     /// How the last pass ended, `None` while the first one runs.
@@ -96,7 +99,7 @@ pub struct IndexStatus {
 impl IndexStatus {
     /// The status of a reconciler that has not begun: nothing counted, nothing run.
     pub(crate) fn starting() -> IndexStatus {
-        IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, sweep_read: 0, sweep_differed: 0, last_reconciled_ms: None, last_pass: None }
+        IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, sweep_read: 0, sweep_differed: 0, sweep_unread: 0, last_reconciled_ms: None, last_pass: None }
     }
 
     /// Indexed pages over counted pages, from 0 to 1, or `None` when no listing has been counted or it counted none.

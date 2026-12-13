@@ -22,7 +22,10 @@
 //!    recorded as finished, and has no budget of its own: its query is halved and counted against the same [`Settings::split_budget`]. A page
 //!    that times out alone is counted in [`PassReport::sweep_unread`] (and not in `pages_failed`, which is the pass's own pages) and marked
 //!    checked, so one page too large to read does not cost the halving on every boot; the cost is that it is read again after a full round.
-//!    Any other failure of LogSeq or the embedder in the sweep stops the pass, as anywhere (BR-0003).
+//!    Any other failure of LogSeq or the embedder in the sweep stops the pass, as anywhere (BR-0003). A page that was indexed with blocks and comes
+//!    back with none under the same file time is treated as not read as well: it is kept as it is, never rewritten with no chunks on one empty
+//!    answer (BR-0011). **A pass that the sweep stops is recorded as stopped** ([`PassEnd::Stopped`]) though its own work finished, so a search
+//!    says the index is partial until a pass runs clean: a sweep that keeps failing is worth showing, and the safe side is the one chosen.
 //!
 //! **The graph is checked before anything is written from it.** The listing's page ids are used for the whole pass, so a batch asks
 //! LogSeq which graph is open (`getCurrentGraph`) after it fetched the blocks and before it embeds or writes anything, and the removals
@@ -347,6 +350,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             s.chunks_skipped = 0;
             s.sweep_read = 0;
             s.sweep_differed = 0;
+            s.sweep_unread = 0;
         });
 
         let listing = self.list().await?;
@@ -416,7 +420,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             s.chunks_skipped = report.chunks_skipped;
         });
         // The pass's own work is written and recorded. The sweep is read after it, so a failure in it leaves that work as it is.
-        if self.sweep(told_by_file, &stored, &mut report, ran_batches).await? {
+        if self.sweep(told_by_file, &stored, &mut report, &mut consecutive, ran_batches).await? {
             let coverage = self.writer.coverage_within(self.settings.call_timeout).await?;
             self.status.update(|s| {
                 s.pages_indexed = coverage.pages;
@@ -663,7 +667,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
     /// Read the pages least recently checked among `candidates` (pages with a file whose time is the one the index recorded), compare the
     /// hash of their blocks with the recorded one, mark the matching ones checked and rewrite the ones that differ. One `blocks` query (halved if
     /// it times out, within the pass's budget) and one graph check, whatever the graph's size. Returns whether it read anything.
-    async fn sweep(&self, mut candidates: Vec<Pending>, stored: &HashMap<PageUuid, PageEntry>, report: &mut PassReport, ran_batches: bool) -> Result<bool, Stop> {
+    async fn sweep(&self, mut candidates: Vec<Pending>, stored: &HashMap<PageUuid, PageEntry>, report: &mut PassReport, consecutive: &mut u32, ran_batches: bool) -> Result<bool, Stop> {
         let share = self.settings.sweep_pages.min(self.settings.page_batch.max(1)).min(MAX_TOUCHED_PAGES);
         if share == 0 || candidates.is_empty() {
             return Ok(false);
@@ -693,8 +697,18 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
                 checked_pages.push(pending.page.uuid.clone());
                 continue;
             }
-            report.sweep_read += 1;
             let rows = by_page.remove(&(pending.page.id.get() as i64)).unwrap_or_default();
+            if rows.is_empty() {
+                // The page was indexed with blocks (it is told by its file, so the index holds a signal for it) and its file time is the same, yet LogSeq
+                // gives it none: a page that is still being parsed, or a bad answer. That is not a page that lost its blocks (its file would have changed, and
+                // the pass's own signal finds that), and rewriting it with no chunks on one empty answer could empty 20 healthy pages in a boot
+                // (BR-0003, BR-0011). It is counted as not read, kept as it is, and read again after a full round.
+                report.sweep_unread += 1;
+                eprintln!("semantic index: page {}: LogSeq gave no blocks for it in the sweep, so the index keeps it as it is and checks it again after the other pages", pending.page.uuid.as_str());
+                checked_pages.push(pending.page.uuid.clone());
+                continue;
+            }
+            report.sweep_read += 1;
             let hash = outline::content_hash(&pending.page.title, &rows);
             if stored.get(&pending.page.uuid).is_some_and(|entry| entry.content_hash == hash) {
                 checked_pages.push(pending.page.uuid.clone());
@@ -707,13 +721,14 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         self.status.update(|s| {
             s.sweep_read = report.sweep_read;
             s.sweep_differed = report.sweep_differed;
+            s.sweep_unread = report.sweep_unread;
         });
         if !checked_pages.is_empty() {
             self.touch(checked_pages).await?;
         }
         if !differing.is_empty() {
-            let mut consecutive = 0;
-            if let Some(error) = self.process(&differing, (differing_rows, HashSet::new()), true, stored, report, &mut consecutive).await? {
+            // The pass's own count of batches in a row that the embedder failed goes on here: a dead endpoint stops the pass in the sweep too.
+            if let Some(error) = self.process(&differing, (differing_rows, HashSet::new()), true, stored, report, consecutive).await? {
                 return Err(Stop::Embedder(error));
             }
         }
