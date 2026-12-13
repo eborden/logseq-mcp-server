@@ -711,6 +711,25 @@ mod tests {
     }
 
     #[test]
+    fn a_blocks_content_with_windows_line_endings_leaves_a_carriage_return_on_each_line_667() {
+        // Known bug (#667): `split('\n')` keeps the `\r` of a CRLF line, in the content and in the resolved text
+        let lines = outline(json!([{"content": "one\r\ntwo\r\nthree", "resolvedContent": "uno\r\ndos", "children": [{"content": "a\r\nb"}]}]));
+        assert_eq!(lines, ["- one\r\n  two\r\n  three\n  [resolved] uno\r\n    dos", "\t- a\r\n\t  b"]);
+    }
+
+    #[test]
+    fn an_ancestor_whose_content_is_blank_renders_an_empty_under_line_667() {
+        // A real path: a blank block with children, and a page that starts in its subtree
+        let blank_parent = json!([{"uuid": "u-blank", "content": "  \n ", "children": [{"content": "x"}, {"content": "y"}]}]);
+        let kept = crate::block_budget::slice_blocks(blank_parent.as_array().unwrap(), 2, 1);
+        assert_eq!(kept[0]["ancestors"], json!([{"uuid": "u-blank", "snippet": ""}]));
+        // Known bug (#667): the line names nothing
+        assert_eq!(outline(Value::Array(kept)), ["[under: ]\n- y"]);
+        let deeper = json!([{"content": "d", "ancestors": [{"snippet": "a first"}, {"snippet": ""}, {"snippet": "c first"}]}]);
+        assert_eq!(outline(deeper), ["[under: a first >  > c first]\n- d"]);
+    }
+
+    #[test]
     fn the_under_line_counts_against_the_characters_a_cut_outline_keeps() {
         let blocks = json!([{"content": "d", "ancestors": [{"snippet": "a first"}]}, {"content": "e"}]);
         let all = render_outline(blocks.as_array().unwrap(), OutlineOptions::default());
