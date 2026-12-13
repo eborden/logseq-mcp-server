@@ -10,6 +10,11 @@
 //!   (the chunker) never has a reason to send one, and a vector for nothing would be a degenerate point
 //!   that every query is as near to as to anything else.
 //! - [`Embedder::embed_documents`] answers one vector per text, in the order of the texts. An empty list of texts is an empty answer and no request.
+//! - The implementation applies the configured `queryPrefix` and `documentPrefix`, never the caller: callers pass
+//!   the raw text, and the method they call (`embed_query` or `embed_documents`) says which prefix goes before it.
+//!   The prefixes are part of [`Embedder::identity`], so changing one changes the identity and rebuilds the index,
+//!   instead of leaving vectors made with the old prefix under an unchanged identity. A text is checked for
+//!   emptiness before its prefix is added: a prefix does not make an empty text embeddable.
 //! - An error message never contains a text it was asked to embed, since that is graph data (ADR-0004).
 
 use std::fmt;
@@ -44,6 +49,7 @@ impl fmt::Display for EmbedError {
 impl std::error::Error for EmbedError {}
 
 /// What produced a set of vectors. The index manifest records it, and any change rebuilds the index.
+/// A prefix changes every vector it is put before, so the two prefixes are part of the identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbedderIdentity {
     /// The model's name.
@@ -52,6 +58,10 @@ pub struct EmbedderIdentity {
     pub digest: String,
     /// The length of every vector.
     pub dimension: NonZeroUsize,
+    /// The text the implementation puts before a query. Empty is none.
+    pub query_prefix: String,
+    /// The text the implementation puts before a document. Empty is none.
+    pub document_prefix: String,
 }
 
 /// Turns text into vectors of one fixed dimension. Futures are `Send`, so an implementation can be used from a spawned task.
@@ -64,7 +74,7 @@ pub trait Embedder {
     /// The vector of one query text.
     fn embed_query(&self, text: &str) -> impl Future<Output = Result<Vec<f32>, EmbedError>> + Send;
 
-    /// The model's name, digest and dimension. Cheap, and it makes no request.
+    /// The model's name, digest, dimension and prefixes. Cheap, and it makes no request.
     fn identity(&self) -> EmbedderIdentity;
 }
 
@@ -76,14 +86,25 @@ pub const FAKE_DIGEST: &str = "fnv1a-bag-of-words-v1";
 /// A deterministic embedder for tests. A text becomes a bag of its lowercase words, each word hashed (FNV-1a, which
 /// is fixed, unlike the standard library's hasher) onto one coordinate with a sign, and the sum is scaled to unit length.
 /// So equal text gives equal vectors on every run and every machine, and texts that share words are near each other.
+/// Like a real embedder it puts its prefix (none by default, see [`FakeEmbedder::with_prefixes`]) before the text.
 #[derive(Debug, Clone)]
 pub struct FakeEmbedder {
     dimension: NonZeroUsize,
+    query_prefix: String,
+    document_prefix: String,
 }
 
 impl FakeEmbedder {
+    /// A fake with no prefixes.
     pub fn new(dimension: NonZeroUsize) -> Self {
-        FakeEmbedder { dimension }
+        FakeEmbedder { dimension, query_prefix: String::new(), document_prefix: String::new() }
+    }
+
+    /// The same fake with the prefixes it puts before a query and before a document.
+    pub fn with_prefixes(mut self, query_prefix: &str, document_prefix: &str) -> Self {
+        self.query_prefix = query_prefix.to_owned();
+        self.document_prefix = document_prefix.to_owned();
+        self
     }
 
     fn embed(&self, text: &str, position: Option<usize>) -> Result<Vec<f32>, EmbedError> {
@@ -91,7 +112,8 @@ impl FakeEmbedder {
             let which = position.map_or_else(|| "the query text".to_owned(), |i| format!("text {i}"));
             return Err(EmbedError::Permanent(format!("{which} is empty")));
         }
-        Ok(vector(text, self.dimension.get()))
+        let prefix = if position.is_some() { &self.document_prefix } else { &self.query_prefix };
+        Ok(vector(&format!("{prefix}{text}"), self.dimension.get()))
     }
 }
 
@@ -105,7 +127,13 @@ impl Embedder for FakeEmbedder {
     }
 
     fn identity(&self) -> EmbedderIdentity {
-        EmbedderIdentity { name: FAKE_NAME.to_owned(), digest: FAKE_DIGEST.to_owned(), dimension: self.dimension }
+        EmbedderIdentity {
+            name: FAKE_NAME.to_owned(),
+            digest: FAKE_DIGEST.to_owned(),
+            dimension: self.dimension,
+            query_prefix: self.query_prefix.clone(),
+            document_prefix: self.document_prefix.clone(),
+        }
     }
 }
 
