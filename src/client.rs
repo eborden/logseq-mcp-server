@@ -192,7 +192,7 @@ impl LogseqClient {
 }
 
 /// True when the parse stopped at the recursion limit rather than at bad JSON. `serde_json` has no public
-/// code for it, so this reads its message; `an_outline_nested_past_the_parser_depth_names_the_limit` fails
+/// code for it, so this checks that its message starts with the limit text; `an_outline_nested_past_the_parser_depth_names_the_limit` fails
 /// if a new version words it differently, and `the_depth_limit_is_the_one_the_message_names` pins the number.
 fn is_depth_limit(error: &serde_json::Error) -> bool {
     error.classify() == serde_json::error::Category::Syntax && error.to_string().starts_with("recursion limit exceeded")
