@@ -173,7 +173,7 @@ impl Ready {
 
     /// The blocks to list, best first: the chunks [`Ready::rank`] returns, with the chunks that hold **every word** of the query fused in when
     /// there are any (#790, [`crate::semantic::fusion`]). A query that is an exact token or a short name finds its chunk even where a code
-    /// means nothing to a model, and a question in plain words has no chunk with all its words, so it is ranked by meaning alone. Over `blocks`
+    /// means nothing to a model, and a question in plain words usually has no chunk with all its words (a short one can), and is then ranked by meaning alone. Over `blocks`
     /// the words' chunks are kept to those anchored at `blocks`, and the list is at most [`RANK_K`] chunks.
     pub async fn rank_blocks(&self, blocks: Option<Vec<BlockUuid>>) -> Result<Ranking, Fallback> {
         let within: Option<HashSet<String>> = blocks.as_ref().map(|blocks| blocks.iter().map(|block| block.as_str().to_owned()).collect());
@@ -194,6 +194,8 @@ impl Ready {
             .map(|hit| key(&hit.block, &hit.hash))
             .collect();
         let keyword_chunks = by_words.len();
+        // the words search returns its best 200: at 200 there may be more matches than were fused in
+        let keywords_capped = words.hits.len() >= RANK_K;
         let fused = if by_words.is_empty() { by_meaning } else { reciprocal_rank_fusion(&[&by_meaning, &by_words], RRF_K) };
 
         // the best chunk of each block, first: a block anchors several chunks
@@ -206,7 +208,7 @@ impl Ready {
                 }
             }
         }
-        Ok(Ranking { order, chunks: nearest.hits.len(), complete: nearest.complete, keyword_chunks })
+        Ok(Ranking { order, chunks: nearest.hits.len(), complete: nearest.complete, keyword_chunks, words_ignored: words.words_ignored, keywords_capped })
     }
 
     /// Whether the index is not the whole graph as of its last pass: still being built, a pass that stopped, or fewer pages than counted.
@@ -226,6 +228,11 @@ pub struct Ranking {
     pub complete: bool,
     /// The chunks that hold every word of the query and were fused in (within the filters); 0 for a question in plain words.
     pub keyword_chunks: usize,
+    /// Words of the query the words search left out (over 32 words, or one over 64 characters): above 0 no chunk can be said to hold every word,
+    /// so none was fused in.
+    pub words_ignored: usize,
+    /// The words search returned its 200 best matches, so more chunks may hold every word than were looked at (a very common word, a narrow filter).
+    pub keywords_capped: bool,
 }
 
 /// Why a search by meaning can't run.

@@ -5,8 +5,9 @@
 //! the cases, with three models, while the keyword search found it every time. Fusing the vector ranking with *every* keyword match of a
 //! long query instead lost recall on questions in plain words (a keyword hit for a common word of the question pushed the nearest chunk
 //! down). So only the chunks that hold **every** word of the query take part ([`IndexReader::keywords_every_word`](super::store::IndexReader::keywords_every_word)):
-//! a short exact query (`"KX-4417"`, `"coffee machine"`) has such chunks, and a question has none, so a question is ranked by the vectors
-//! alone, as before.
+//! a short exact query (`"KX-4417"`, `"coffee machine"`) has such chunks, and a question usually has none (a short one can), so a
+//! question is then ranked by the vectors alone, as before. The words are searched in the chunk's whole text, the breadcrumb (page title and
+//! ancestors) included.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -64,6 +65,19 @@ mod tests {
         assert_eq!(reciprocal_rank_fusion(&[&["a", "a"], &["b"]], RRF_K), vec!["a", "b"]);
         // a repeat within a list adds nothing, so "a" scores 1/61 and the fusion is the same as for ["a"]
         assert_eq!(reciprocal_rank_fusion(&[&["a", "a", "c"], &["b", "c"]], RRF_K), vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn k_decides_between_a_first_place_in_one_list_and_a_deep_place_in_both() {
+        // A is first in the vectors only; B is about 30th in both lists. At k 60 the two lists' agreement wins (about 2/90 over 1/61), and at a small k (1/2
+        // over about 2/31) the first place does: changing RRF_K changes the order the server ships, so this pins the value.
+        let vectors: Vec<String> = std::iter::once("A".to_owned()).chain((0..29).map(|i| format!("x{i}"))).chain(std::iter::once("B".to_owned())).collect();
+        let words: Vec<String> = (0..29).map(|i| format!("w{i}")).chain(std::iter::once("B".to_owned())).collect();
+        assert_eq!(RRF_K, 60.0);
+        let at_60 = reciprocal_rank_fusion(&[&vectors, &words], RRF_K);
+        assert!(at_60.iter().position(|key| key == "B") < at_60.iter().position(|key| key == "A"), "{at_60:?}");
+        let at_1 = reciprocal_rank_fusion(&[&vectors, &words], 1.0);
+        assert!(at_1.iter().position(|key| key == "A") < at_1.iter().position(|key| key == "B"), "{at_1:?}");
     }
 
     #[test]

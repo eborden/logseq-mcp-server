@@ -876,7 +876,7 @@ async fn a_query_that_is_an_exact_token_lists_its_block_first() {
     let (results, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": query})).await.unwrap();
     assert_eq!(ids(&results)[0], uuid(6));
     assert_eq!(results.len(), 6, "every block is still listed: the words put one chunk first and drop none");
-    assert_eq!(meta["ranking"]["keywordMatches"], 1);
+    assert_eq!(meta["ranking"]["keywordChunks"], 1);
     assert_eq!(methods(&logseq), [DATALOG], "no call beyond the lookup of the ranked blocks");
     let expected = ranked(&index, query, None).await;
     assert_eq!(ids(&results), expected.iter().map(|id| uuid(*id)).collect::<Vec<_>>());
@@ -890,7 +890,7 @@ async fn a_question_no_chunk_holds_every_word_of_is_ranked_by_meaning_alone() {
     let search = index.search();
     let question = "why does the importer crash on large files";
     let (results, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": question})).await.unwrap();
-    assert!(meta["ranking"].get("keywordMatches").is_none(), "{meta}");
+    assert!(meta["ranking"].get("keywordChunks").is_none(), "{meta}");
     let vector = fake().embed_query(question).await.unwrap();
     let reader = IndexReader::open(&index.path, &manifest("graph alpha"), Duration::from_secs(5)).unwrap();
     let nearest: Vec<String> = reader.top_k(&vector, 200, None).unwrap().hits.iter().map(|hit| hit.block.as_str().to_owned()).collect();
@@ -905,8 +905,39 @@ async fn the_words_chunks_are_kept_to_the_blocks_the_other_filters_leave() {
     let index = index_with_a_ticket(&blocks).await;
     let search = index.search();
     let (results, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer files", "property": "status", "value": "doing"})).await.unwrap();
-    assert_eq!(meta["ranking"]["keywordMatches"], 2);
+    assert_eq!(meta["ranking"]["keywordChunks"], 2);
     let expected = ranked(&index, "importer files", Some(&[2, 3, 5])).await;
     assert_eq!(ids(&results), expected.iter().map(|id| uuid(*id)).collect::<Vec<_>>());
     assert!(!ids(&results).contains(&uuid(1)), "a block the filter leaves out is never listed");
+}
+
+#[tokio::test]
+async fn a_query_the_words_search_could_not_take_says_how_many_words_were_left_out() {
+    let (blocks, graph) = with_a_ticket();
+    let logseq = logseq_holding(&graph).await;
+    let index = index_with_a_ticket(&blocks).await;
+    let search = index.search();
+    // 40 distinct words: 32 are looked for and 8 are not, so no chunk can be said to hold every word and none is fused in
+    let long = (0..40).map(|i| format!("importer{i}")).collect::<Vec<_>>().join(" ");
+    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": long})).await.unwrap();
+    assert_eq!(meta["ranking"]["keywordWordsIgnored"], 8);
+    assert!(meta["ranking"].get("keywordChunks").is_none() && meta["ranking"].get("keywordsCapped").is_none(), "{meta}");
+    // a query that was taken whole says nothing of it
+    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer files"})).await.unwrap();
+    assert!(meta["ranking"].get("keywordWordsIgnored").is_none(), "{meta}");
+}
+
+#[tokio::test]
+async fn a_words_search_that_stopped_at_its_200_best_matches_says_so() {
+    // 201 blocks hold the word, so the search returns its 200 best and there may be more than were looked at
+    let blocks: Vec<(i64, i64, String)> = (1..=201).map(|n| (n, 5 + n % 3, format!("common notes entry{n}"))).collect();
+    let graph = graph_of(blocks.iter().map(|(id, page, text)| block(*id, *page, text, false)).collect());
+    let logseq = logseq_holding(&graph).await;
+    let index = thirty_index(&blocks).await;
+    let search = index.search();
+    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "common", "limit": 5})).await.unwrap();
+    assert_eq!((meta["ranking"]["keywordChunks"].clone(), meta["ranking"]["keywordsCapped"].clone()), (json!(200), json!(true)));
+    // with fewer matches than the cap it is not said
+    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "entry7"})).await.unwrap();
+    assert!(meta["ranking"].get("keywordsCapped").is_none(), "{meta}");
 }
