@@ -698,6 +698,107 @@ async fn the_old_entry_of_a_rewritten_page_goes_with_the_write_and_not_at_the_en
     assert!(!held.contains(&uuid(a)), "and its old entry is not held beside it, though the pass stopped before its removals");
 }
 
+/// The edited page "Alice Notes" under a new uuid, with a changed second block and a later file time, so it cannot be moved and is written as a changed page (#815).
+fn edit_under_a_new_uuid(world: &World, page: i64) -> String {
+    let mut graph = world.graph.lock().unwrap();
+    graph.page_mut(page).blocks[1].content = paragraph("bravoedited");
+    graph.page_mut(page).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    graph.move_uuid(page)
+}
+
+#[tokio::test]
+async fn a_replacement_the_embedder_could_not_write_keeps_the_old_entry_and_the_next_pass_reuses_its_chunks() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let chunks_before = world.held().1;
+    let new_a = edit_under_a_new_uuid(&world, a);
+    // The embedder is down for the edited chunk (and only for it, as the rest of the page's chunks are held).
+    world.embedder.failing(|texts, _| texts.iter().any(|t| t.contains("bravoedited")).then(|| EmbedError::Transient("down".to_owned())));
+    let report = world.boot().await.expect("one failed batch is under the limit in a row, so the pass goes on to its end");
+    assert_eq!((report.pages_failed, report.pages_removed), (1, 0), "the page is counted as failed and nothing is removed");
+    let held = world.held();
+    assert!(held.0.contains(&uuid(a)) && !held.0.contains(&new_a), "the old entry is kept until its replacement is written");
+    assert_eq!(held.1, chunks_before, "the index is as it was, chunks included");
+    // How the index reports it (#815): the entry is a page the index holds, so it is in `pages_indexed`; the page is also in `pages_failed`; nothing is added to the status.
+    let status = world.status.snapshot();
+    assert_eq!((status.pages_indexed, status.pages_failed, status.pages_total), (5, 1, Some(5)));
+
+    // The next boot finds the page by the same path (its file time) and writes it, with the chunk it already has reused and one chunk embedded.
+    world.embedder.healthy();
+    world.embedder.reset();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_written, report.pages_removed, report.pages_failed, report.chunks_embedded, report.chunks_reused), (1, 1, 0, 1, 1));
+    assert_eq!(world.embedder.texts_asked(), 1, "only the edited chunk is embedded");
+    let held = world.held();
+    assert!(held.0.contains(&new_a) && !held.0.contains(&uuid(a)) && held.0.len() == 5);
+    assert_eq!(held.1, 7);
+}
+
+#[tokio::test]
+async fn a_replacement_whose_blocks_logseq_could_not_read_keeps_the_old_entry() {
+    let world = World::stalling().await;
+    let (a, ..) = standard(&world);
+    world.boot_with(&world.stalling_setup(8, 100)).await.unwrap();
+    let chunks_before = world.held().1;
+    let new_a = edit_under_a_new_uuid(&world, a);
+    world.graph.lock().unwrap().stall = Some(Stall { over: 8, pages: vec![a], status: None });
+    let report = world.boot_with(&world.stalling_setup(8, 100)).await.expect("the pass finishes");
+    assert_eq!((report.pages_written, report.pages_failed, report.pages_removed), (0, 1, 0));
+    let held = world.held();
+    assert!(held.0.contains(&uuid(a)) && !held.0.contains(&new_a), "the old entry is kept");
+    assert_eq!(held.1, chunks_before);
+
+    world.graph.lock().unwrap().stall = None;
+    world.embedder.reset();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_written, report.pages_removed, report.pages_failed, report.chunks_embedded, report.chunks_reused), (1, 1, 0, 1, 1));
+    assert!(world.held().0.contains(&new_a) && !world.held().0.contains(&uuid(a)));
+}
+
+#[tokio::test]
+async fn a_replacement_that_lands_without_a_chunk_the_model_refused_has_no_old_entry_left_and_no_removal_call() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let new_a = edit_under_a_new_uuid(&world, a);
+    world.graph.lock().unwrap().page_mut(a).blocks[1].content = paragraph("refusedtext");
+    world.embedder.failing(|texts, _| texts.iter().any(|t| t.contains("refusedtext")).then(|| EmbedError::Permanent("longer than the context".to_owned())));
+    let calls_before = world.logseq_calls();
+    let report = world.boot().await.unwrap();
+    // The page is written without the refused chunk: it landed, so its old entry went with it and nothing is left to remove at the end of the pass.
+    assert_eq!((report.pages_written, report.pages_removed, report.chunks_skipped, report.pages_failed), (1, 1, 1, 0));
+    let held = world.held();
+    assert!(held.0.contains(&new_a) && !held.0.contains(&uuid(a)) && held.0.len() == 5);
+    assert_eq!(held.1, 6, "the refused chunk is not in the index, and no chunk of the old entry is left");
+    assert_eq!(world.logseq_calls() - calls_before, 1 + 3 + 2 + 1, "no graph check for a removal at the end of the pass");
+}
+
+#[tokio::test]
+async fn a_replacement_the_model_refused_outright_keeps_the_old_entry() {
+    let world = World::new().await;
+    let (a, b, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let chunks_before = world.held().1;
+    let new_a = edit_under_a_new_uuid(&world, a);
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.page_mut(a).blocks[1].content = paragraph("refusedtext");
+        // A second changed page in the batch, so that the pooled request holds two texts.
+        graph.page_mut(b).blocks[0].content = paragraph("charlieedited");
+        graph.page_mut(b).file_time = Some("2025-02-02T00:00:00.000Z".to_owned());
+    }
+    // The pooled request is refused, and the edited page asked for alone fails in a way that may pass: it is deferred, not written without its chunk.
+    world.embedder.failing(|texts, _| texts.iter().any(|t| t.contains("refusedtext")).then(|| if texts.len() > 1 { EmbedError::Permanent("refused".to_owned()) } else { EmbedError::Transient("down".to_owned()) }));
+    let mut setup = world.setup();
+    setup.settings.page_batch = 8;
+    let report = boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await.expect("one failed page is under the limit in a row");
+    assert_eq!((report.pages_written, report.pages_failed, report.pages_removed), (1, 1, 0), "the other page is written; the edited one is deferred");
+    let held = world.held();
+    assert!(held.0.contains(&uuid(a)) && !held.0.contains(&new_a), "the old entry is kept");
+    assert_eq!(held.1, chunks_before, "the other page was rewritten with the same number of chunks");
+}
+
 #[tokio::test]
 async fn a_page_told_by_its_content_that_comes_back_under_a_new_uuid_is_written_and_its_old_entry_removed() {
     let world = World::new().await;
