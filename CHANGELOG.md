@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note.
 
+## [2.3.1] - 2026-12-14
+
+A patch with no tool-contract change: `tools/list` and the recorded results are as in 2.3.0. It fixes two issues found while testing 2.3.0 against a real Ollama, both in the semantic index that `logseq_find_blocks` `query` reads. They only matter with a `semantic` section in the config file; without one the server does nothing new, as in 2.3.0.
+
+### Fixed
+
+- A second server process started while another held the index's write lease stayed a reader for its whole life: it never took the lease over, even after the first server finished, closed or died and the 30 seconds without a renewal had passed (#820, #825). It now waits and checks about every 15 seconds. When the lease is released or runs out it takes it, resumes the pass (the pages the other server wrote are found unchanged) and keeps the index. A lease that is still being renewed is never taken. It keeps waiting through a LogSeq outage (LogSeq down, or answering `null` while a graph is switched) and through an index file that stays locked past its wait: that try is skipped and the next one is made 15 seconds later, and it keeps reading the index meanwhile. Between tries it asks nothing of LogSeq or the model. A process that never finds the lease free still reads the shared index. It says so on stderr when it starts waiting and when it takes over, with no paths or graph data.
+- A `query` over an index that no pass has finished (for example one read by a second server while another builds it, or one a killed server left half built) did not say `index_partial`, so it ranked the pages that were there without saying the rest were missing (#821, #824). It now carries `index_partial`, with the total of pages unknown and no `pagesCounted` (no number is made up for it). A finished index never gets it on this ground. The warning's text changed for the process that is building the index before its listing is counted: it said "N pages are indexed", and now says how many pages the graph has is not known, and that no pass has finished on the index. When another server process holds the lease, it also says that one is building it.
+
+### Changed
+
+- The skills reference for `index_partial` (`skills/logseq-skills/references/results-and-limits.md`) names the new case, so an agent tells the user the list is partial. The docs follow both fixes: `docs/configuration.md` (the "One writer" and coverage bullets), `docs/tool-behaviour.md`, `docs/performance.md`, and the module and state docs in `src/semantic/` (#820, #821).
+
+### Known issues
+
+What remains from 2.3.0, tracked as issues:
+
+- A `semantic.dimension` that disagrees with the model is not caught when the config loads: it empties the index and wastes an indexing pass (#822). Leave `dimension` out to learn it from the model's first answer.
+- A writer that loses its lease, for example after the machine sleeps for longer than the 30-second lease in the middle of a build, stops writing and searches literally until the server is restarted, instead of rejoining as a waiting reader (#826). The index is intact and the server that took the lease keeps it. Restart the server that lost it.
+- Unchanged from 2.3.0, by design: the index follows edits one boot at a time, so a page edited while the server runs is picked up on the next boot (or when a waiting server takes over), and a `query` never reports the index as fresh. A graph with more pages than the index's cap is not indexed at all, and `query` says so with `semantic_unavailable`.
+
 ## [2.3.0] - 2026-12-13
 
 One contract change, and it is additive (ADR-0040, BR-0004): `logseq_find_blocks` takes an optional `query`, a topic or question in plain words ranked by meaning. It is off until you opt in. Without a `semantic` section in the config file the server does nothing new (no task, no file, no call), `query` searches the exact phrase as `text` does and says so in a warning, and the tool list is the same with and without the section. Nothing else in `tools/list` changed, and no other tool's result changed. Two recorded results changed, both text: the `find_blocks` description in `tools/list` and its line in the `logseq://guide` resource (each marked "result changes" below). The rest of the release is the machinery behind `query`, a new dependency in the release build, and skills guidance. There are no fixes to existing tools. Setup, the model measurements and the caveats are in [docs/configuration.md](docs/configuration.md#semantic-search-opt-in-used-by-find_blocks-query).
@@ -283,6 +304,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[2.3.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.0.1...v2.1.0
