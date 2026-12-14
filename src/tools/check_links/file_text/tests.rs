@@ -901,7 +901,8 @@ async fn a_timeout_before_the_allow_list_passed_is_the_one_refusal() {
     // an allowed path that is slow to resolve looks exactly like any other that is
     let result = reader
         .read_texts_with(vec![path], None, |seam: Seam<'_>| {
-            if let Seam::Resolving(_) = seam {
+            // the one path is at position 0; naming it reads the field the seam carries
+            if let Seam::Resolving(0) = seam {
                 std::thread::sleep(Duration::from_millis(400));
             }
         })
