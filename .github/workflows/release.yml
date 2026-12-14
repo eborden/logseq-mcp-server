@@ -111,13 +111,15 @@ jobs:
 
       # Installs the toolchain rust-toolchain.toml names, with the target added. The build cache is off: a
       # release is built from the lockfile alone, and a cold build is a few minutes (#304).
+      # A compiler warning fails the build, here as in ci.yml (#823): `-D warnings` is the switch cargo 1.88 honours,
+      # and `build-warnings: deny` is the one a later toolchain reads.
       - name: Set up the Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
           target: ${{ matrix.target }}
           cache: false
-          rustflags: ""
-          build-warnings: warn
+          rustflags: -D warnings
+          build-warnings: deny
 
       - name: Check the compiler is the pinned one
         run: |
@@ -233,8 +235,8 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
           cache: false
-          rustflags: ""
-          build-warnings: warn
+          rustflags: -D warnings
+          build-warnings: deny
 
       - name: Install cargo-about (pinned by checksum)
         run: |
