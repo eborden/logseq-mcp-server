@@ -20,6 +20,7 @@ CI treats a compiler warning as an error (#823): the Rust job and the release le
 ```bash
 RUSTFLAGS="-D warnings" cargo build --locked --all-targets    # the lib, the binary, the tests and the examples
 RUSTFLAGS="-D warnings" cargo test --locked --no-run          # the same, for the test build only
+RUSTFLAGS="-D warnings" cargo build --release --locked --all-targets   # the release profile: some code exists only without debug_assertions
 ```
 
 Fix a warning at its cause (delete the unused import or code, or read the field). A `#[allow(...)]` needs a comment that says why. Dependencies are built with `--cap-lints`, so only this crate's warnings count. Use a separate `CARGO_TARGET_DIR` if you want to keep your usual build: a different `RUSTFLAGS` rebuilds everything once.
