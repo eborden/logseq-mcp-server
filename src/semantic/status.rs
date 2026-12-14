@@ -29,7 +29,9 @@ pub enum Unavailable {
     TooManyPages,
     /// The index file can't be placed or opened (a path inside the repository or the graph, a file that isn't an index, a full disk).
     Index,
-    /// The writer lost its lease or its file; it stops, and the next boot builds the index again.
+    /// The writer stopped for good: its file was deleted and the rebuild is spent, or the boot alone ([`crate::semantic::boot::run_with`], which nothing
+    /// follows) lost its lease; the next boot finishes the work. A server that keeps the index and loses its lease to another process does **not** end
+    /// here (#826): it waits for the lease again as a reader ([`State::OtherWriter`]).
     WriterStopped,
 }
 
@@ -58,6 +60,9 @@ pub enum State {
     /// The last pass finished, or stopped for a reason in [`IndexStatus::last_pass`]. The writer sleeps until its next pass (every [`crate::semantic::boot::Start::refresh`], 15 minutes, with the counts of the last pass kept); a server waiting for the lease ([`State::OtherWriter`]) runs a pass when it takes over.
     Idle,
     /// Another server process holds the writer lease and is keeping the index. This process reads it, and tries for the lease again every [`crate::semantic::boot::Start::lease_poll`].
+    /// A writer that lost its lease to another process (it was cut off for longer than the lease's term, a machine's sleep for one) is here too (#826): its
+    /// status is reset to that of a reader that never had the lease (`last_pass` and the counts of the pass it ran are gone, since another process is
+    /// changing the index), and it takes the lease again, and runs a pass, when the other lets go or runs out.
     OtherWriter,
     /// The reconciler can't run, for this reason.
     Unavailable(Unavailable),

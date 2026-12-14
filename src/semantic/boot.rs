@@ -25,12 +25,17 @@
 //!    after the same question about the open graph), then sleeps again, for the life of the process. Servers that wait for the lease do
 //!    not run passes of their own. A pass that stops (LogSeq or the embedder down, a graph switched, an empty listing while the index
 //!    holds pages) is shown in the status and tried again at the next interval; it does not end the loop. A writer that loses its lease
-//!    stops, and says so. Everything runs on the background task, so a search or any other tool never waits for it. Stderr gets a line
+//!    (it was cut off for longer than the 30 seconds of its term, as a sleeping machine is, and another server process took the lease) does not
+//!    stop for good (#826): it says so, drops its status to that of a server that found the lease held (state [`State::OtherWriter`], nothing of its
+//!    last pass kept, since another process is changing the index now) and goes back to step 5 as a waiting reader, after one [`Start::lease_poll`].
+//!    It has written nothing since the loss, and it takes the lease again, and runs a pass, when the other process lets go of it or lets it run out.
+//!    Everything runs on the background task, so a search or any other tool never waits for it. Stderr gets a line
 //!    for a pass that changed something or left a page undone ([`worth_a_line`]), and one line for a run of passes that stop and one for
 //!    its end ([`Stretch`]), never one per interval.
 //!
-//! A pass starts on boot, when a waiting server takes over the lease (step 5), and every [`Start::refresh`] after that by the server that
-//! keeps the lease ([`keep_with`]). There is no watcher of the graph. [`run_with`] is the boot alone, to the end of its first pass.
+//! A pass starts on boot, when a waiting server takes over the lease (step 5, a displaced writer included), and every [`Start::refresh`] after that by the server that
+//! keeps the lease ([`keep_with`]). There is no watcher of the graph. [`run_with`] is the boot alone, to the end of its first pass; a lease lost in that pass ends it (nothing follows to wait in), as the status says
+//! ([`Unavailable::WriterStopped`]), where [`keep_with`] waits.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,7 +47,7 @@ use crate::semantic::config::SemanticConfig;
 use crate::semantic::embedder::{EmbedError, Embedder};
 use crate::semantic::http_embedder::{HttpEmbedder, ensure_local_http};
 use crate::semantic::reconcile::{LogseqFailure, PassReport, Reconciler, Settings, Stop};
-use crate::semantic::status::{IndexSite, State, StatusCell, Unavailable};
+use crate::semantic::status::{IndexSite, IndexStatus, State, StatusCell, Unavailable};
 use crate::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, OpenOutcome, RebuildReason, StoreError, WriterOptions, default_index_path};
 use crate::semantic::wire::current_graph;
 
@@ -158,23 +163,45 @@ async fn connect(config: &SemanticConfig, setup: &Setup, status: &StatusCell) ->
 /// Everything after the embedder is made, so a test can use the fake one: the boot to the end of its first pass. The writer is let go
 /// when this returns; [`keep_with`] is the one that keeps it.
 pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) -> Option<PassReport> {
-    start(embedder, setup, status, false).await.and_then(|booted| booted.report)
+    start(embedder, setup, status, false, false).await.and_then(|booted| booted.report)
 }
 
 /// [`run_with`], and then the next pass every [`Start::refresh`], by the same writer, holding its lease the whole time (#828). Returns when
 /// the boot ends in [`Unavailable`] or a pass that stops it, when the writer loses its lease or when the index file is deleted again and the
 /// rebuild is spent; otherwise it runs for the life of the process, so the caller spawns it. A pass that stops does not end it.
 pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) {
-    while let Some(booted) = start(Arc::clone(&embedder), setup, status, true).await {
+    let mut displaced = false;
+    while let Some(booted) = start(Arc::clone(&embedder), setup, status, true, displaced).await {
+        displaced = false;
         match refreshing(&booted.reconciler, setup).await {
             // The index file was deleted under the writer while it slept or on a later pass: the boot runs again, as it does when the file goes
             // during the first pass, so it asks LogSeq which graph is open **now** and builds the index for that one (a graph switched in the
             // meantime is the one it is made for), at most once per interval since the writer sleeps first. The writer is let go first, so the new
             // one can take the lease.
             Ended::FileGone if setup.start.rebuilds > 0 => {}
-            Ended::FileGone | Ended::LeaseLost => return,
+            Ended::FileGone => return,
+            // Another process took the lease (this one was cut off for longer than its term, say by a machine that slept): the index is intact and
+            // that process is keeping it, so this one goes back to waiting for the lease as a reader that never had it (#826). The writer is
+            // let go first (it gives nothing up that is not its own), and it has written nothing since the loss.
+            Ended::LeaseLost => {
+                drop(booted);
+                step_aside(setup, status).await;
+                displaced = true;
+            }
         }
     }
+}
+
+/// The line for a writer whose lease another process took (said once, by whoever finds out).
+const DISPLACED: &str = "semantic index: another server process has the index now, so this one stops writing it and reads it, and takes the lease again if that one stops";
+
+/// What a writer does when its lease is gone (#826): it is a reader now. Its status is that of a reader that found the lease held, **nothing of the
+/// pass it ran**: the counts and the end of that pass are of an index another process is changing, and a stopped pass that "is finished on the next
+/// server start" would not be true. A `query` learns how much the index holds, and whether any pass finished on it, from the index file, as it does for any
+/// waiting server. Then it sleeps one [`Start::lease_poll`], so the process that took the lease is not raced for it.
+async fn step_aside(setup: &Setup, status: &StatusCell) {
+    status.update(|s| *s = IndexStatus { state: State::OtherWriter, ..IndexStatus::starting() });
+    tokio::time::sleep(setup.start.lease_poll).await;
 }
 
 /// What a pass found out about the writer's file or lease, ending the loop.
@@ -205,7 +232,7 @@ async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup
                 return Ended::FileGone;
             }
             Err(Stop::Store(StoreError::LeaseLost | StoreError::LeaseHeld)) => {
-                eprintln!("semantic index: another server process has the index now, so this one stops writing it");
+                eprintln!("{DISPLACED}");
                 return Ended::LeaseLost;
             }
             Err(stop) => {
@@ -273,11 +300,13 @@ struct Booted<E: Embedder> {
 }
 
 /// The boot: everything up to and including the first pass. `keeping` says a loop follows ([`keep_with`]), so a pass that stopped early does not
-/// end the writer: it holds the lease and the next interval's pass tries again. `None` when nothing is kept: the boot ended in
-/// [`Unavailable`], or the writer lost its lease or its file.
-async fn start<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>, keeping: bool) -> Option<Booted<E>> {
+/// end the writer: it holds the lease and the next interval's pass tries again. A writer that loses its lease to another process while the boot's pass
+/// runs goes back to waiting for it ([`step_aside`]), as one displaced later does (#826). `displaced` says it already is one: the loop starts in the
+/// waiting state, the lease having been lost after an earlier boot. `None` when nothing is kept: the boot ended in [`Unavailable`], or the writer lost
+/// its file, or (with nothing following, `keeping` false) its lease.
+async fn start<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>, keeping: bool, displaced: bool) -> Option<Booted<E>> {
     let mut rebuilds_left = setup.start.rebuilds;
-    let mut waiting = false;
+    let mut waiting = displaced;
     // Whether the wait is in a stretch in which LogSeq did not say which graph is open: one line on stderr for the stretch, not one per try.
     let mut logseq_missing = false;
     loop {
@@ -362,7 +391,14 @@ async fn start<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, statu
                 drop(reconciler);
             }
             // A pass that stops (LogSeq or the embedder down, a graph switched) leaves the index as it was, and the writer is still the writer.
-            Err(stop) if keeping && !matches!(stop, Stop::Store(StoreError::LeaseLost | StoreError::LeaseHeld | StoreError::FileGone)) => {
+            // Another process took the lease while the pass ran: this one reads the index now, and takes the lease again if that one stops (#826).
+            Err(Stop::Store(StoreError::LeaseLost | StoreError::LeaseHeld)) if keeping => {
+                eprintln!("{DISPLACED}");
+                drop(reconciler);
+                step_aside(setup, status).await;
+                waiting = true;
+            }
+            Err(stop) if keeping && !matches!(stop, Stop::Store(StoreError::FileGone)) => {
                 eprintln!("semantic index: the pass stopped early, and is tried again at the next refresh: {stop}");
                 return Some(Booted { reconciler, report: None });
             }
