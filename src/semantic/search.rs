@@ -349,10 +349,14 @@ impl Fallback {
 }
 
 /// What a user is told about a pass that stopped (#828): the writer runs a pass about every 15 minutes, so a stop is tried again without a restart.
-/// Only a writer that ended (its lease or its file lost) needs one.
+/// Only a writer that ended (its file lost with no rebuild left, or a boot that is not followed by a loop) needs one, and another graph open needs the
+/// user to switch back, or to restart the server for the graph that is open.
 fn stopped_pass(reason: Unavailable) -> String {
     match reason {
         Unavailable::WriterStopped => format!(" The last indexing pass stopped: {reason}. It is finished on the next server start."),
+        Unavailable::OtherGraph => format!(
+            " The last indexing pass stopped: {reason}. The server tries again at its next pass, within about 15 minutes, and goes on once the graph the index is for is open again; to index the graph that is open now, the user restarts the server."
+        ),
         _ => format!(" The last indexing pass stopped: {reason}. The server tries again at its next pass, within about 15 minutes, and no restart is needed."),
     }
 }
