@@ -26,7 +26,7 @@ You keep notes in LogSeq and want an AI assistant to use them: "what do I know a
 | Kind | Tools | Use for |
 |---|---|---|
 | `get` | `get_page`, `get_block`, `get_current`, `get_graph` | One thing you can name: a page, a block, what is open now, the graph |
-| `find` | `find_blocks`, `find_pages` | Things that match a filter: text, page, links, property, period |
+| `find` | `find_blocks`, `find_pages` | Things that match a filter: text (or, with opt-in semantic search, a `query` in plain words), page, links, property, period |
 | `explore` | `explore_context`, `explore_network`, `explore_timeline` | Walking outward from a page: context, links, time |
 | `check` | `check_links` | A gate on a `[[link]]` pass before you save it |
 
