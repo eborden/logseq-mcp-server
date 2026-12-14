@@ -71,7 +71,7 @@ function denyingProblems(name: string, source: string): string[] {
     .join('\n')
     .replace(/\\\n\s*/g, ' ');
   const rules: [RegExp, string][] = [
-    [/(?:-D|--deny)\s*warnings/, 'denies warnings (-D warnings or --deny warnings)'],
+    [/(?:-D|--deny)[\s=]*(?:warnings|deprecated)\b/, 'denies warnings or deprecations (-D, -D=, --deny or --deny= with warnings or deprecated)'],
     [/\b(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_WARNINGS)\s*[:=]/, 'sets RUSTFLAGS or CARGO_BUILD_WARNINGS outside the setup action'],
     [/\bbuild\.warnings\s*=\s*\\?["']?deny/, 'sets build.warnings to deny'],
   ];
@@ -225,8 +225,18 @@ ${opts.setup ?? '          rustflags: -D warnings\n          build-warnings: den
       it('when a job, a step or a run command denies by another route', () => {
         expect(noDenyProblems('x.yml', release({ job: '    env:\n      RUSTFLAGS: -D warnings\n' }), 1).join('\n')).toMatch(/denies warnings/);
         expect(noDenyProblems('x.yml', release({ job: '    env:\n      CARGO_BUILD_WARNINGS: deny\n' }), 1).join('\n')).toMatch(/outside the setup action/);
-        for (const run of ['RUSTFLAGS="-D warnings" cargo build --locked', 'cargo rustc -- --deny warnings', 'cargo build --locked --config build.warnings=deny']) {
-          expect(noDenyProblems('x.yml', release({ run }), 1).join('\n'), run).not.toEqual('');
+        const cases: [string, RegExp][] = [
+          ['RUSTFLAGS="-D warnings" cargo build --locked', /sets RUSTFLAGS or CARGO_BUILD_WARNINGS outside the setup action/],
+          ['cargo rustc -- --deny warnings', /denies warnings or deprecations/],
+          ['cargo rustc -- --deny=warnings', /denies warnings or deprecations/],
+          ['cargo rustc -- -D=warnings', /denies warnings or deprecations/],
+          ['cargo rustc -- -Dwarnings', /denies warnings or deprecations/],
+          ['cargo rustc -- -D deprecated', /denies warnings or deprecations/],
+          ['cargo rustc -- --deny=deprecated', /denies warnings or deprecations/],
+          ['cargo build --locked --config build.warnings=deny', /sets build\.warnings to deny/],
+        ];
+        for (const [run, message] of cases) {
+          expect(noDenyProblems('x.yml', release({ run }), 1).join('\n'), run).toMatch(message);
         }
       });
 
