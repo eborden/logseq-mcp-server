@@ -211,9 +211,16 @@ impl Ready {
         Ok(Ranking { order, chunks: nearest.hits.len(), complete: nearest.complete, keyword_chunks, words_ignored: words.words_ignored, keywords_capped })
     }
 
-    /// Whether the index is not the whole graph as of its last pass: still being built, a pass that stopped, or fewer pages than counted.
+    /// Whether the index is not the whole graph as of its last pass: still being built, a pass that stopped, fewer pages than counted, or no
+    /// pass has ever finished on it. The last one is what a reader can know of an index another server process is building (ADR-0040 point 6):
+    /// it has no listing count or pass of its own, but the store's `last_reconciled_ms` is set only when a pass finishes, so `None` is a first
+    /// pass that has not (a killed writer left it half built, or it is still going). An index with a finished pass is never partial on this
+    /// ground, whichever process reads it.
     pub fn is_partial(&self) -> bool {
-        self.status.state == State::Indexing || matches!(self.status.last_pass, Some(PassEnd::Stopped(_))) || self.status.coverage().is_some_and(|coverage| coverage < 1.0)
+        self.status.state == State::Indexing
+            || matches!(self.status.last_pass, Some(PassEnd::Stopped(_)))
+            || self.status.coverage().is_some_and(|coverage| coverage < 1.0)
+            || self.coverage.last_reconciled_ms.is_none()
     }
 }
 
@@ -343,12 +350,16 @@ pub fn partial_warning(ready: &Ready) -> ResultWarning {
     let status = &ready.status;
     let held = match (status.pages_total, status.coverage()) {
         (Some(total), Some(coverage)) => format!("{} of {total} pages are indexed ({}%)", status.pages_indexed.max(ready.coverage.pages), (coverage * 100.0).floor()),
+        // No pass has finished on an index this process did not count (another server process is building it, or a killed one left it half built):
+        // how many pages the graph has is unknown here, and no number is made up for it
+        _ if ready.coverage.last_reconciled_ms.is_none() => format!("{} pages are indexed, and how many the graph has is not known: no indexing pass has finished on this index", ready.coverage.pages),
         _ => format!("{} pages are indexed", ready.coverage.pages),
     };
     let mut message = format!("The semantic index is partial: {held}, so blocks on the other pages can't appear in this ranking. A repeat of this call may give another list while the index is built.");
     match status.last_pass {
         Some(PassEnd::Stopped(reason)) => message.push_str(&format!(" The last indexing pass stopped: {reason}. It is finished on the next server start.")),
         _ if status.state == State::Indexing => message.push_str(" The server is still indexing; try again later for the rest."),
+        _ if status.state == State::OtherWriter => message.push_str(" Another server process is building it; try again later for the rest."),
         _ => {}
     }
     ResultWarning::new(PARTIAL_CODE, message)

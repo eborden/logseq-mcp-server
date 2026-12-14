@@ -127,6 +127,12 @@ fn page_uuid(page: i64) -> PageUuid {
 
 /// An index of the blocks `(id, page, text)` made for graph `graph`, one chunk each, with a status that says a pass finished.
 async fn index_of(blocks: &[(i64, i64, &str)], graph: &str) -> Index {
+    index_built(blocks, graph, true).await
+}
+
+/// The same, and when `reconciled` is false, as a writer that was killed before its first pass finished leaves it: the pages are in, and the
+/// store's `last_reconciled_ms` was never set.
+async fn index_built(blocks: &[(i64, i64, &str)], graph: &str, reconciled: bool) -> Index {
     let dir = std::env::temp_dir().join(format!("logseq-mcp-query-{}-{}", std::process::id(), DIRS.fetch_add(1, Ordering::SeqCst)));
     std::fs::create_dir_all(&dir).unwrap();
     let dir = dir.canonicalize().unwrap();
@@ -144,7 +150,9 @@ async fn index_of(blocks: &[(i64, i64, &str)], graph: &str) -> Index {
         let record = PageRecord::new(page_uuid(*page), PageLabel::new(&format!("made up page {page}")).unwrap(), PageSignal::parse("s").unwrap(), ContentHash::parse(&format!("{:016x}", fnv("page"))).unwrap(), chunks).unwrap();
         writer.replace_page(&record).unwrap();
     }
-    writer.mark_reconciled().unwrap();
+    if reconciled {
+        writer.mark_reconciled().unwrap();
+    }
     drop(writer);
     let (pages, chunks) = (pages.len() as u64, blocks.len() as u64);
     let mut index = Index { dir, path, status: Arc::new(StatusCell::new()), pages, chunks };
@@ -235,6 +243,10 @@ fn codes(meta: &Value) -> Vec<String> {
     meta["warnings"].as_array().unwrap().iter().map(|warning| warning["code"].as_str().unwrap().to_owned()).collect()
 }
 
+fn warning_count(meta: &Value, code: &str) -> usize {
+    meta["warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == code).count()
+}
+
 fn warning<'a>(meta: &'a Value, code: &str) -> &'a Value {
     meta["warnings"].as_array().unwrap().iter().find(|warning| warning["code"] == code).unwrap_or_else(|| panic!("no {code} warning in {meta}"))
 }
@@ -253,8 +265,13 @@ fn main_graph() -> Graph {
 }
 
 async fn main_index() -> Index {
+    main_index_built(true).await
+}
+
+/// The main fixture's index, with or without a finished pass recorded in the store (see [`index_built`]).
+async fn main_index_built(reconciled: bool) -> Index {
     let blocks: Vec<(i64, i64, &str)> = BLOCKS.iter().map(|(id, page, text, _)| (*id, *page, *text)).collect();
-    index_of(&blocks, "graph alpha").await
+    index_built(&blocks, "graph alpha", reconciled).await
 }
 
 // ---- text and query are two ways to find, and a call has one ----
@@ -378,6 +395,90 @@ async fn a_partial_index_still_ranks_and_says_how_much_of_the_graph_it_holds() {
     let message = partial["message"].as_str().unwrap();
     assert!(message.contains("3 of 12 pages") && message.contains("25%") && message.contains("still indexing"), "{message}");
     assert_eq!(meta["ranking"]["index"]["state"], "indexing");
+}
+
+/// What a process that did not build the index knows of it (#821): another server process holds the lease, so it has no listing count and no pass.
+fn a_reader(s: &mut logseq_mcp_server::semantic::status::IndexStatus) {
+    s.state = State::OtherWriter;
+    s.pages_total = None;
+    s.pages_indexed = 0;
+    s.chunks = 0;
+    s.last_pass = None;
+}
+
+#[tokio::test]
+async fn a_reader_of_an_index_no_pass_has_finished_says_it_is_partial_and_does_not_make_up_a_total() {
+    let logseq = logseq_holding(&main_graph()).await;
+    let index = main_index_built(false).await;
+    let search = index.search_staged(a_reader);
+    let (results, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
+    assert_eq!(results.len(), 5, "what is indexed is ranked");
+    let message = warning(&meta, "index_partial")["message"].as_str().unwrap().to_owned();
+    assert!(message.starts_with("The semantic index is partial: 3 pages are indexed, and how many the graph has is not known"), "{message}");
+    assert!(message.contains("no indexing pass has finished") && message.contains("Another server process is building it"), "{message}");
+    assert!(!message.contains(" of 3 pages") && !message.contains('%'), "no total or share is invented: {message}");
+    let index_object = &meta["ranking"]["index"];
+    assert_eq!(index_object["state"], "kept by another server");
+    assert_eq!(index_object["pagesIndexed"], 3);
+    assert!(index_object.get("pagesCounted").is_none(), "{index_object}");
+    assert_eq!(index_object["ageSeconds"], Value::Null);
+    assert_eq!(warning_count(&meta, "index_partial"), 1);
+}
+
+#[tokio::test]
+async fn a_completed_index_is_never_partial_for_a_reader_or_for_the_process_that_built_it() {
+    let logseq = logseq_holding(&main_graph()).await;
+    let index = main_index().await;
+
+    // a second server process reading an index a pass finished: it has no status of its own to say so, and the store does
+    let (_, meta) = call(&logseq, &snapshots(), Some(&index.search_staged(a_reader)), json!({"query": "importer crashes"})).await.unwrap();
+    assert_eq!(warning_count(&meta, "index_partial"), 0, "{meta}");
+    assert_eq!(meta["ranking"]["index"]["state"], "kept by another server");
+    assert!(meta["ranking"]["index"]["ageSeconds"].is_number());
+
+    // the process that built it, idle after its pass
+    let (_, meta) = call(&logseq, &snapshots(), Some(&index.search()), json!({"query": "importer crashes"})).await.unwrap();
+    assert_eq!(warning_count(&meta, "index_partial"), 0, "{meta}");
+}
+
+#[tokio::test]
+async fn ready_is_partial_exactly_when_the_store_has_no_finished_pass_or_the_status_says_so() {
+    for (reconciled, change, partial) in [
+        (false, a_reader as fn(&mut logseq_mcp_server::semantic::status::IndexStatus), true),
+        (true, a_reader, false),
+        // a status that sees nothing wrong does not hide an index no pass finished
+        (false, |_: &mut logseq_mcp_server::semantic::status::IndexStatus| {}, true),
+        (true, |_: &mut logseq_mcp_server::semantic::status::IndexStatus| {}, false),
+        // and the status still says what the store can't
+        (true, |s: &mut logseq_mcp_server::semantic::status::IndexStatus| s.state = State::Indexing, true),
+    ] {
+        let index = main_index_built(reconciled).await;
+        let search = index.search_staged(change);
+        let ready = search.prepare("importer crashes").await.unwrap();
+        assert_eq!(ready.is_partial(), partial, "reconciled: {reconciled}, status: {:?}", ready.status);
+        assert_eq!(ready.coverage.last_reconciled_ms.is_some(), reconciled);
+    }
+}
+
+#[tokio::test]
+async fn the_partial_warning_for_a_reader_names_the_other_process_and_never_a_total() {
+    let index = main_index_built(false).await;
+    let ready = index.search_staged(a_reader).prepare("importer crashes").await.unwrap();
+    let warning = logseq_mcp_server::semantic::search::partial_warning(&ready);
+    assert_eq!(warning.code, "index_partial");
+    assert_eq!(
+        warning.message,
+        "The semantic index is partial: 3 pages are indexed, and how many the graph has is not known: no indexing pass has finished on this index, so blocks on the other pages can't appear in this ranking. A repeat of this call may give another list while the index is built. Another server process is building it; try again later for the rest."
+    );
+
+    // the process that is indexing it itself, before its listing is counted: the same truth, in its own words
+    let ready = index.search_staged(|s| {
+        s.state = State::Indexing;
+        s.pages_total = None;
+        s.last_pass = None;
+    }).prepare("importer crashes").await.unwrap();
+    let message = logseq_mcp_server::semantic::search::partial_warning(&ready).message;
+    assert!(message.contains("how many the graph has is not known") && message.contains("The server is still indexing") && !message.contains("Another server process"), "{message}");
 }
 
 #[tokio::test]
