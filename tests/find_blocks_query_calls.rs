@@ -520,6 +520,23 @@ async fn a_pass_that_stopped_is_read_from_the_status_and_its_reason_is_in_the_wa
 }
 
 #[tokio::test]
+async fn a_pass_stopped_by_another_open_graph_goes_on_only_when_that_graph_is_open_again() {
+    let logseq = logseq_holding(&main_graph()).await;
+    let index = main_index().await;
+    let search = index.search_staged(|s| {
+        s.pages_total = Some(9);
+        s.last_pass = Some(PassEnd::Stopped(Unavailable::OtherGraph));
+    });
+    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
+    let message = warning(&meta, "index_partial")["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("The last indexing pass stopped: LogSeq has another graph open than the one the index is for, so the index is left as it is. The server tries again at its next pass, within about 15 minutes, and goes on once the graph the index is for is open again; to index the graph that is open now, the user restarts the server."),
+        "{message}"
+    );
+    assert!(!message.contains("no restart is needed"), "it holds only if the user switches back: {message}");
+}
+
+#[tokio::test]
 async fn only_a_writer_that_ended_still_asks_for_a_restart() {
     let logseq = logseq_holding(&main_graph()).await;
     let index = main_index().await;
