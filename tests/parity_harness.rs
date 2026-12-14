@@ -593,6 +593,8 @@ fn the_clock_list_names_only_real_cases_and_none_twice() {
 }
 
 /// 2026-07-12T03:30:00Z, 16 months on: a case that reads only the month or the year changes at this instant.
+/// Only the debug-build test below uses it (a release build ignores the clock), so it exists only there.
+#[cfg(debug_assertions)]
 const MONTHS_ON_MS: i64 = 1_783_827_000_000;
 
 #[cfg(debug_assertions)]

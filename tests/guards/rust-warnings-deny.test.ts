@@ -30,6 +30,29 @@ function setupSteps(source: string): { job: string; line: number; with: YamlNode
   return found;
 }
 
+/**
+ * Ways to set or lower the warning switches outside the setup action's two inputs, on any line that isn't a comment
+ * (a trailing ` # comment` is dropped too). The action leaves an existing RUSTFLAGS or CARGO_BUILD_WARNINGS alone, and a
+ * `run:` command can override either for itself: an inline `RUSTFLAGS=` prefix, `--config build.rustflags=...` or
+ * `--config build.warnings=...`, `-A warnings`, `--cap-lints`.
+ */
+function loweringProblems(name: string, source: string): string[] {
+  const text = source
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('#'))
+    .map(line => line.replace(/\s#.*$/, ''))
+    .join('\n')
+    .replace(/\\\n\s*/g, ' ');
+  const rules: [RegExp, string][] = [
+    [/^\s*(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_WARNINGS)\s*:/m, 'sets RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_RUSTFLAGS or CARGO_BUILD_WARNINGS in an env block, which the setup action would leave alone'],
+    [/\b(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_WARNINGS)=/, 'sets RUSTFLAGS or CARGO_BUILD_WARNINGS inline on a command'],
+    [/--config\b[^\n]*\bbuild\.(?:rustflags|warnings)\b/, 'overrides build.rustflags or build.warnings with --config'],
+    [/\bbuild\.(?:rustflags|warnings)\s*=/, 'sets build.rustflags or build.warnings (a cargo config file or --config)'],
+    [/-A\s*warnings|--cap-lints/, 'lowers warnings (-A warnings or --cap-lints)'],
+  ];
+  return rules.filter(([pattern]) => pattern.test(text)).map(([, what]) => `${name}: ${what}`);
+}
+
 /** What a workflow must hold for warnings to fail its Rust steps. An empty list means it holds. */
 function warningProblems(name: string, source: string, expectedSteps: number): string[] {
   const problems: string[] = [];
@@ -42,10 +65,7 @@ function warningProblems(name: string, source: string, expectedSteps: number): s
     const flags = step.with?.map.get('rustflags')?.value;
     if (flags !== '-D warnings') problems.push(`${where}: rustflags is ${JSON.stringify(flags)}, not "-D warnings"`);
   }
-  // Nothing may set the same switches another way and override the action (it leaves an existing value alone)
-  const text = source.split('\n').filter(line => !line.trimStart().startsWith('#')).join('\n');
-  if (/^\s*(?:RUSTFLAGS|CARGO_BUILD_WARNINGS|CARGO_ENCODED_RUSTFLAGS):/m.test(text)) problems.push(`${name}: sets RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS or CARGO_BUILD_WARNINGS in an env block, which the setup action would leave alone`);
-  if (/-A\s*warnings|--cap-lints/.test(text)) problems.push(`${name}: lowers warnings (-A warnings or --cap-lints)`);
+  problems.push(...loweringProblems(name, source));
   return problems;
 }
 
@@ -71,41 +91,77 @@ describe('warnings fail the Rust jobs (#823)', () => {
   });
 
   describe('fails when it is broken', () => {
-    const ci = read('ci.yml');
-    const release = read('release.yml');
-    const changed = (source: string, from: string, to: string, all = false) => {
-      expect(source, `the text to break is there: ${from}`).toContain(from);
-      return all ? source.split(from).join(to) : source.replace(from, to);
-    };
+    // Small synthetic workflows, so an unrelated edit of ci.yml or release.yml never breaks these cases
+    const workflow = (opts: { setup?: string; job?: string; run?: string } = {}) => `name: x
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+${opts.job ?? ''}    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        with:
+${opts.setup ?? '          rustflags: -D warnings\n          build-warnings: deny\n'}      - name: Build
+        run: |
+          ${(opts.run ?? 'cargo build --locked').split('\n').join('\n          ')}
+`;
 
-    it('when build-warnings goes back to warn', () => {
-      const broken = changed(ci, '          build-warnings: deny', '          build-warnings: warn');
-      expect(warningProblems('ci.yml', broken, 1).join('\n')).toMatch(/build-warnings is "warn", not "deny"/);
+    it('passes for the good synthetic workflow', () => {
+      expect(warningProblems('x.yml', workflow(), 1)).toEqual([]);
     });
 
-    it('when build-warnings is dropped from the last release job', () => {
-      const line = '          build-warnings: deny\n';
-      const at = release.lastIndexOf(line);
-      expect(at, 'the line to drop is there').toBeGreaterThan(-1);
-      const broken = release.slice(0, at) + release.slice(at + line.length);
-      expect(warningProblems('release.yml', broken, 2).join('\n')).toMatch(/job "notices".*build-warnings is undefined/);
+    it('when build-warnings goes back to warn, is dropped or is emptied', () => {
+      const flags = '          rustflags: -D warnings\n';
+      expect(warningProblems('x.yml', workflow({ setup: `${flags}          build-warnings: warn\n` }), 1).join('\n')).toMatch(/build-warnings is "warn", not "deny"/);
+      expect(warningProblems('x.yml', workflow({ setup: flags }), 1).join('\n')).toMatch(/build-warnings is undefined/);
+      expect(warningProblems('x.yml', workflow({ setup: `${flags}          build-warnings: ""\n` }), 1).join('\n')).toMatch(/build-warnings is "", not "deny"/);
     });
 
-    it('when rustflags is emptied or dropped', () => {
-      expect(warningProblems('ci.yml', changed(ci, '          rustflags: -D warnings', '          rustflags: ""'), 1).join('\n')).toMatch(/rustflags is "", not "-D warnings"/);
-      expect(warningProblems('release.yml', changed(release, '          rustflags: -D warnings\n', '', true), 2).join('\n')).toMatch(/rustflags is undefined/);
+    it('when rustflags is emptied, dropped or widened', () => {
+      const warn = '          build-warnings: deny\n';
+      expect(warningProblems('x.yml', workflow({ setup: `          rustflags: ""\n${warn}` }), 1).join('\n')).toMatch(/rustflags is "", not "-D warnings"/);
+      expect(warningProblems('x.yml', workflow({ setup: warn }), 1).join('\n')).toMatch(/rustflags is undefined/);
+      expect(warningProblems('x.yml', workflow({ setup: `          rustflags: -D warnings -A dead_code\n${warn}` }), 1).join('\n')).toMatch(/rustflags is "-D warnings -A dead_code"/);
     });
 
-    it('when a job sets RUSTFLAGS itself, or lowers warnings', () => {
-      const withEnv = changed(ci, '    timeout-minutes: 20\n    steps:\n      - uses: actions/checkout', '    timeout-minutes: 20\n    env:\n      RUSTFLAGS: --cfg x\n    steps:\n      - uses: actions/checkout');
-      expect(warningProblems('ci.yml', withEnv, 1).join('\n')).toMatch(/sets RUSTFLAGS/);
-      const lowered = changed(ci, 'run: cargo build --locked\n', 'run: RUSTFLAGS="-A warnings" cargo build --locked\n');
-      expect(warningProblems('ci.yml', lowered, 1).join('\n')).toMatch(/lowers warnings/);
+    it('when a job or a step sets RUSTFLAGS or CARGO_BUILD_WARNINGS in env', () => {
+      expect(warningProblems('x.yml', workflow({ job: '    env:\n      RUSTFLAGS: --cfg x\n' }), 1).join('\n')).toMatch(/in an env block/);
+      expect(warningProblems('x.yml', workflow({ job: '    env:\n      CARGO_BUILD_WARNINGS: allow\n' }), 1).join('\n')).toMatch(/in an env block/);
     });
 
-    it('when the Rust step is removed or a second one is added without a decision', () => {
-      const gone = changed(ci, 'actions-rust-lang/setup-rust-toolchain@', 'actions-rust-lang/not-the-action@');
-      expect(warningProblems('ci.yml', gone, 1).join('\n')).toMatch(/expected 1 setup-rust-toolchain step\(s\), found 0/);
+    it('when a run command overrides the switches inline', () => {
+      for (const run of [
+        'RUSTFLAGS= cargo build --locked',
+        'RUSTFLAGS="-A warnings" cargo build --locked',
+        'CARGO_BUILD_WARNINGS=allow cargo build --locked',
+        'CARGO_BUILD_RUSTFLAGS=--cfg=x cargo build --locked',
+      ]) {
+        expect(warningProblems('x.yml', workflow({ run }), 1).join('\n'), run).toMatch(/inline on a command/);
+      }
+    });
+
+    it('when a run command lowers them with --config, or a continuation hides it', () => {
+      for (const run of ['cargo build --locked --config build.rustflags=[]', "cargo build --locked --config 'build.warnings=\"allow\"'", 'cargo build --locked --config=build.warnings=\\\"allow\\\"']) {
+        expect(warningProblems('x.yml', workflow({ run }), 1).join('\n'), run).toMatch(/--config/);
+      }
+      const continued = workflow({ run: 'cargo build --locked \\\n  --config build.rustflags=[]' });
+      expect(warningProblems('x.yml', continued, 1).join('\n')).toMatch(/--config/);
+    });
+
+    it('when a run command lowers warnings with -A warnings or --cap-lints', () => {
+      expect(warningProblems('x.yml', workflow({ run: 'cargo rustc -- -A warnings' }), 1).join('\n')).toMatch(/lowers warnings/);
+      expect(warningProblems('x.yml', workflow({ run: 'cargo rustc -- --cap-lints allow' }), 1).join('\n')).toMatch(/lowers warnings/);
+    });
+
+    it('but ignores the same text in a comment', () => {
+      const commented = workflow({ run: 'cargo build --locked # RUSTFLAGS= is not set here, nor --config build.warnings=allow' });
+      expect(warningProblems('x.yml', commented, 1)).toEqual([]);
+    });
+
+    it('when the Rust step is missing or a second one is added without a decision', () => {
+      expect(warningProblems('x.yml', workflow().replace('actions-rust-lang/setup-rust-toolchain@', 'actions-rust-lang/not-the-action@'), 1).join('\n')).toMatch(/expected 1 setup-rust-toolchain step\(s\), found 0/);
+      expect(warningProblems('x.yml', workflow(), 2).join('\n')).toMatch(/expected 2 setup-rust-toolchain step\(s\), found 1/);
     });
   });
 });
