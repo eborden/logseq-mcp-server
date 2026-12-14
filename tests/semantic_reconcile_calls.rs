@@ -2540,31 +2540,87 @@ async fn a_pass_that_takes_longer_than_the_interval_is_not_overlapped() {
 
 // ---- the lease, across the sleep ----
 
+/// What a displaced writer reads as while it waits (#826): a reader like any other that found the lease held, with nothing of the pass it ran.
+fn waits_as_a_reader(world: &World) -> bool {
+    let status = world.status.snapshot();
+    status.state == State::OtherWriter && status.last_pass.is_none() && status.pages_total.is_none() && status.pages_indexed == 0 && status.chunks == 0
+}
+
 #[tokio::test]
-async fn a_server_that_loses_the_lease_while_it_sleeps_stops_and_writes_nothing_more() {
+async fn a_server_that_loses_the_lease_while_it_sleeps_waits_as_a_reader_writes_nothing_and_takes_the_lease_again_when_it_is_let_go() {
     let world = World::new().await;
     let (a, ..) = standard(&world);
     // An hour of sleep, and a heartbeat every 20 ms: the loss is found by the heartbeat, not by the next pass.
     let mut setup = refreshing_every(&world, 3_600_000);
     setup.settings.heartbeat = Duration::from_millis(20);
+    setup.start.lease_poll = Duration::from_millis(20);
     let task = keep(&world, setup);
     until("the first pass", || rested(&world)).await;
-    // Another process takes the lease (by its clock, an hour on: the lease the writer holds has run out for it).
+    // Another process takes the lease (by its clock, a day on: the lease the writer holds has run out for it).
     let far = Clock::System.now_ms() + 3_600_000 * 24;
     let taker = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions { clock: Clock::Fixed(far), ..WriterOptions::default() }).expect("the lease had run out by that clock").0;
-    until("the task ends of itself", || task.is_finished()).await;
-    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::WriterStopped)));
-    // An edit now would be picked up by a pass; nothing runs, and the other process's index is as it was.
+    until("the displaced writer waits as a reader", || waits_as_a_reader(&world)).await;
+    assert!(!task.is_finished(), "it does not end: it waits for the lease (#826)");
+    // An edit now would be picked up by a pass; none runs while the other process holds the lease, and the other process's index is as it was.
     {
         let mut graph = world.graph.lock().unwrap();
         graph.page_mut(a).blocks[0].content = paragraph("lateedit");
         graph.page_mut(a).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
     }
-    let calls = world.logseq_calls();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(world.logseq_calls(), calls);
+    let seen = world.logseq_calls();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let asked: Vec<String> = methods(&world.logseq).split_off(seen);
+    assert!(!asked.is_empty() && asked.iter().all(|method| method == "logseq.App.getCurrentGraph"), "a try asks which graph is open and nothing else: {asked:?}");
     assert_eq!(world.embedder.texts_asked(), 7);
     assert_eq!(taker.coverage().unwrap().chunks, 7);
+    assert!(waits_as_a_reader(&world), "{:?}", world.status.snapshot());
+    // The other process lets go: the waiting one takes the lease and runs a pass, which finds the edit.
+    drop(taker);
+    until("it takes the lease again and runs a pass", || rested(&world) && world.embedder.texts_asked() == 8).await;
+    assert!(!task.is_finished());
+    assert_eq!(IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).err(), Some(StoreError::LeaseHeld), "it holds the lease again");
+    stop(task).await;
+    let (pages, chunks) = world.held();
+    assert_eq!((pages.len(), chunks), (5, 7));
+}
+
+#[tokio::test]
+async fn a_boot_pass_that_loses_the_lease_to_another_process_waits_as_a_reader_and_takes_it_again_when_the_other_lets_go() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let before = held_entries(&world);
+    let asked = {
+        let mut graph = world.graph.lock().unwrap();
+        graph.move_uuid(a);
+        graph.graph_calls
+    };
+    // Another process takes the lease while the second boot's pass waits on LogSeq (by its clock, a day on, so the lease has run out for it).
+    let taker: Arc<Mutex<Option<IndexWriter>>> = Arc::new(Mutex::new(None));
+    {
+        let (path, manifest, slot) = (world.index_path(), world.manifest(), Arc::clone(&taker));
+        world.graph.lock().unwrap().on_graph_call = Some((
+            asked + 2,
+            Box::new(move || {
+                let far = Clock::System.now_ms() + 3_600_000 * 24;
+                let (writer, _) = IndexWriter::open(&path, &manifest, &WriterOptions { clock: Clock::Fixed(far), ..WriterOptions::default() }).expect("the lease had run out");
+                *slot.lock().unwrap() = Some(writer);
+            }),
+        ));
+    }
+    let mut setup = world.setup();
+    setup.start.lease_poll = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the displaced writer waits as a reader", || waits_as_a_reader(&world)).await;
+    assert!(!task.is_finished());
+    let taker = taker.lock().unwrap().take().expect("the other writer took the lease");
+    let mut after = taker.indexed_pages().unwrap();
+    after.sort_by(|x, y| x.page.as_str().cmp(y.page.as_str()));
+    assert_eq!(after, before, "the writer that lost the lease moved nothing");
+    drop(taker);
+    until("it takes the lease again and finishes the pass", || rested(&world)).await;
+    stop(task).await;
+    assert_eq!(world.held().1, 7);
 }
 
 #[tokio::test]
