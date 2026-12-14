@@ -14,7 +14,10 @@
 //!    [`Start::lease_poll`] (steps 3 to 5 once more, so a graph switched in the meantime is the one it takes the lease for). Each
 //!    try is one question to LogSeq about which graph is open and one local SQLite transaction; between tries it waits, and asks
 //!    nobody anything. It takes the lease the moment the holder has released it or let it run out (30 seconds without a renewal),
-//!    and a holder that renews it is never robbed. There is no bound: the wait lasts as long as the process.
+//!    and a holder that renews it is never robbed. There is no bound: the wait lasts as long as the process. A waiting server has
+//!    an index it is ranking from, so nothing in the wait ends it for good: a try on which LogSeq does not answer (down, restarting,
+//!    or `null` while a graph is switched) or the index file is locked for the whole busy timeout ([`StoreError::Busy`]) is "not this
+//!    try", and the state stays [`State::OtherWriter`] until the next one. Only the first try, the boot, ends in [`Unavailable`] for these.
 //! 6. Runs one pass ([`Reconciler::pass`]). If the index file is deleted under the writer, the writer stops and says so, and one more
 //!    pass builds the index again from the start.
 //!
@@ -130,9 +133,23 @@ pub async fn run(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) 
 pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) -> Option<PassReport> {
     let mut rebuilds_left = setup.start.rebuilds;
     let mut waiting = false;
+    // Whether the wait is in a stretch in which LogSeq did not say which graph is open: one line on stderr for the stretch, not one per try.
+    let mut logseq_missing = false;
     loop {
-        let graph = match open_graph(setup).await {
-            Ok(graph) => graph,
+        let graph = match open_graph(setup, !waiting).await {
+            Ok(graph) => {
+                logseq_missing = false;
+                graph
+            }
+            // A waiting server has been ranking from the index another process keeps; LogSeq going away for a while, or answering `null`
+            // while a graph is switched, is no reason to stop waiting for the lease or to stop using that index. The next try asks again.
+            Err(_) if waiting => {
+                if !std::mem::replace(&mut logseq_missing, true) {
+                    eprintln!("semantic index: LogSeq did not say which graph is open, so this server keeps reading the index and tries again for the lease later");
+                }
+                tokio::time::sleep(setup.start.lease_poll).await;
+                continue;
+            }
             Err(reason) => return unavailable(status, reason),
         };
         let path = match index_path(&setup.config_path, setup.repository_root.as_deref(), Path::new(&graph)) {
@@ -161,6 +178,12 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
                 status.update(|s| s.state = State::OtherWriter);
                 // Nothing is asked of LogSeq or the embedder while waiting. The loop asks LogSeq again which graph is open, so a graph
                 // switched in the meantime is the one the lease is taken for.
+                tokio::time::sleep(setup.start.lease_poll).await;
+                continue;
+            }
+            // The index file was locked by another connection for the whole busy timeout: while waiting that is a try that did not get
+            // in, like a lease that is held. (A boot has no wait to keep, and ends here.)
+            Err(StoreError::Busy) if waiting => {
                 tokio::time::sleep(setup.start.lease_poll).await;
                 continue;
             }
@@ -220,8 +243,9 @@ fn unavailable(status: &StatusCell, reason: Unavailable) -> Option<PassReport> {
     None
 }
 
-/// The open graph's directory, asked of LogSeq with the retries of [`Start`]: LogSeq may be starting too.
-async fn open_graph(setup: &Setup) -> Result<String, Unavailable> {
+/// The open graph's directory, asked of LogSeq with the retries of [`Start`]: LogSeq may be starting too. `report` is whether a failure
+/// is said on stderr: a waiting server (which says it once itself) passes `false`, so a LogSeq that is down is not a line per try.
+async fn open_graph(setup: &Setup, report: bool) -> Result<String, Unavailable> {
     let mut attempt = 1;
     loop {
         let failure = match setup.client.call_api("logseq.App.getCurrentGraph", &[]).await {
@@ -229,23 +253,29 @@ async fn open_graph(setup: &Setup) -> Result<String, Unavailable> {
                 Ok(Some(graph)) => match graph.id() {
                     Some(id) => return Ok(id.to_owned()),
                     None => {
-                        eprintln!("semantic index: not started: {}", Unavailable::GraphUnknown);
+                        if report {
+                            eprintln!("semantic index: not started: {}", Unavailable::GraphUnknown);
+                        }
                         return Err(Unavailable::GraphUnknown);
                     }
                 },
                 // `null`: no graph is open (yet).
                 Ok(None) => None,
                 Err(error) => {
-                    eprintln!("semantic index: not started: LogSeq answered {} in a shape this server can't read ({}: {})", error.method, error.path, error.problem);
+                    if report {
+                        eprintln!("semantic index: not started: LogSeq answered {} in a shape this server can't read ({}: {})", error.method, error.path, error.problem);
+                    }
                     return Err(Unavailable::LogSeq);
                 }
             },
             Err(error) => Some(LogseqFailure::of(&error)),
         };
         if attempt >= setup.start.attempts || failure.is_some_and(|failure| !failure.may_pass()) {
-            match failure {
-                Some(failure) => eprintln!("semantic index: not started: {failure}"),
-                None => eprintln!("semantic index: not started: {}", Unavailable::GraphUnknown),
+            if report {
+                match failure {
+                    Some(failure) => eprintln!("semantic index: not started: {failure}"),
+                    None => eprintln!("semantic index: not started: {}", Unavailable::GraphUnknown),
+                }
             }
             return Err(if failure.is_some() { Unavailable::LogSeq } else { Unavailable::GraphUnknown });
         }

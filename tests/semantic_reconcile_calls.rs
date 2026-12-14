@@ -62,8 +62,18 @@ struct Graph {
     on_graph_call: Option<(usize, Box<dyn FnMut() + Send>)>,
     /// Run on every `getCurrentGraph`, with its number, before it is answered (a test that watches the status call by call).
     on_each_graph_call: Option<Box<dyn FnMut(usize) + Send>>,
+    /// Some `getCurrentGraph` calls (by number, the ones that fail included) that LogSeq does not answer as it should (it is restarting).
+    graph_outage: Option<GraphOutage>,
     /// How the blocks queries fail (a LogSeq that is busy), when they do.
     stall: Option<Stall>,
+}
+
+/// `getCurrentGraph` calls that go wrong, by their number (the first is 1): with an HTTP 503 (needs `World::stalling`), or with `null`, as LogSeq does
+/// while a graph is being switched.
+#[derive(Clone)]
+struct GraphOutage {
+    calls: std::ops::RangeInclusive<usize>,
+    null: bool,
 }
 
 /// A blocks query that LogSeq does not answer in time, or answers with an error.
@@ -87,7 +97,7 @@ fn paragraph(label: &str) -> String {
 
 impl Graph {
     fn new(dir: &Path) -> Graph {
-        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, next_uuid: 50_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None, on_graph_call: None, on_each_graph_call: None, stall: None }
+        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, next_uuid: 50_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None, on_graph_call: None, on_each_graph_call: None, graph_outage: None, stall: None }
     }
 
     fn add_page(&mut self, title: &str, file_time: Option<&str>, blocks: &[String]) -> i64 {
@@ -124,8 +134,25 @@ impl Graph {
         query[start..end].split(' ').map(|n| n.parse().unwrap()).collect()
     }
 
+    /// Count a `getCurrentGraph` call, and run what a test hung on each call. Returns its number.
+    fn note_graph_call(&mut self) -> usize {
+        self.graph_calls += 1;
+        if let Some(hook) = &mut self.on_each_graph_call {
+            hook(self.graph_calls);
+        }
+        self.graph_calls
+    }
+
     /// How a mock LogSeq that may stall answers: the blocks queries that match the stall hang (or fail), the rest are answered.
     fn reply(&mut self, request: &Value) -> Reply {
+        if request["method"] == "logseq.App.getCurrentGraph" {
+            if let Some(GraphOutage { calls, null: false }) = self.graph_outage.clone() {
+                if calls.contains(&(self.graph_calls + 1)) {
+                    self.note_graph_call();
+                    return Reply::Status(503);
+                }
+            }
+        }
         if request["method"] == "logseq.DB.datascriptQuery" {
             let query = request["args"][0].as_str().unwrap();
             if query.contains("(pull ?b [") {
@@ -143,9 +170,9 @@ impl Graph {
     fn answer(&mut self, request: &Value) -> Value {
         match request["method"].as_str().unwrap() {
             "logseq.App.getCurrentGraph" => {
-                self.graph_calls += 1;
-                if let Some(hook) = &mut self.on_each_graph_call {
-                    hook(self.graph_calls);
+                self.note_graph_call();
+                if self.graph_outage.as_ref().is_some_and(|outage| outage.null && outage.calls.contains(&self.graph_calls)) {
+                    return Value::Null;
                 }
                 if let Some((n, hook)) = &mut self.on_graph_call {
                     if *n == self.graph_calls {
@@ -1299,6 +1326,21 @@ async fn a_second_reconciler_does_not_write_while_the_first_holds_the_lease_and_
     assert_eq!(world.held().1, 7);
 }
 
+/// A generous bound for a test that waits for something to happen: far longer than it takes on a loaded machine, and only there so a broken
+/// build fails the test and does not hang it.
+const BOUND: Duration = Duration::from_secs(30);
+
+/// Wait until the status says `state`, or fail after [`BOUND`].
+async fn until_state(world: &World, state: State) {
+    tokio::time::timeout(BOUND, async {
+        while world.status.snapshot().state != state {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the state never became {state:?}: {:?}", world.status.snapshot().state));
+}
+
 #[tokio::test]
 async fn a_reconciler_that_finds_the_lease_held_asks_nobody_anything_while_it_waits() {
     let world = World::new().await;
@@ -1306,12 +1348,14 @@ async fn a_reconciler_that_finds_the_lease_held_asks_nobody_anything_while_it_wa
     let holder = hold_lease(&world, Duration::from_secs(30));
     let mut setup = world.setup();
     setup.start.lease_poll = Duration::from_secs(3600);
-    // An hour between tries: in half a second it has made its first try and is asleep.
-    let outcome = tokio::time::timeout(Duration::from_millis(500), world.boot_with(&setup)).await;
-    assert!(outcome.is_err(), "it is still waiting");
-    assert_eq!(world.status.snapshot().state, State::OtherWriter);
+    let (embedder, status) = (Arc::clone(&world.embedder), Arc::clone(&world.status));
+    // An hour between tries: once its first try has found the lease held, it is asleep.
+    let task = tokio::spawn(async move { boot::run_with(embedder, &setup, &status).await });
+    until_state(&world, State::OtherWriter).await;
+    assert!(!task.is_finished(), "it is still waiting");
     assert_eq!(methods(&world.logseq), vec!["logseq.App.getCurrentGraph".to_owned()], "the one try's question about the open graph, and nothing since");
     assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
+    task.abort();
     drop(holder);
 }
 
@@ -1319,24 +1363,37 @@ async fn a_reconciler_that_finds_the_lease_held_asks_nobody_anything_while_it_wa
 async fn a_lease_that_is_renewed_is_never_taken_however_long_the_other_server_works() {
     let world = World::new().await;
     standard(&world);
-    let holder = hold_lease(&world, Duration::from_millis(300));
+    // A term of a second, renewed every 100 ms: a test thread that is held up for most of a second under load still renews in time.
+    let holder = hold_lease(&world, Duration::from_secs(1));
     let mut setup = world.setup();
     setup.start.lease_poll = Duration::from_millis(20);
     let boot = world.boot_with(&setup);
     tokio::pin!(boot);
-    // Three terms of the lease, renewed every 60 ms and polled every 20 ms.
-    for _ in 0..15 {
+    // Two terms of the lease, polled every 20 ms.
+    for _ in 0..20 {
         tokio::select! {
             _ = &mut boot => panic!("a reconciler took a lease that was being renewed"),
-            _ = tokio::time::sleep(Duration::from_millis(60)) => holder.heartbeat().expect("the holder's lease was not taken"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => holder.heartbeat().expect("the holder's lease was not taken"),
         }
     }
     assert_eq!(world.status.snapshot().state, State::OtherWriter);
     assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
     // It stops renewing and lets go: now the waiting one takes it.
     drop(holder);
-    assert!(boot.await.is_some());
+    assert!(tokio::time::timeout(BOUND, boot).await.expect("it takes over").is_some());
     assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_lease_is_free_at_the_moment_it_runs_out_and_not_a_millisecond_before() {
+    let world = World::new().await;
+    // A fixed clock, so the instant is exact: the lease taken at 1,000,000 ms with a term of 30 s runs out at 1,030,000.
+    let at = |now: i64| WriterOptions { lease_ttl: Duration::from_secs(30), clock: Clock::Fixed(now), ..WriterOptions::default() };
+    let holder = IndexWriter::open(&world.index_path(), &world.manifest(), &at(1_000_000)).unwrap().0;
+    assert_eq!(IndexWriter::open(&world.index_path(), &world.manifest(), &at(1_029_999)).err(), Some(StoreError::LeaseHeld), "a millisecond before it runs out");
+    let taker = IndexWriter::open(&world.index_path(), &world.manifest(), &at(1_030_000)).expect("at the moment it runs out").0;
+    assert_eq!(holder.heartbeat().unwrap_err(), StoreError::LeaseLost, "the old holder lost it");
+    drop(taker);
 }
 
 #[tokio::test]
@@ -1348,7 +1405,7 @@ async fn a_lease_that_runs_out_is_taken_by_the_one_that_waits_and_the_old_holder
     let mut setup = world.setup();
     setup.start.lease_poll = Duration::from_millis(20);
     let started = std::time::Instant::now();
-    let report = tokio::time::timeout(Duration::from_secs(10), world.boot_with(&setup)).await.expect("it takes over").expect("and runs a pass");
+    let report = tokio::time::timeout(BOUND, world.boot_with(&setup)).await.expect("it takes over").expect("and runs a pass");
     assert!(started.elapsed() >= Duration::from_millis(100), "not before the lease ran out");
     assert_eq!(report.pages_written, 5);
     assert_eq!(holder.heartbeat().unwrap_err(), StoreError::LeaseLost, "the old holder finds out it lost the lease");
@@ -1369,6 +1426,114 @@ async fn a_graph_switched_while_it_waits_is_the_one_the_lease_is_taken_for() {
     assert_eq!(writer.coverage().unwrap().chunks, 7);
 }
 
+/// The calls `getCurrentGraph` fails on while a server waits: two whole tries of a boot's attempts (more than one try's worth), then it answers.
+fn two_failed_tries() -> std::ops::RangeInclusive<usize> {
+    // The first call is the boot's own, which finds the lease held; the ones after it are the waiting tries'.
+    2..=1 + 2 * Start::default().attempts as usize
+}
+
+/// The state the watch noted at each of the calls `during`.
+fn states_during(watched: &Watched, during: std::ops::RangeInclusive<usize>) -> Vec<State> {
+    watched.lock().unwrap().iter().filter(|(n, ..)| during.contains(n)).map(|(_, state, ..)| *state).collect()
+}
+
+#[tokio::test]
+async fn a_waiting_reconciler_outlasts_a_logseq_that_does_not_answer_and_still_takes_over() {
+    let world = World::stalling().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    let failing = two_failed_tries();
+    world.graph.lock().unwrap().graph_outage = Some(GraphOutage { calls: failing.clone(), null: false });
+    // LogSeq answers again at the call after, and the holder lets go then.
+    let watched = watch_and_release(&world, holder, failing.end() + 1);
+    let report = tokio::time::timeout(BOUND, world.boot()).await.expect("it takes over").expect("the wait did not end in Unavailable, and a pass runs");
+    assert_eq!(report.pages_written, 5);
+    let during = states_during(&watched, failing.clone());
+    assert_eq!(during.len(), failing.clone().count());
+    assert!(during.iter().all(|state| *state == State::OtherWriter), "{during:?}");
+    assert_eq!(world.status.snapshot().state, State::Idle);
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_waiting_reconciler_outlasts_a_logseq_that_answers_null_for_the_open_graph() {
+    let world = World::new().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    let failing = two_failed_tries();
+    world.graph.lock().unwrap().graph_outage = Some(GraphOutage { calls: failing.clone(), null: true });
+    let watched = watch_and_release(&world, holder, failing.end() + 1);
+    let report = tokio::time::timeout(BOUND, world.boot()).await.expect("it takes over").expect("the wait did not end in Unavailable, and a pass runs");
+    assert_eq!(report.pages_written, 5);
+    let during = states_during(&watched, failing.clone());
+    assert_eq!(during.len(), failing.clone().count());
+    assert!(during.iter().all(|state| *state == State::OtherWriter), "{during:?}");
+}
+
+#[tokio::test]
+async fn a_boot_that_finds_logseq_down_before_any_lease_is_met_is_unavailable_as_before() {
+    let world = World::stalling().await;
+    standard(&world);
+    world.graph.lock().unwrap().graph_outage = Some(GraphOutage { calls: 1..=100, null: false });
+    assert!(tokio::time::timeout(BOUND, world.boot()).await.expect("it ends").is_none());
+    assert_eq!(world.status.snapshot().state, State::Unavailable(Unavailable::LogSeq));
+}
+
+#[tokio::test]
+async fn a_graph_switched_while_logseq_was_away_is_the_one_the_lease_is_taken_for() {
+    let world = World::stalling().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    let failing = two_failed_tries();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.graph_outage = Some(GraphOutage { calls: failing.clone(), null: false });
+        // The first call answered the first graph; every one after the outage answers the other.
+        graph.other_graph_after = Some(*failing.end());
+    }
+    let _watched = watch_and_release(&world, holder, failing.end() + 1);
+    assert!(tokio::time::timeout(BOUND, world.boot()).await.expect("it takes over").is_some());
+    let other = Manifest { graph: GraphId::parse(&format!("{}-other", world.graph_dir.to_str().unwrap())).unwrap(), ..world.manifest() };
+    let (writer, outcome) = IndexWriter::open(&world.index_path(), &other, &WriterOptions::default()).unwrap();
+    assert_eq!(outcome, logseq_mcp_server::semantic::store::OpenOutcome::Reused, "the index is the graph that is open after the outage");
+    assert_eq!(writer.coverage().unwrap().chunks, 7);
+}
+
+#[tokio::test]
+async fn a_try_that_finds_the_index_locked_is_not_the_end_of_the_wait() {
+    let world = World::new().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    let mut setup = world.setup();
+    // A lock that is held for the whole of a try's wait is `Busy`, so the wait is 1 ms here and not the 5 s of the server.
+    setup.writer = WriterOptions { busy_timeout: Duration::from_millis(1), ..WriterOptions::default() };
+    let path = world.index_path().as_path().to_path_buf();
+    let noted: Watched = Arc::new(Mutex::new(Vec::new()));
+    let (seen, status) = (Arc::clone(&noted), Arc::clone(&world.status));
+    let (mut lock, mut holder) = (None::<Connection>, Some(holder));
+    world.graph.lock().unwrap().on_each_graph_call = Some(Box::new(move |n| {
+        seen.lock().unwrap().push((n, status.snapshot().state, 0, 0));
+        match n {
+            // Before the first waiting try's open: another connection holds the write lock.
+            2 => {
+                let other = Connection::open(&path).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                lock = Some(other);
+            }
+            // Before the second's: the lock clears and the holder lets go.
+            3 => {
+                lock.take().unwrap().execute_batch("ROLLBACK").unwrap();
+                drop(holder.take());
+            }
+            _ => {}
+        }
+    }));
+    let report = tokio::time::timeout(BOUND, world.boot_with(&setup)).await.expect("it takes over").expect("a busy try did not end the wait");
+    assert_eq!(report.pages_written, 5);
+    let states: Vec<State> = noted.lock().unwrap().iter().take(3).map(|(_, state, ..)| *state).collect();
+    assert_eq!(states, vec![State::Starting, State::OtherWriter, State::OtherWriter]);
+}
+
 #[tokio::test]
 async fn a_reconciler_that_waits_for_the_lease_stops_at_once_when_the_process_does() {
     let world = World::new().await;
@@ -1379,12 +1544,10 @@ async fn a_reconciler_that_waits_for_the_lease_stops_at_once_when_the_process_do
     let status = Arc::clone(&world.status);
     let embedder = Arc::clone(&world.embedder);
     let task = tokio::spawn(async move { boot::run_with(embedder, &setup, &status).await });
-    while world.status.snapshot().state != State::OtherWriter {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until_state(&world, State::OtherWriter).await;
     // The server's end (the runtime shutting down drops its tasks) is the task's drop: it is asleep on a timer, which holds nothing.
     task.abort();
-    let ended = tokio::time::timeout(Duration::from_secs(2), task).await.expect("an hour-long sleep does not hold the task up");
+    let ended = tokio::time::timeout(BOUND, task).await.expect("an hour-long sleep does not hold the task up");
     assert!(ended.unwrap_err().is_cancelled());
     drop(holder);
 }
