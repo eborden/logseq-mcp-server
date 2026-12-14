@@ -12,7 +12,6 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
-use serde_json::Value;
 
 use crate::client::LogseqClient;
 use crate::dates::Clock;
@@ -199,7 +198,7 @@ mod tests {
     use crate::config::Config;
     use crate::tools::get_page;
     use rmcp::ServiceExt;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[test]
