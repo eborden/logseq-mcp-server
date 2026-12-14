@@ -114,7 +114,8 @@ pub fn index_path(config_path: &Path, repository_root: Option<&Path>, graph_dir:
 }
 
 /// Start the reconciler in the background, when semantic search is configured. Call it after the MCP handshake. Returns at once. The task
-/// ends with the process (or, if the writer loses its lease, on its own): see [`keep`].
+/// ends with the process, or on its own when there is nothing left to keep (see [`keep_with`] for when that is). A writer whose lease is taken
+/// does not end it: it waits for the lease again as a reader (#826, [`step_aside`]).
 pub fn spawn(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) {
     tokio::spawn(async move {
         keep(config, setup, status).await;
@@ -167,8 +168,9 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
 }
 
 /// [`run_with`], and then the next pass every [`Start::refresh`], by the same writer, holding its lease the whole time (#828). Returns when
-/// the boot ends in [`Unavailable`] or a pass that stops it, when the writer loses its lease or when the index file is deleted again and the
-/// rebuild is spent; otherwise it runs for the life of the process, so the caller spawns it. A pass that stops does not end it.
+/// the boot ends in [`Unavailable`] or a pass that stops it, or when the index file is deleted again and the rebuild is spent; otherwise it runs
+/// for the life of the process, so the caller spawns it. A pass that stops does not end it, and neither does a lost lease: the writer that
+/// another process displaced waits for the lease again as a reader (#826, [`step_aside`]).
 pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) {
     let mut displaced = false;
     while let Some(booted) = start(Arc::clone(&embedder), setup, status, true, displaced).await {
@@ -390,14 +392,15 @@ async fn start<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, statu
                 rebuilds_left -= 1;
                 drop(reconciler);
             }
-            // A pass that stops (LogSeq or the embedder down, a graph switched) leaves the index as it was, and the writer is still the writer.
             // Another process took the lease while the pass ran: this one reads the index now, and takes the lease again if that one stops (#826).
+            // Done here and not left to the loop's first heartbeat, so the status says so at once and not an interval later.
             Err(Stop::Store(StoreError::LeaseLost | StoreError::LeaseHeld)) if keeping => {
                 eprintln!("{DISPLACED}");
                 drop(reconciler);
                 step_aside(setup, status).await;
                 waiting = true;
             }
+            // A pass that stops (LogSeq or the embedder down, a graph switched) leaves the index as it was, and the writer is still the writer.
             Err(stop) if keeping && !matches!(stop, Stop::Store(StoreError::FileGone)) => {
                 eprintln!("semantic index: the pass stopped early, and is tried again at the next refresh: {stop}");
                 return Some(Booted { reconciler, report: None });
