@@ -10,11 +10,16 @@
 //! 3. Asks LogSeq which graph is open, and where it is. No directory, no index: the index has to be kept out of the graph.
 //! 4. Places the index next to the config file and opens it for writing with the repository root and the graph directory as the
 //!    keep-out roots of [`IndexPath::parse`] ([`index_path`]). The store can't know either, so a path built without them would pass any check.
-//! 5. Takes the writer lease. If another server process holds it, that process is indexing: this one reads and does nothing more.
+//! 5. Takes the writer lease. If another server process holds it, that process is indexing: this one reads, and tries again every
+//!    [`Start::lease_poll`] (steps 3 to 5 once more, so a graph switched in the meantime is the one it takes the lease for). Each
+//!    try is one question to LogSeq about which graph is open and one local SQLite transaction; between tries it waits, and asks
+//!    nobody anything. It takes the lease the moment the holder has released it or let it run out (30 seconds without a renewal),
+//!    and a holder that renews it is never robbed. There is no bound: the wait lasts as long as the process.
 //! 6. Runs one pass ([`Reconciler::pass`]). If the index file is deleted under the writer, the writer stops and says so, and one more
 //!    pass builds the index again from the start.
 //!
-//! Boot is the only trigger: there is no timer and no watcher, and a pass that stops early is finished by the next boot.
+//! A pass starts on boot, or when a waiting server takes over the lease (step 5): there is no timer that starts a pass and no watcher of
+//! the graph, and a pass that stops early is finished by the next boot or the next takeover.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,18 +44,21 @@ pub struct Start {
     pub max_backoff: Duration,
     /// Passes that may follow a deleted index file in one boot.
     pub rebuilds: u32,
+    /// How long a server that finds the index's lease held by another process waits before it tries to take it. About half the
+    /// lease's term, so a lease that ran out is taken within one poll of the time it did.
+    pub lease_poll: Duration,
 }
 
 impl Default for Start {
-    /// Five attempts over about 30 seconds, and one rebuild.
+    /// Five attempts over about 30 seconds, one rebuild, and a try for a held lease every 15 seconds.
     fn default() -> Self {
-        Start { attempts: 5, backoff: Duration::from_secs(2), max_backoff: Duration::from_secs(16), rebuilds: 1 }
+        Start { attempts: 5, backoff: Duration::from_secs(2), max_backoff: Duration::from_secs(16), rebuilds: 1, lease_poll: Duration::from_secs(15) }
     }
 }
 
 impl Start {
     pub fn without_waits(self) -> Start {
-        Start { backoff: Duration::ZERO, max_backoff: Duration::ZERO, ..self }
+        Start { backoff: Duration::ZERO, max_backoff: Duration::ZERO, lease_poll: Duration::ZERO, ..self }
     }
 
     fn wait(&self, attempt: u32) -> Duration {
@@ -121,6 +129,7 @@ pub async fn run(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) 
 /// Everything after the embedder is made, so a test can use the fake one.
 pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) -> Option<PassReport> {
     let mut rebuilds_left = setup.start.rebuilds;
+    let mut waiting = false;
     loop {
         let graph = match open_graph(setup).await {
             Ok(graph) => graph,
@@ -145,15 +154,24 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
         let (writer, outcome) = match open_writer(path, manifest, setup.writer).await {
             Ok(opened) => opened,
             Err(StoreError::LeaseHeld) => {
-                eprintln!("semantic index: another server process is keeping the index, so this one only reads it");
+                if !waiting {
+                    eprintln!("semantic index: another server process is keeping the index, so this one reads it and takes over if that one stops");
+                    waiting = true;
+                }
                 status.update(|s| s.state = State::OtherWriter);
-                return None;
+                // Nothing is asked of LogSeq or the embedder while waiting. The loop asks LogSeq again which graph is open, so a graph
+                // switched in the meantime is the one the lease is taken for.
+                tokio::time::sleep(setup.start.lease_poll).await;
+                continue;
             }
             Err(error) => {
                 eprintln!("semantic index: not started: {error}");
                 return unavailable(status, Unavailable::Index);
             }
         };
+        if std::mem::take(&mut waiting) {
+            eprintln!("semantic index: the other server process stopped keeping the index, so this one keeps it now");
+        }
         match outcome {
             OpenOutcome::Created => eprintln!("semantic index: a new index is built"),
             OpenOutcome::Reused => {}

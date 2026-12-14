@@ -51,9 +51,9 @@ pub enum State {
     Starting,
     /// A pass is running. The index may be partial.
     Indexing,
-    /// The last pass finished, or stopped for a reason in [`IndexStatus::last_pass`]. Nothing runs until the next boot.
+    /// The last pass finished, or stopped for a reason in [`IndexStatus::last_pass`]. Nothing runs until the next boot, or until a waiting server takes over the lease ([`State::OtherWriter`]).
     Idle,
-    /// Another server process holds the writer lease and is keeping the index. This process only reads it.
+    /// Another server process holds the writer lease and is keeping the index. This process reads it, and tries for the lease again every [`crate::semantic::boot::Start::lease_poll`].
     OtherWriter,
     /// The reconciler can't run, for this reason.
     Unavailable(Unavailable),
