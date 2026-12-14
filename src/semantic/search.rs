@@ -217,7 +217,9 @@ impl Ready {
     /// pass that has not (a killed writer left it half built, or it is still going). An index with a finished pass is never partial on this
     /// ground, whichever process reads it.
     pub fn is_partial(&self) -> bool {
-        self.status.state == State::Indexing
+        // A pass over an index that an earlier pass finished (a periodic one, #828) is the index being brought up to date, not a partial one: the
+        // pages it is still to write show in the coverage below, and a stopped pass in the next line.
+        (self.status.state == State::Indexing && self.status.last_pass != Some(PassEnd::Finished))
             || matches!(self.status.last_pass, Some(PassEnd::Stopped(_)))
             || self.status.coverage().is_some_and(|coverage| coverage < 1.0)
             || self.coverage.last_reconciled_ms.is_none()
@@ -322,6 +324,7 @@ impl Fallback {
             Cause::Unavailable(Unavailable::Embedder) => "The user starts the embedding server and pulls the model named in `semantic.model`, then restarts the server; the index is kept.",
             Cause::Unavailable(Unavailable::LogSeq) => "The user opens LogSeq with its HTTP API on, then restarts the server.",
             Cause::Unavailable(Unavailable::GraphUnknown) => "The user opens a graph in LogSeq, then restarts the server.",
+            Cause::Unavailable(Unavailable::OtherGraph) => "The user opens the graph the index was built for in LogSeq (no restart is needed), or restarts the server to index the graph that is open.",
             Cause::Unavailable(Unavailable::TooManyPages) => "This graph has more pages than the index holds, so it is not ranked at all here. Narrowing with `page`, `links_to` or a period helps the literal search that ran instead, and a shorter phrase finds more of it.",
             Cause::Unavailable(Unavailable::Index) => "The user moves the config file out of the repository or the graph (the index is kept next to it), then restarts the server.",
             Cause::Unavailable(Unavailable::WriterStopped) => "The user restarts the server, which builds the index again.",
@@ -335,13 +338,22 @@ impl Fallback {
             Cause::IndexUnreadable(StoreError::NotAnIndex) => "The file at the index path, next to the config file, is not this server's index and is never deleted or emptied by it. The user looks at what it is, and moves the config file (or the file) so the index gets its own path, then restarts the server.",
             Cause::IndexUnreadable(_) => "Deleting the index file next to the config file, then restarting the server, builds it again.",
             Cause::TooManyCandidates(_) => "Narrow with `page`, `links_to` or a period to rank them.",
-            Cause::NoRankableBlocks(_) => "To list every match, use `text` with the same filters. The index is kept up to date in the background; try `query` again after the next server start.",
+            Cause::NoRankableBlocks(_) => "To list every match, use `text` with the same filters. The index is kept up to date in the background (a pass about every 15 minutes); try `query` again after the next pass.",
         };
         let mut message = format!("{what}. `query` was searched literally as the exact phrase instead, so synonyms and related words are not found. {next}");
         if let Some(PassEnd::Stopped(reason)) = self.status.last_pass {
-            message.push_str(&format!(" The last indexing pass stopped: {reason}. It is finished on the next server start."));
+            message.push_str(&stopped_pass(reason));
         }
         ResultWarning::new(UNAVAILABLE_CODE, message)
+    }
+}
+
+/// What a user is told about a pass that stopped (#828): the writer runs a pass about every 15 minutes, so a stop is tried again without a restart.
+/// Only a writer that ended (its lease or its file lost) needs one.
+fn stopped_pass(reason: Unavailable) -> String {
+    match reason {
+        Unavailable::WriterStopped => format!(" The last indexing pass stopped: {reason}. It is finished on the next server start."),
+        _ => format!(" The last indexing pass stopped: {reason}. The server tries again at its next pass, within about 15 minutes, and no restart is needed."),
     }
 }
 
@@ -357,7 +369,7 @@ pub fn partial_warning(ready: &Ready) -> ResultWarning {
     };
     let mut message = format!("The semantic index is partial: {held}, so blocks on the other pages can't appear in this ranking. A repeat of this call may give another list while the index is built.");
     match status.last_pass {
-        Some(PassEnd::Stopped(reason)) => message.push_str(&format!(" The last indexing pass stopped: {reason}. It is finished on the next server start.")),
+        Some(PassEnd::Stopped(reason)) => message.push_str(&stopped_pass(reason)),
         _ if status.state == State::Indexing => message.push_str(" The server is still indexing; try again later for the rest."),
         _ if status.state == State::OtherWriter => message.push_str(" Another server process is building it; try again later for the rest."),
         _ => {}

@@ -25,8 +25,9 @@
 //!    after the same question about the open graph), then sleeps again, for the life of the process. Servers that wait for the lease do
 //!    not run passes of their own. A pass that stops (LogSeq or the embedder down, a graph switched, an empty listing while the index
 //!    holds pages) is shown in the status and tried again at the next interval; it does not end the loop. A writer that loses its lease
-//!    stops, and says so. Everything runs on the background task, so a search or any other tool never waits for it. A pass on stderr
-//!    only when it changed something, failed or stopped.
+//!    stops, and says so. Everything runs on the background task, so a search or any other tool never waits for it. Stderr gets a line
+//!    for a pass that changed something or left a page undone ([`worth_a_line`]), and one line for a run of passes that stop and one for
+//!    its end ([`Stretch`]), never one per interval.
 //!
 //! A pass starts on boot, when a waiting server takes over the lease (step 5), and every [`Start::refresh`] after that by the server that
 //! keeps the lease ([`keep_with`]). There is no watcher of the graph. [`run_with`] is the boot alone, to the end of its first pass.
@@ -166,8 +167,10 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
 pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) {
     while let Some(booted) = start(Arc::clone(&embedder), setup, status, true).await {
         match refreshing(&booted.reconciler, setup).await {
-            // The index file was deleted under the writer while it slept or on a later pass: a boot again builds it, as it does when the
-            // file goes during the first pass. The writer is let go first, so the new one can take the lease.
+            // The index file was deleted under the writer while it slept or on a later pass: the boot runs again, as it does when the file goes
+            // during the first pass, so it asks LogSeq which graph is open **now** and builds the index for that one (a graph switched in the
+            // meantime is the one it is made for), at most once per interval since the writer sleeps first. The writer is let go first, so the new
+            // one can take the lease.
             Ended::FileGone if setup.start.rebuilds > 0 => {}
             Ended::FileGone | Ended::LeaseLost => return,
         }
@@ -182,6 +185,7 @@ enum Ended {
 
 /// The loop after the first pass: rest holding the lease, then a pass, as long as the writer's file and lease are its own.
 async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup: &Setup) -> Ended {
+    let mut stretch = Stretch::default();
     loop {
         let result = match reconciler.rest(setup.start.refresh).await {
             Ok(()) => reconciler.refresh().await,
@@ -189,8 +193,10 @@ async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup
         };
         match result {
             Ok(report) => {
-                // A pass that found nothing to do is the common one and says nothing. A failed page is a change a person may want to know of.
-                if report.pages_written + report.pages_removed + report.pages_rekeyed + report.sweep_differed + report.pages_failed + report.sweep_unread > 0 {
+                if let Some(line) = stretch.finished() {
+                    eprintln!("{line}");
+                }
+                if worth_a_line(&report) {
                     eprintln!("semantic index: refresh {}", pass_summary(&report));
                 }
             }
@@ -202,8 +208,41 @@ async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup
                 eprintln!("semantic index: another server process has the index now, so this one stops writing it");
                 return Ended::LeaseLost;
             }
-            Err(stop) => eprintln!("semantic index: a refresh stopped early, and is tried again at the next one: {stop}"),
+            Err(stop) => {
+                if let Some(line) = stretch.stopped(&stop) {
+                    eprintln!("{line}");
+                }
+            }
         }
+    }
+}
+
+/// Whether a periodic pass that finished is worth a line on stderr: it changed the index (a page written, moved or removed, one the sweep found
+/// different) or left a page undone (a page that failed, one the sweep could not read). A pass that found nothing says nothing.
+fn worth_a_line(report: &PassReport) -> bool {
+    report.pages_written + report.pages_removed + report.pages_rekeyed + report.sweep_differed + report.pages_failed + report.sweep_unread > 0
+}
+
+/// A run of periodic passes that stop is said once, when it starts, and its end once, when a pass finishes again: a LogSeq that is down for a
+/// day is one line and not one per interval. A pass that stops for another reason in the same run is a new fact and is said too.
+#[derive(Default)]
+struct Stretch {
+    said: Option<String>,
+}
+
+impl Stretch {
+    fn stopped(&mut self, stop: &Stop) -> Option<String> {
+        let reason = stop.to_string();
+        if self.said.as_deref() == Some(reason.as_str()) {
+            return None;
+        }
+        let line = format!("semantic index: a refresh stopped early: {reason}. It is tried again at the next one, and this is not said again until a refresh finishes");
+        self.said = Some(reason);
+        Some(line)
+    }
+
+    fn finished(&mut self) -> Option<String> {
+        self.said.take().map(|_| "semantic index: the refresh works again".to_owned())
     }
 }
 
@@ -386,4 +425,46 @@ async fn open_writer(path: IndexPath, manifest: Manifest, options: WriterOptions
     tokio::task::spawn_blocking(move || IndexWriter::open(&path, &manifest, &options))
         .await
         .map_err(|_| StoreError::Internal("opening the semantic index panicked"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::reconcile::LogseqFailure;
+
+    #[test]
+    fn a_pass_that_found_nothing_is_not_worth_a_line_and_each_thing_it_may_have_done_is() {
+        let quiet = PassReport { pages_listed: 30, pages_unchanged: 30, sweep_read: 20, chunks_reused: 5, ..PassReport::default() };
+        assert!(!worth_a_line(&PassReport::default()));
+        assert!(!worth_a_line(&quiet), "pages listed, unchanged and read by the sweep without a difference are the common pass");
+        let each: [(&str, PassReport); 6] = [
+            ("written", PassReport { pages_written: 1, ..quiet.clone() }),
+            ("removed", PassReport { pages_removed: 1, ..quiet.clone() }),
+            ("rekeyed", PassReport { pages_rekeyed: 1, ..quiet.clone() }),
+            ("sweep differed", PassReport { sweep_differed: 1, ..quiet.clone() }),
+            ("failed", PassReport { pages_failed: 1, ..quiet.clone() }),
+            ("sweep unread", PassReport { sweep_unread: 1, ..quiet.clone() }),
+        ];
+        for (what, report) in each {
+            assert!(worth_a_line(&report), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_stretch_of_stopped_passes_is_said_once_and_its_end_once() {
+        let down = Stop::Logseq(LogseqFailure::NotRunning);
+        let mut stretch = Stretch::default();
+        assert_eq!(stretch.finished(), None, "a pass that finishes with nothing stopped before it says nothing here");
+        let first = stretch.stopped(&down).expect("the first stop of a stretch is said");
+        assert!(first.starts_with("semantic index: a refresh stopped early") && first.contains("LogSeq is not reachable"), "{first}");
+        for _ in 0..5 {
+            assert_eq!(stretch.stopped(&down), None, "the same stop at the next intervals is not said again");
+        }
+        let other = stretch.stopped(&Stop::GraphChanged).expect("another reason in the same stretch is a new fact");
+        assert!(other.contains("another graph open"), "{other}");
+        assert_eq!(stretch.stopped(&Stop::GraphChanged), None);
+        assert_eq!(stretch.finished().as_deref(), Some("semantic index: the refresh works again"));
+        assert_eq!(stretch.finished(), None, "the end is said once");
+        assert!(stretch.stopped(&down).is_some(), "a new stretch is said again");
+    }
 }

@@ -18,7 +18,7 @@ use logseq_mcp_server::dates::Clock;
 use logseq_mcp_server::semantic::boot::{self, Setup, Start};
 use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
 use logseq_mcp_server::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbedder};
-use logseq_mcp_server::semantic::reconcile::{PassReport, Settings};
+use logseq_mcp_server::semantic::reconcile::{PassReport, Reconciler, Settings};
 use logseq_mcp_server::client::LogseqClient;
 use logseq_mcp_server::config::Config;
 use logseq_mcp_server::semantic::search::SemanticSearch;
@@ -967,7 +967,7 @@ async fn a_graph_switched_before_a_page_is_moved_moves_nothing() {
     // The boot asks which graph is open, and the check before the move asks next: that answer is another graph's, whose listing is what the pass holds.
     world.graph.lock().unwrap().other_graph_after = Some(asked + 1);
     assert!(world.boot().await.is_none());
-    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::GraphUnknown)));
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::OtherGraph)));
     assert_eq!(held_entries(&world), before, "no page was moved on the say-so of a listing of another graph");
 }
 
@@ -1172,7 +1172,7 @@ async fn a_graph_switched_during_the_pass_stops_it_before_the_next_batch_writes_
     world.graph.lock().unwrap().other_graph_after = Some(2);
     let outcome = world.boot().await;
     assert!(outcome.is_none());
-    assert_eq!(world.status.snapshot().last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::GraphUnknown)));
+    assert_eq!(world.status.snapshot().last_pass, Some(logseq_mcp_server::semantic::status::PassEnd::Stopped(Unavailable::OtherGraph)));
     assert_eq!(world.held().0.len(), 2, "the first batch, which was the graph's, is there; nothing of the second is");
     assert_eq!(world.embedder.texts_asked(), 4, "and the second batch was not embedded");
 }
@@ -2106,7 +2106,7 @@ async fn a_graph_switched_before_the_sweep_marks_or_writes_stops_it_with_nothing
     world.embedder.reset();
     let outcome = world.boot_with(&setup).await;
     assert!(outcome.is_none());
-    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::GraphUnknown)));
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::OtherGraph)));
     assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
     let (writer, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
     assert_eq!(writer.indexed_pages().unwrap(), before, "no page was marked or rewritten");
@@ -2474,7 +2474,7 @@ async fn a_pass_that_finds_another_graph_open_stops_before_it_lists_it_and_the_n
         let mut graph = world.graph.lock().unwrap();
         graph.other_graph_after = Some(graph.graph_calls);
     }
-    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::GraphUnknown))).await;
+    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::OtherGraph))).await;
     // From here on every pass is one question about the open graph: the other graph's pages are not listed, let alone read.
     let from = world.logseq_calls();
     until("more passes", || world.logseq_calls() >= from + 4).await;
@@ -2668,4 +2668,25 @@ async fn a_first_pass_that_stops_does_not_end_the_server_s_task_and_a_later_pass
     until("a later pass finishes the index", || rested(&world) && world.embedder.texts_asked() == 7).await;
     stop(task).await;
     assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_reports_calls_and_requests_are_the_passes_own_and_a_refresh_counts_its_question_about_the_graph() {
+    let world = World::new().await;
+    standard(&world);
+    let setup = world.setup();
+    let (writer, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
+    let reconciler = Reconciler::new(writer, Arc::clone(&world.embedder), Arc::clone(&setup.client), setup.settings, Arc::clone(&world.status));
+    let first = reconciler.pass().await.unwrap();
+    assert!(first.embed_requests > 0 && first.logseq_calls > 0, "{first:?}");
+    // Nothing changed: the question about the open graph, the two listings, the pages with blocks and no file, and their blocks.
+    let before = world.logseq_calls();
+    let second = reconciler.refresh().await.unwrap();
+    assert_eq!(world.logseq_calls() - before, 5);
+    assert_eq!((second.logseq_calls, second.embed_requests), (5, 0), "this pass's own, not the writer's so far");
+    let third = reconciler.refresh().await.unwrap();
+    assert_eq!((third.logseq_calls, third.embed_requests), (5, 0), "and the same again on the next");
+    // A pass that is not a refresh counts the same way: it has no question of its own to count.
+    let fourth = reconciler.pass().await.unwrap();
+    assert_eq!((fourth.logseq_calls, fourth.embed_requests), (4, 0));
 }
