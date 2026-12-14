@@ -13,6 +13,17 @@ npx tsx scripts/docs-format.ts                 # format check for docs/adr and d
 npm run test:integration              # needs LogSeq serving the fixture graph; see tests/integration/setup.md
 ```
 
+## Warnings
+
+CI treats a compiler warning as an error (#823): the Rust job and the release legs set `RUSTFLAGS=-D warnings` (the setup action's `rustflags: -D warnings`, with `build-warnings: deny` beside it for a later toolchain), and `tests/guards/rust-warnings-deny.test.ts` fails if either goes. A local `cargo build` stays warn-only, so a newer compiler can't break a source build that works today. To see what CI sees, run the build as it does, from the pinned toolchain:
+
+```bash
+RUSTFLAGS="-D warnings" cargo build --locked --all-targets    # the lib, the binary, the tests and the examples
+RUSTFLAGS="-D warnings" cargo test --locked --no-run          # the same, for the test build only
+```
+
+Fix a warning at its cause (delete the unused import or code, or read the field). A `#[allow(...)]` needs a comment that says why. Dependencies are built with `--cap-lints`, so only this crate's warnings count. Use a separate `CARGO_TARGET_DIR` if you want to keep your usual build: a different `RUSTFLAGS` rebuilds everything once.
+
 ## Build from a clone
 
 ```bash

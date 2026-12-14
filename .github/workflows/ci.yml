@@ -228,13 +228,15 @@ jobs:
       # the action pins by SHA itself). Its key covers the rustc version, Cargo.lock and the job,
       # and it caches only the dependencies' build output, not this crate's, so a cache never
       # holds a stale build of our code or another toolchain's.
-      # Warnings don't fail the build during the spike: build-warnings is v2's switch for that
-      # (it defaults to deny), and rustflags is left empty.
+      # A compiler warning fails the build (#823). Two switches, because the pinned cargo only honours one:
+      # `rustflags: -D warnings` is RUSTFLAGS, which every cargo and rustc understands; `build-warnings: deny` is
+      # CARGO_BUILD_WARNINGS (cargo's build.warnings), which cargo 1.88 ignores, so it only starts to count after
+      # a toolchain bump. Dependencies are built with --cap-lints, so only this crate's own warnings fail.
       - name: Set up the Rust toolchain and cache
         uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
-          rustflags: ""
-          build-warnings: warn
+          rustflags: -D warnings
+          build-warnings: deny
 
       # The action falls back to stable if it misses the toolchain file; fail loudly instead.
       - name: Check the compiler is the pinned one
