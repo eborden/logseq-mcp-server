@@ -74,7 +74,8 @@ pub struct IndexStatus {
     pub state: State,
     /// Pages the last listing counted as having something to index (a page with a file, or with blocks). `None` before the first listing.
     pub pages_total: Option<u64>,
-    /// Pages the index holds.
+    /// Pages the index holds. An entry kept under an old uuid because its replacement under a new one was not written (#815) is one of them; the page is also in
+    /// `pages_failed`.
     pub pages_indexed: u64,
     /// Chunks the index holds.
     pub chunks: u64,

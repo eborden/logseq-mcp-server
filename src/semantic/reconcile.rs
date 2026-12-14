@@ -452,6 +452,13 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         for item in &mut listing {
             item.supersedes = superseded.get(&item.page.uuid).cloned();
         }
+        // An old entry that a page under a new uuid replaces is not a removal of this pass's end: it goes with the write of its replacement (`write`), and when
+        // that does not land (the page failed, the embedder was down for it, LogSeq could not read it) it is kept, so the page is not absent from the index until
+        // the next boot and its unchanged chunks are not embedded again (#815).
+        {
+            let replaced: HashSet<&PageUuid> = superseded.values().collect();
+            stale.retain(|uuid| !replaced.contains(uuid));
+        }
         let mut pending: Vec<Pending> = Vec::new();
         // The pages the file's time says nothing new about: the sweep's to read, a few of them.
         let mut told_by_file: Vec<Pending> = Vec::new();
@@ -487,11 +494,6 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             }
         }
 
-        // A page that was replaced under a new uuid took its old entry with it: what is left to remove is what is still held.
-        if !superseded.is_empty() {
-            let held = self.stored_pages().await?;
-            stale.retain(|uuid| held.contains_key(uuid));
-        }
         // Every batch checked the graph before it wrote. The removals are the other step that acts on the listing's say-so.
         if !stale.is_empty() {
             self.same_graph().await?;
