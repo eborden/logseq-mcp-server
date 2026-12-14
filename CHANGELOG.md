@@ -29,10 +29,10 @@ One contract change, and it is additive (ADR-0040, BR-0004): `logseq_find_blocks
 
 ### Known issues
 
-The first two were found checking the release against a live LogSeq and are tracked as issues, not fixed in 2.3.0. The third is by design.
+The first two items were found checking the release against a live LogSeq and are tracked as issues (#820, #821, #822), not fixed in 2.3.0. The third item is by design.
 
-- A second server process started while another holds the index's write lease stays reader-only for its whole life: it does not take the lease over if the first stops. Restart it to make it the writer. A half-built index that such a reader sees is not flagged `index_partial`, so a `query` through it can rank a partly built index without that warning (tracked).
-- A wrong `semantic.dimension` is not caught when the config loads. It wastes an indexing pass before the mismatch shows (tracked). Leave `dimension` out to learn it from the model's first answer.
+- A second server process started while another holds the index's write lease stays reader-only for its whole life: it does not take the lease over if the first stops (#820). Restart it to make it the writer. A `query` over an index that no pass has finished does not say `index_partial`, so a reader can rank a partly built index without that warning (#821).
+- A wrong `semantic.dimension` is not caught when the config loads. A `dimension` that disagrees with the model empties the index and wastes an indexing pass (#822). Leave `dimension` out to learn it from the model's first answer.
 - The index follows edits one boot at a time: a page edited while the server runs is picked up on the next boot, and a `query` never reports the index as fresh. A graph with more pages than the index's cap is not indexed at all, and `query` says so with `semantic_unavailable`.
 
 ## [2.2.0] - 2026-12-12
