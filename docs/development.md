@@ -15,7 +15,7 @@ npm run test:integration              # needs LogSeq serving the fixture graph; 
 
 ## Warnings
 
-CI treats a compiler warning as an error (#823): the Rust job and the release legs set `RUSTFLAGS=-D warnings` (the setup action's `rustflags: -D warnings`, with `build-warnings: deny` beside it for a later toolchain), and `tests/guards/rust-warnings-deny.test.ts` fails if either goes. A local `cargo build` stays warn-only, so a newer compiler can't break a source build that works today. To see what CI sees, run the build as it does, from the pinned toolchain:
+CI treats a compiler warning as an error (#823): the Rust job sets `RUSTFLAGS=-D warnings` (the setup action's `rustflags: -D warnings`, with `build-warnings: deny` beside it for a later toolchain), and `tests/guards/rust-warnings-deny.test.ts` fails if either goes. A release build does not (#834): `release.yml` sets `build-warnings: warn` and no `rustflags`, so a warning there is a log line and not a failed release. The release legs build for three targets, and a dependency can deprecate an item on one target only (`libc::time_t` on musl alone), so a warning that `main`'s CI, which builds the host target, never sees must not stop a release. CI is where warnings fail. The guard holds both sides: CI denies, `release.yml` does not (the setup action's `build-warnings` input defaults to `deny`, which is why `release.yml` names `warn`). A local `cargo build` stays warn-only, so a newer compiler can't break a source build that works today. To see what CI sees, run the build as it does, from the pinned toolchain:
 
 ```bash
 RUSTFLAGS="-D warnings" cargo build --locked --all-targets    # the lib, the binary, the tests and the examples

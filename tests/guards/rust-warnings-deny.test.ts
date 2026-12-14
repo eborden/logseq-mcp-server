@@ -2,18 +2,24 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'fs';
 import { at, parseWorkflowYaml, type YamlNode } from './workflow-yaml.js';
 
-// A compiler warning fails the build (#823). Every workflow job that sets up the Rust toolchain passes the setup
-// action two switches: `rustflags: -D warnings` (RUSTFLAGS, which cargo 1.88 honours) and `build-warnings: deny`
+// A compiler warning fails the CI build (#823). The CI job that sets up the Rust toolchain passes the setup action
+// two switches: `rustflags: -D warnings` (RUSTFLAGS, which cargo 1.88 honours) and `build-warnings: deny`
 // (CARGO_BUILD_WARNINGS, which cargo 1.88 ignores and a later toolchain reads). Dropping either, or setting
 // build-warnings back to `warn`, would let a warning stay on main again, so these checks fail on it.
+//
+// A release build does not deny warnings (#834): a warning that only one target of a dependency carries (musl's
+// deprecated `libc::time_t`) must be a log line and not a failed release. The setup action's `build-warnings` input
+// defaults to `deny`, so release.yml sets it to `warn` and leaves `rustflags` unset; these checks fail if a release
+// step goes back to denying, by either switch or by a `run:` command.
 //
 // The checks are functions of the workflow's text, so the negative tests below can hand them a broken copy and see
 // them fail: a guard that has never been seen to fail proves nothing.
 
 const WORKFLOWS_DIR = new URL('../../.github/workflows/', import.meta.url);
 const SETUP_ACTION = 'actions-rust-lang/setup-rust-toolchain@';
-// Workflows that must set the toolchain up: the build and test job, and the release legs and notices job
-const RUST_WORKFLOWS: Record<string, number> = { 'ci.yml': 1, 'release.yml': 2 };
+// Workflows that must set the toolchain up, with the number of setup steps and whether warnings fail them: the build
+// and test job (denies), and the release legs and notices job (do not, #834)
+const RUST_WORKFLOWS: Record<string, { steps: number; deny: boolean }> = { 'ci.yml': { steps: 1, deny: true }, 'release.yml': { steps: 2, deny: false } };
 
 const workflowNames = () => readdirSync(WORKFLOWS_DIR).filter(f => /\.ya?ml$/.test(f));
 const read = (name: string) => readFileSync(new URL(name, WORKFLOWS_DIR), 'utf-8');
@@ -53,6 +59,42 @@ function loweringProblems(name: string, source: string): string[] {
   return rules.filter(([pattern]) => pattern.test(text)).map(([, what]) => `${name}: ${what}`);
 }
 
+/**
+ * Ways a workflow denies warnings on a line that isn't a comment: `-D warnings` or `--deny warnings`, a RUSTFLAGS or
+ * CARGO_BUILD_WARNINGS setting (the action's own inputs are checked per step), or `build.warnings=deny`.
+ */
+function denyingProblems(name: string, source: string): string[] {
+  const text = source
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('#'))
+    .map(line => line.replace(/\s#.*$/, ''))
+    .join('\n')
+    .replace(/\\\n\s*/g, ' ');
+  const rules: [RegExp, string][] = [
+    [/(?:-D|--deny)\s*warnings/, 'denies warnings (-D warnings or --deny warnings)'],
+    [/\b(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_WARNINGS)\s*[:=]/, 'sets RUSTFLAGS or CARGO_BUILD_WARNINGS outside the setup action'],
+    [/\bbuild\.warnings\s*=\s*\\?["']?deny/, 'sets build.warnings to deny'],
+  ];
+  return rules.filter(([pattern]) => pattern.test(text)).map(([, what]) => `${name}: ${what}`);
+}
+
+/** What a release workflow must hold so a warning does not fail it (#834). An empty list means it holds. */
+function noDenyProblems(name: string, source: string, expectedSteps: number): string[] {
+  const problems: string[] = [];
+  const steps = setupSteps(source);
+  if (steps.length !== expectedSteps) problems.push(`${name}: expected ${expectedSteps} setup-rust-toolchain step(s), found ${steps.length}`);
+  for (const step of steps) {
+    const where = `${name} job "${step.job}" (line ${step.line})`;
+    // The action's default is "deny", so a step that leaves it out denies on a later toolchain
+    const warnings = step.with?.map.get('build-warnings')?.value;
+    if (warnings !== 'warn') problems.push(`${where}: build-warnings is ${JSON.stringify(warnings)}, not "warn" (the action defaults to "deny")`);
+    const flags = step.with?.map.get('rustflags')?.value;
+    if (flags !== undefined && flags !== '') problems.push(`${where}: rustflags is ${JSON.stringify(flags)}, not unset`);
+  }
+  problems.push(...denyingProblems(name, source));
+  return problems;
+}
+
 /** What a workflow must hold for warnings to fail its Rust steps. An empty list means it holds. */
 function warningProblems(name: string, source: string, expectedSteps: number): string[] {
   const problems: string[] = [];
@@ -69,20 +111,25 @@ function warningProblems(name: string, source: string, expectedSteps: number): s
   return problems;
 }
 
-describe('warnings fail the Rust jobs (#823)', () => {
-  it('every setup-rust-toolchain step in ci.yml and release.yml denies warnings, twice over', () => {
-    for (const [name, count] of Object.entries(RUST_WORKFLOWS)) {
-      expect(warningProblems(name, read(name), count), name).toEqual([]);
-    }
+describe('warnings fail the CI Rust job (#823) and not a release build (#834)', () => {
+  it('every setup-rust-toolchain step in ci.yml denies warnings, twice over', () => {
+    const { steps } = RUST_WORKFLOWS['ci.yml'];
+    expect(warningProblems('ci.yml', read('ci.yml'), steps)).toEqual([]);
   });
 
-  it('no other workflow sets up Rust without being listed here, and none says build-warnings: warn or allow', () => {
+  it('every setup-rust-toolchain step in release.yml leaves warnings as warnings', () => {
+    const { steps } = RUST_WORKFLOWS['release.yml'];
+    expect(noDenyProblems('release.yml', read('release.yml'), steps)).toEqual([]);
+  });
+
+  it('no other workflow sets up Rust without being listed here, and a denying one is not left lowered', () => {
     for (const name of workflowNames()) {
       const source = read(name);
       if (!(name in RUST_WORKFLOWS)) {
         expect(setupSteps(source), `${name} sets up Rust: add it to RUST_WORKFLOWS`).toEqual([]);
+      } else if (RUST_WORKFLOWS[name].deny) {
+        expect(source, name).not.toMatch(/^\s*build-warnings:\s*['"]?(?:warn|allow)\b/m);
       }
-      expect(source, name).not.toMatch(/^\s*build-warnings:\s*['"]?(?:warn|allow)\b/m);
     }
   });
 
@@ -157,6 +204,36 @@ ${opts.setup ?? '          rustflags: -D warnings\n          build-warnings: den
     it('but ignores the same text in a comment', () => {
       const commented = workflow({ run: 'cargo build --locked # RUSTFLAGS= is not set here, nor --config build.warnings=allow' });
       expect(warningProblems('x.yml', commented, 1)).toEqual([]);
+    });
+
+    describe('for a release workflow, which must not deny warnings', () => {
+      const quiet = '          build-warnings: warn\n';
+      const release = (opts: { setup?: string; job?: string; run?: string } = {}) => workflow({ setup: quiet, ...opts });
+
+      it('passes for the good synthetic release workflow', () => {
+        expect(noDenyProblems('x.yml', release(), 1)).toEqual([]);
+        expect(noDenyProblems('x.yml', release({ setup: `          rustflags: ""\n${quiet}` }), 1)).toEqual([]);
+      });
+
+      it('when a step denies through the action, or leaves the denying default in place', () => {
+        expect(noDenyProblems('x.yml', release({ setup: '          build-warnings: deny\n' }), 1).join('\n')).toMatch(/build-warnings is "deny", not "warn"/);
+        expect(noDenyProblems('x.yml', release({ setup: '' }), 1).join('\n')).toMatch(/build-warnings is undefined, not "warn"/);
+        expect(noDenyProblems('x.yml', release({ setup: `          rustflags: -D warnings\n${quiet}` }), 1).join('\n')).toMatch(/rustflags is "-D warnings", not unset/);
+        expect(noDenyProblems('x.yml', release({ setup: `          rustflags: -D warnings\n          build-warnings: deny\n` }), 1).join('\n')).toMatch(/rustflags is "-D warnings"/);
+      });
+
+      it('when a job, a step or a run command denies by another route', () => {
+        expect(noDenyProblems('x.yml', release({ job: '    env:\n      RUSTFLAGS: -D warnings\n' }), 1).join('\n')).toMatch(/denies warnings/);
+        expect(noDenyProblems('x.yml', release({ job: '    env:\n      CARGO_BUILD_WARNINGS: deny\n' }), 1).join('\n')).toMatch(/outside the setup action/);
+        for (const run of ['RUSTFLAGS="-D warnings" cargo build --locked', 'cargo rustc -- --deny warnings', 'cargo build --locked --config build.warnings=deny']) {
+          expect(noDenyProblems('x.yml', release({ run }), 1).join('\n'), run).not.toEqual('');
+        }
+      });
+
+      it('but ignores the same text in a comment, and wants the step count', () => {
+        expect(noDenyProblems('x.yml', release({ run: 'cargo build --locked # not -D warnings, and no RUSTFLAGS= here' }), 1)).toEqual([]);
+        expect(noDenyProblems('x.yml', release(), 2).join('\n')).toMatch(/expected 2 setup-rust-toolchain step\(s\), found 1/);
+      });
     });
 
     it('when the Rust step is missing or a second one is added without a decision', () => {
