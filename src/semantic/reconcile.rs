@@ -212,7 +212,7 @@ pub enum Stop {
     Store(StoreError),
     /// The embedder failed past the retries, [`Settings::max_consecutive_failures`] batches in a row.
     Embedder(EmbedError),
-    /// LogSeq has another graph open than the one the pass began on.
+    /// LogSeq has another graph open than the one the index is for: found before a pass lists anything, or in the middle of one.
     GraphChanged,
 }
 
@@ -225,7 +225,7 @@ impl Stop {
             Stop::Store(StoreError::LeaseLost | StoreError::FileGone | StoreError::LeaseHeld) => Unavailable::WriterStopped,
             Stop::Store(_) => Unavailable::Index,
             Stop::Embedder(_) => Unavailable::Embedder,
-            Stop::GraphChanged => Unavailable::GraphUnknown,
+            Stop::GraphChanged => Unavailable::OtherGraph,
         }
     }
 }
@@ -241,7 +241,7 @@ impl std::fmt::Display for Stop {
             Stop::EmptyListing => f.write_str("LogSeq listed no pages while the index holds some, so the index was left alone (a graph that is loading or re-indexing answers an empty list); delete the index file to empty it"),
             Stop::Store(error) => write!(f, "{error}"),
             Stop::Embedder(error) => write!(f, "{error}"),
-            Stop::GraphChanged => f.write_str("LogSeq switched to another graph during the pass"),
+            Stop::GraphChanged => f.write_str("LogSeq has another graph open than the one the index is for, so nothing of it was written"),
         }
     }
 }
@@ -275,7 +275,8 @@ pub struct PassReport {
     pub chunks_reused: u64,
     /// Chunks the model refuses, which their pages are searched without.
     pub chunks_skipped: u64,
-    /// `logseq.DB.datascriptQuery` calls made, and embedding requests made (as the pass asked: the embedder may split one).
+    /// The calls to LogSeq this pass made (a periodic pass's own question about the open graph included), and the embedding requests it made (as the
+    /// pass asked: the embedder may split one). Counted from the start of each pass, not over the writer's life.
     pub logseq_calls: u64,
     pub embed_requests: u64,
     /// The sweep (#802): pages whose blocks it read, and of those the pages whose content differed from what the index recorded (they were
@@ -383,23 +384,36 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
 
     /// One pass. Records its end in the status, and in the index (the last-reconciled time) when it finished.
     pub async fn pass(&self) -> Result<PassReport, Stop> {
-        self.status.update(|s| s.state = State::Indexing);
-        let result = self.run().await;
-        self.record_end(&result);
-        result
+        self.begin_counts();
+        self.counted_pass().await
     }
 
     /// A pass that follows an earlier one on the same writer (#828): the question the boot asks before its pass (is the graph LogSeq has open
-    /// the one the index is for?), then [`Reconciler::pass`]. A graph switched since the last pass stops it here, before a listing of the other graph
-    /// is read. Whatever stops it is recorded in the status as a pass that stopped, and the index is as it was.
+    /// the one the index is for?), then the pass. A graph switched since the last pass stops it here, before a listing of the other graph
+    /// is read. Whatever stops it is recorded in the status as a pass that stopped, and the index is as it was. The report counts this pass's
+    /// own calls, the question included.
     pub async fn refresh(&self) -> Result<PassReport, Stop> {
+        self.begin_counts();
         self.status.update(|s| s.state = State::Indexing);
         if let Err(stop) = self.same_graph().await {
             let result = Err(stop);
             self.record_end(&result);
             return result;
         }
-        self.pass().await
+        self.counted_pass().await
+    }
+
+    /// A reconciler runs a pass every interval, so what [`PassReport::logseq_calls`] and [`PassReport::embed_requests`] count starts again with each.
+    fn begin_counts(&self) {
+        self.logseq_calls.store(0, Ordering::SeqCst);
+        self.embed_requests.store(0, Ordering::SeqCst);
+    }
+
+    async fn counted_pass(&self) -> Result<PassReport, Stop> {
+        self.status.update(|s| s.state = State::Indexing);
+        let result = self.run().await;
+        self.record_end(&result);
+        result
     }
 
     /// Wait `wait` between two passes **with the lease kept**: the heartbeat renews it as it does while a pass waits on LogSeq, so no other

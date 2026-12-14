@@ -449,8 +449,31 @@ async fn ready_is_partial_exactly_when_the_store_has_no_finished_pass_or_the_sta
         // a status that sees nothing wrong does not hide an index no pass finished
         (false, |_: &mut logseq_mcp_server::semantic::status::IndexStatus| {}, true),
         (true, |_: &mut logseq_mcp_server::semantic::status::IndexStatus| {}, false),
-        // and the status still says what the store can't
-        (true, |s: &mut logseq_mcp_server::semantic::status::IndexStatus| s.state = State::Indexing, true),
+        // and the status still says what the store can't: this process's first pass is still running
+        (true, |s: &mut logseq_mcp_server::semantic::status::IndexStatus| {
+            s.state = State::Indexing;
+            s.last_pass = None;
+        }, true),
+        // A periodic pass (#828) over an index an earlier pass finished is the index being brought up to date: not partial because it runs...
+        (true, |s: &mut logseq_mcp_server::semantic::status::IndexStatus| {
+            s.state = State::Indexing;
+            s.last_pass = Some(PassEnd::Finished);
+        }, false),
+        // ...unless the pages it counts are not all in yet, or the pass before it stopped, or the store has no finished pass to show for it
+        (true, |s: &mut logseq_mcp_server::semantic::status::IndexStatus| {
+            s.state = State::Indexing;
+            s.last_pass = Some(PassEnd::Finished);
+            s.pages_total = Some(12);
+            s.pages_indexed = 3;
+        }, true),
+        (true, |s: &mut logseq_mcp_server::semantic::status::IndexStatus| {
+            s.state = State::Indexing;
+            s.last_pass = Some(PassEnd::Stopped(Unavailable::LogSeq));
+        }, true),
+        (false, |s: &mut logseq_mcp_server::semantic::status::IndexStatus| {
+            s.state = State::Indexing;
+            s.last_pass = Some(PassEnd::Finished);
+        }, true),
     ] {
         let index = main_index_built(reconciled).await;
         let search = index.search_staged(change);
@@ -492,7 +515,21 @@ async fn a_pass_that_stopped_is_read_from_the_status_and_its_reason_is_in_the_wa
     let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
     let message = warning(&meta, "index_partial")["message"].as_str().unwrap().to_owned();
     assert!(message.contains("The last indexing pass stopped: the embedding endpoint did not answer in a way this server can use"), "{message}");
-    assert!(message.contains("next server start"), "{message}");
+    assert!(message.contains("The server tries again at its next pass, within about 15 minutes, and no restart is needed."), "{message}");
+    assert!(!message.contains("next server start"), "{message}");
+}
+
+#[tokio::test]
+async fn only_a_writer_that_ended_still_asks_for_a_restart() {
+    let logseq = logseq_holding(&main_graph()).await;
+    let index = main_index().await;
+    let search = index.search_staged(|s| {
+        s.pages_total = Some(9);
+        s.last_pass = Some(PassEnd::Stopped(Unavailable::WriterStopped));
+    });
+    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
+    let message = warning(&meta, "index_partial")["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("It is finished on the next server start."), "{message}");
 }
 
 #[tokio::test]
@@ -543,6 +580,7 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
         (Unavailable::Embedder, "the embedding endpoint did not answer in a way this server can use", "starts the embedding server"),
         (Unavailable::LogSeq, "LogSeq did not answer in a way this server can use", "opens LogSeq"),
         (Unavailable::GraphUnknown, "LogSeq reports no open graph with a directory, so the index can't be kept out of it", "opens a graph"),
+        (Unavailable::OtherGraph, "LogSeq has another graph open than the one the index is for, so the index is left as it is", "no restart is needed"),
         (Unavailable::TooManyPages, "the graph has more pages than the semantic index holds, so it is not indexed", "helps the literal search that ran instead"),
         (Unavailable::Index, "the semantic index file can't be opened", "moves the config file"),
         (Unavailable::WriterStopped, "the index writer stopped (its lease or its file was lost)", "restarts the server"),
@@ -569,7 +607,7 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
             assert!(!message.contains("203.0.113.9") && !message.contains("hunter2") && !message.contains("user:"), "the endpoint is never said: {message}");
         }
     }
-    assert_eq!(methods(&logseq).len(), 14, "one literal search per call and nothing else: no call to the endpoint was made");
+    assert_eq!(methods(&logseq).len(), 16, "one literal search per call and nothing else: no call to the endpoint was made");
 }
 
 #[tokio::test]
@@ -581,7 +619,7 @@ async fn a_pass_that_stopped_is_said_in_the_fallback_too() {
     }));
     let search = SemanticSearch::with_embedder(status, fake());
     let (_, message) = fell_back(&logseq, Some(&search)).await;
-    assert!(message.contains("The last indexing pass stopped: LogSeq did not answer in a way this server can use. It is finished on the next server start."), "{message}");
+    assert!(message.contains("The last indexing pass stopped: LogSeq did not answer in a way this server can use. The server tries again at its next pass, within about 15 minutes, and no restart is needed."), "{message}");
 }
 
 #[tokio::test]
