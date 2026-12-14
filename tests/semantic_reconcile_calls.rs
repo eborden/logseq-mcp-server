@@ -234,6 +234,9 @@ struct Recording {
     delay: Mutex<Duration>,
     /// Run before the n-th call (1-based).
     hook: Mutex<Option<(usize, Box<dyn Fn() + Send + Sync>)>>,
+    /// Requests in flight now, and the most there ever were at once (two passes at the same time would show as two).
+    active: AtomicUsize,
+    most_active: AtomicUsize,
 }
 
 impl Recording {
@@ -245,6 +248,8 @@ impl Recording {
             fail: Mutex::new(None),
             delay: Mutex::new(Duration::ZERO),
             hook: Mutex::new(None),
+            active: AtomicUsize::new(0),
+            most_active: AtomicUsize::new(0),
         })
     }
 
@@ -275,9 +280,12 @@ impl Embedder for Recording {
             }
         }
         let delay = *self.delay.lock().unwrap();
+        let now_active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_active.fetch_max(now_active, Ordering::SeqCst);
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        self.active.fetch_sub(1, Ordering::SeqCst);
         if let Some(rule) = &*self.fail.lock().unwrap() {
             if let Some(error) = rule(texts, call) {
                 return Err(error);
@@ -2267,4 +2275,397 @@ async fn a_move_the_store_declined_whose_write_does_not_land_keeps_the_old_entry
     let held = world.held();
     assert!(held.0.contains(&uuid(a)), "the old entry is kept, as it is for a page whose signal differs");
     assert_eq!(held.1, chunks_before, "its chunks are all still held");
+}
+
+// ---- the writer keeps the index fresh while the server runs (#828) ----
+
+/// The setup with a pause of `every_ms` between a pass and the next (zero is no pause: the next pass follows at once).
+fn refreshing_every(world: &World, every_ms: u64) -> Setup {
+    let mut setup = world.setup();
+    setup.start.refresh = Duration::from_millis(every_ms);
+    setup
+}
+
+/// The server's task: the boot, then a pass every interval, for as long as the test lets it live.
+fn keep(world: &World, setup: Setup) -> tokio::task::JoinHandle<()> {
+    keep_with_status(world, setup, Arc::clone(&world.status))
+}
+
+fn keep_with_status(world: &World, setup: Setup, status: Arc<StatusCell>) -> tokio::task::JoinHandle<()> {
+    let embedder = Arc::clone(&world.embedder);
+    tokio::spawn(async move { boot::keep_with(embedder, &setup, &status).await })
+}
+
+/// End the server's task the way the process's end does (the runtime drops it), and wait for it to be gone: the lease it held is let go.
+async fn stop(task: tokio::task::JoinHandle<()>) {
+    task.abort();
+    let ended = tokio::time::timeout(BOUND, task).await.expect("a task that is asleep or between calls ends at once");
+    assert!(ended.is_err_and(|error| error.is_cancelled()));
+}
+
+/// Wait until `condition` holds, or fail after [`BOUND`] with `what`. It polls, so no test depends on how long anything takes.
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(BOUND, async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never happened: {what}"));
+}
+
+/// The status of a pass that finished and is not followed by one that runs yet.
+fn rested(world: &World) -> bool {
+    let status = world.status.snapshot();
+    status.state == State::Idle && status.last_pass == Some(PassEnd::Finished)
+}
+
+#[test]
+fn the_interval_is_fifteen_minutes_and_a_test_without_waits_has_none() {
+    assert_eq!(Start::default().refresh, Duration::from_secs(15 * 60));
+    assert_eq!(Start::default().without_waits().refresh, Duration::ZERO);
+}
+
+#[tokio::test]
+async fn an_edit_made_after_the_first_pass_is_indexed_by_a_later_one_with_only_the_changed_page_read_and_embedded() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    // No pause between passes: they run one after the other, so the test waits for state and never for a time.
+    let task = keep(&world, world.setup());
+    until("the first pass", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    let seen = world.blocks_queries().len();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        let page = graph.page_mut(a);
+        page.blocks[1].content = paragraph("bravoedited");
+        page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    }
+    until("the edited chunk is embedded", || world.embedder.texts_asked() == 8).await;
+    // Passes keep coming and find nothing: wait for a few more, then look.
+    let calls = world.logseq_calls();
+    until("later passes", || world.logseq_calls() >= calls + 20).await;
+    stop(task).await;
+    let texts = world.embedder.texts.lock().unwrap().clone();
+    assert_eq!(texts.len(), 8, "the edit's chunk was embedded once and no pass after it embedded anything");
+    assert!(texts[7].contains("bravoedited"));
+    let read: Vec<i64> = queries_since(&world, seen).into_iter().flatten().collect();
+    assert_eq!(read.iter().filter(|id| **id == a).count(), 1, "the edited page's blocks were read once: {read:?}");
+    assert!(!read.iter().any(|id| *id == a + 1 || *id == a + 2), "the pages the file's time says nothing new about were not read: {read:?}");
+    let (pages, chunks) = world.held();
+    assert_eq!((pages.len(), chunks), (5, 7), "the old chunk is gone and nothing is duplicated");
+}
+
+#[tokio::test]
+async fn a_pass_with_nothing_to_do_repeats_with_the_calls_of_a_boot_with_nothing_to_do_and_embeds_nothing() {
+    // The calls of a boot's first pass, and of one that follows it and finds nothing: what the loop's passes must repeat. The sweep is on, as the server has it.
+    let reference = World::new().await;
+    standard(&reference);
+    let swept = reference.swept(20, 20);
+    reference.boot_with(&swept).await.unwrap();
+    let first = reference.logseq.seen.lock().unwrap().len();
+    reference.boot_with(&swept).await.unwrap();
+    let all: Vec<Value> = reference.logseq.seen.lock().unwrap().clone();
+    let (first_pass, one_pass) = (all[..first].to_vec(), all[first..].to_vec());
+    assert_eq!(one_pass.len(), 7, "the graph, the two listings, the journal's two calls, the sweep's two");
+
+    let world = World::new().await;
+    standard(&world);
+    let mut setup = world.swept(20, 20);
+    setup.start.refresh = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world)).await;
+    let finished_at = world.status.snapshot().last_reconciled_ms.expect("the first pass recorded when it finished");
+    until("three passes after the first", || world.logseq_calls() >= first + 3 * one_pass.len() && rested(&world)).await;
+    // `ageSeconds` counts from the last pass that finished: a pass with nothing to do moves it on.
+    assert!(world.status.snapshot().last_reconciled_ms.unwrap() > finished_at, "each completed pass records its end");
+    stop(task).await;
+    let seen: Vec<Value> = world.logseq.seen.lock().unwrap().clone();
+    assert_eq!(&seen[..first], &first_pass[..], "the first pass is the boot's");
+    let repeats = &seen[first..];
+    for pass in repeats.chunks(one_pass.len()) {
+        assert_eq!(pass, &one_pass[..pass.len()], "a pass that stopped midway because the task did is a prefix of the whole");
+    }
+    assert!(repeats.len() >= 3 * one_pass.len());
+    assert_eq!(world.embedder.texts_asked(), 7, "only the first pass embedded anything");
+}
+
+#[tokio::test]
+async fn the_sweep_runs_on_every_pass_so_a_change_the_file_time_does_not_show_is_found_within_a_round_and_without_a_restart() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 4);
+    // Two pages of the four a pass, and the page whose blocks change under an unchanged time is the last one: found by the second pass of the round.
+    let mut setup = world.swept(4, 2);
+    setup.start.refresh = Duration::from_millis(10);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world) && world.embedder.texts_asked() == 8).await;
+    world.graph.lock().unwrap().page_mut(pages[3]).blocks[0].content = paragraph("sweptedit");
+    until("the sweep finds the edit", || world.embedder.texts_asked() == 9).await;
+    // And it is found once: later passes read the pages they are due and find nothing.
+    let calls = world.logseq_calls();
+    until("more passes", || world.logseq_calls() >= calls + 20).await;
+    stop(task).await;
+    assert_eq!(world.embedder.texts_asked(), 9);
+    assert!(world.embedder.texts.lock().unwrap()[8].contains("sweptedit"));
+}
+
+/// A pass that stops leaves the index as it was and shows it, the loop goes on, and the next interval's pass finishes once what stopped it is over.
+/// `break_it` makes the stop and `mend_it` ends it; `reason` is what the status shows meanwhile.
+async fn a_stopped_pass_is_shown_and_the_next_one_runs(world: World, reason: Unavailable, break_it: impl FnOnce(&World), mend_it: impl FnOnce(&World)) -> World {
+    let task = keep(&world, refreshing_every(&world, 20));
+    until("the first pass", || rested(&world)).await;
+    let before = world.status.snapshot();
+    break_it(&world);
+    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(reason))).await;
+    // It is asked again and keeps stopping, and the task is alive: a stopped pass does not end the loop.
+    let calls = world.logseq_calls();
+    until("another try", || world.logseq_calls() >= calls + 3).await;
+    assert!(!task.is_finished());
+    let during = world.status.snapshot();
+    assert_eq!((during.pages_indexed, during.chunks), (before.pages_indexed, before.chunks), "the index is as it was");
+    assert_eq!(world.embedder.texts_asked(), 7);
+    mend_it(&world);
+    until("a pass finishes again", || rested(&world)).await;
+    assert!(!task.is_finished());
+    stop(task).await;
+    world
+}
+
+#[tokio::test]
+async fn a_pass_that_stops_because_logseq_is_down_is_shown_and_the_next_interval_tries_again() {
+    let world = World::stalling().await;
+    standard(&world);
+    let world = a_stopped_pass_is_shown_and_the_next_one_runs(
+        world,
+        Unavailable::LogSeq,
+        |world| {
+            let mut graph = world.graph.lock().unwrap();
+            graph.graph_outage = Some(GraphOutage { calls: graph.graph_calls + 1..=1_000_000, null: false });
+        },
+        |world| world.graph.lock().unwrap().graph_outage = None,
+    )
+    .await;
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_pass_that_finds_an_empty_listing_while_the_index_holds_pages_leaves_the_index_alone_and_the_next_interval_tries_again() {
+    let world = World::new().await;
+    standard(&world);
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let (hide, restore) = (Arc::clone(&saved), Arc::clone(&saved));
+    let world = a_stopped_pass_is_shown_and_the_next_one_runs(
+        world,
+        Unavailable::LogSeq,
+        move |world| *hide.lock().unwrap() = std::mem::take(&mut world.graph.lock().unwrap().pages),
+        move |world| world.graph.lock().unwrap().pages = std::mem::take(&mut restore.lock().unwrap()),
+    )
+    .await;
+    let (pages, chunks) = world.held();
+    assert_eq!((pages.len(), chunks), (5, 7), "BR-0003: an empty listing is not an empty graph");
+}
+
+#[tokio::test]
+async fn a_pass_that_finds_another_graph_open_stops_before_it_lists_it_and_the_next_interval_tries_again() {
+    let world = World::new().await;
+    standard(&world);
+    let task = keep(&world, refreshing_every(&world, 20));
+    until("the first pass", || rested(&world)).await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.other_graph_after = Some(graph.graph_calls);
+    }
+    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::GraphUnknown))).await;
+    // From here on every pass is one question about the open graph: the other graph's pages are not listed, let alone read.
+    let from = world.logseq_calls();
+    until("more passes", || world.logseq_calls() >= from + 4).await;
+    let asked: Vec<String> = methods(&world.logseq)[from..].to_vec();
+    assert!(asked.iter().all(|method| method == "logseq.App.getCurrentGraph"), "{asked:?}");
+    assert!(!task.is_finished());
+    assert_eq!((world.status.snapshot().pages_indexed, world.status.snapshot().chunks), (5, 7));
+    // The user switches back: the next pass finishes.
+    world.graph.lock().unwrap().other_graph_after = None;
+    until("a pass finishes again", || rested(&world)).await;
+    stop(task).await;
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_pass_that_stops_because_the_embedder_is_down_is_shown_and_the_next_interval_finishes_the_edit() {
+    let world = World::new().await;
+    let pages = file_pages(&world, 3);
+    let mut setup = world.setup();
+    // One page a batch: three batches in a row that the embedder fails stop the pass.
+    setup.settings.page_batch = 1;
+    setup.start.refresh = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world) && world.embedder.texts_asked() == 6).await;
+    world.embedder.failing(|texts, _| texts.iter().any(|text| text.contains("outage")).then(|| EmbedError::Transient("down".to_owned())));
+    {
+        let mut graph = world.graph.lock().unwrap();
+        for (n, id) in pages.iter().enumerate() {
+            let page = graph.page_mut(*id);
+            page.blocks[0].content = paragraph(&format!("outage{n}"));
+            page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        }
+    }
+    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::Embedder))).await;
+    assert!(!task.is_finished());
+    assert_eq!(world.embedder.texts_asked(), 6, "nothing of the edit is in");
+    world.embedder.healthy();
+    until("the edit is finished by the next pass", || rested(&world) && world.embedder.texts_asked() == 9).await;
+    stop(task).await;
+    assert_eq!(world.held().1, 6, "each edited chunk replaced its old one");
+}
+
+#[tokio::test]
+async fn a_pass_that_takes_longer_than_the_interval_is_not_overlapped() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    // The first index takes a while (each embedding request waits), and the pause between passes is much shorter than a pass.
+    *world.embedder.delay.lock().unwrap() = Duration::from_millis(60);
+    let task = keep(&world, refreshing_every(&world, 1));
+    until("the first pass", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.page_mut(a).blocks[0].content = paragraph("slowedit");
+        graph.page_mut(a).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    }
+    until("the edit", || world.embedder.texts_asked() == 8).await;
+    let calls = world.logseq_calls();
+    until("more passes", || world.logseq_calls() >= calls + 15).await;
+    stop(task).await;
+    assert_eq!(world.embedder.most_active.load(Ordering::SeqCst), 1, "never two embedding requests at once, so never two passes");
+    assert_eq!(world.embedder.texts_asked(), 8, "the edit was embedded once, not by a second pass that began while the first still waited on the model");
+}
+
+// ---- the lease, across the sleep ----
+
+#[tokio::test]
+async fn a_server_that_loses_the_lease_while_it_sleeps_stops_and_writes_nothing_more() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    // An hour of sleep, and a heartbeat every 20 ms: the loss is found by the heartbeat, not by the next pass.
+    let mut setup = refreshing_every(&world, 3_600_000);
+    setup.settings.heartbeat = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world)).await;
+    // Another process takes the lease (by its clock, an hour on: the lease the writer holds has run out for it).
+    let far = Clock::System.now_ms() + 3_600_000 * 24;
+    let taker = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions { clock: Clock::Fixed(far), ..WriterOptions::default() }).expect("the lease had run out by that clock").0;
+    until("the task ends of itself", || task.is_finished()).await;
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::WriterStopped)));
+    // An edit now would be picked up by a pass; nothing runs, and the other process's index is as it was.
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.page_mut(a).blocks[0].content = paragraph("lateedit");
+        graph.page_mut(a).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    }
+    let calls = world.logseq_calls();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(world.logseq_calls(), calls);
+    assert_eq!(world.embedder.texts_asked(), 7);
+    assert_eq!(taker.coverage().unwrap().chunks, 7);
+}
+
+#[tokio::test]
+async fn the_lease_is_kept_across_the_sleep_so_a_server_that_waits_runs_no_pass_of_its_own() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    // A term of 600 ms renewed every 50 ms, and a sleep of 1 s: without the heartbeat the lease would run out in the middle of every sleep.
+    let options = WriterOptions { lease_ttl: Duration::from_millis(600), clock: Clock::System, ..WriterOptions::default() };
+    let mut writing = refreshing_every(&world, 1000);
+    writing.writer = options;
+    writing.settings.heartbeat = Duration::from_millis(50);
+    let writer_task = keep(&world, writing);
+    until("the first pass", || rested(&world)).await;
+    // A second server on the same index and the same graph.
+    let waiting = Arc::new(StatusCell::new());
+    let mut second = refreshing_every(&world, 1000);
+    second.writer = options;
+    second.start.lease_poll = Duration::from_millis(20);
+    second.settings.heartbeat = Duration::from_millis(50);
+    let waiter_task = keep_with_status(&world, second, Arc::clone(&waiting));
+    until("it finds the lease held", || waiting.snapshot().state == State::OtherWriter).await;
+    world.embedder.reset();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.page_mut(a).blocks[0].content = paragraph("sleptedit");
+        graph.page_mut(a).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    }
+    // The writer's next pass picks the edit up, and the waiting server stays what it was through every sleep and every pass: more than two terms of the lease.
+    let started = std::time::Instant::now();
+    while world.embedder.texts_asked() == 0 || started.elapsed() < Duration::from_millis(1500) {
+        assert_eq!(waiting.snapshot().state, State::OtherWriter, "a waiting server never takes the lease the writer renews");
+        assert!(!waiter_task.is_finished());
+        assert!(started.elapsed() < BOUND, "the writer's pass never came");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(world.embedder.texts_asked(), 1, "the edit was embedded once, by the writer");
+    stop(waiter_task).await;
+    stop(writer_task).await;
+}
+
+#[tokio::test]
+async fn a_server_that_waits_for_the_lease_takes_over_runs_its_pass_and_then_follows_the_interval() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    // A holder that is alive and writes nothing: its 150 ms term runs out.
+    let holder = hold_lease(&world, Duration::from_millis(150));
+    let mut setup = refreshing_every(&world, 30);
+    setup.start.lease_poll = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("it takes over and finishes its pass", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    assert_eq!(holder.heartbeat().unwrap_err(), StoreError::LeaseLost, "the old holder lost it");
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.page_mut(a).blocks[0].content = paragraph("afteredit");
+        graph.page_mut(a).file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    }
+    until("the next interval's pass picks the edit up", || world.embedder.texts_asked() == 8).await;
+    stop(task).await;
+}
+
+#[tokio::test]
+async fn shutdown_while_the_writer_sleeps_is_prompt_and_gives_the_lease_up() {
+    let world = World::new().await;
+    standard(&world);
+    let task = keep(&world, refreshing_every(&world, 3_600_000));
+    until("the first pass", || rested(&world)).await;
+    assert!(!task.is_finished(), "asleep for an hour");
+    stop(task).await;
+    // The task's end dropped the writer: the lease is free at once, not at the end of its term.
+    IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).expect("the lease was let go").0;
+}
+
+#[tokio::test]
+async fn an_index_file_deleted_under_the_sleeping_writer_is_built_again_by_the_next_pass() {
+    let world = World::new().await;
+    standard(&world);
+    let task = keep(&world, refreshing_every(&world, 30));
+    until("the first pass", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    let path = world.index_path();
+    let _ = std::fs::remove_file(path.as_path());
+    let _ = std::fs::remove_file(format!("{}-wal", path.as_path().display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.as_path().display()));
+    // It is rebuilt from the start, as a boot does when the file goes during its pass: every chunk is embedded again.
+    until("the index is built again", || world.embedder.texts_asked() == 14 && rested(&world)).await;
+    stop(task).await;
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_first_pass_that_stops_does_not_end_the_server_s_task_and_a_later_pass_finishes_the_index() {
+    let world = World::new().await;
+    standard(&world);
+    // One page a batch, and an embedder that is down: the boot's own pass stops (three batches in a row), with the index empty.
+    let mut setup = refreshing_every(&world, 20);
+    setup.settings.page_batch = 1;
+    world.embedder.failing(|_, _| Some(EmbedError::Transient("down".to_owned())));
+    let task = keep(&world, setup);
+    until("the boot's pass stops", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::Embedder))).await;
+    assert!(!task.is_finished(), "the writer is still the index's");
+    world.embedder.healthy();
+    until("a later pass finishes the index", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    stop(task).await;
+    assert_eq!(world.held().1, 7);
 }
