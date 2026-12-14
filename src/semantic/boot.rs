@@ -20,9 +20,16 @@
 //!    try", and the state stays [`State::OtherWriter`] until the next one. Only the first try, the boot, ends in [`Unavailable`] for these.
 //! 6. Runs one pass ([`Reconciler::pass`]). If the index file is deleted under the writer, the writer stops and says so, and one more
 //!    pass builds the index again from the start.
+//! 7. Keeps going (#828): the writer **holds the lease across the sleep** of [`Start::refresh`] (15 minutes), the heartbeat renewing
+//!    it, and runs the next pass itself ([`Reconciler::refresh`]: the same writer, manifest, embedder and [`Settings`] as the boot pass,
+//!    after the same question about the open graph), then sleeps again, for the life of the process. Servers that wait for the lease do
+//!    not run passes of their own. A pass that stops (LogSeq or the embedder down, a graph switched, an empty listing while the index
+//!    holds pages) is shown in the status and tried again at the next interval; it does not end the loop. A writer that loses its lease
+//!    stops, and says so. Everything runs on the background task, so a search or any other tool never waits for it. A pass on stderr
+//!    only when it changed something, failed or stopped.
 //!
-//! A pass starts on boot, or when a waiting server takes over the lease (step 5): there is no timer that starts a pass and no watcher of
-//! the graph, and a pass that stops early is finished by the next boot or the next takeover.
+//! A pass starts on boot, when a waiting server takes over the lease (step 5), and every [`Start::refresh`] after that by the server that
+//! keeps the lease ([`keep_with`]). There is no watcher of the graph. [`run_with`] is the boot alone, to the end of its first pass.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,18 +57,21 @@ pub struct Start {
     /// How long a server that finds the index's lease held by another process waits before it tries to take it. About half the
     /// lease's term, so a lease that ran out is taken within one poll of the time it did.
     pub lease_poll: Duration,
+    /// How long the server that keeps the index waits between one pass and the next (#828). The lease is held and renewed meanwhile. A crate
+    /// setting, not a config key. Zero (what `without_waits` makes it) runs the next pass at once, for a test.
+    pub refresh: Duration,
 }
 
 impl Default for Start {
-    /// Five attempts over about 30 seconds, one rebuild, and a try for a held lease every 15 seconds.
+    /// Five attempts over about 30 seconds, one rebuild, a try for a held lease every 15 seconds, and a pass every 15 minutes.
     fn default() -> Self {
-        Start { attempts: 5, backoff: Duration::from_secs(2), max_backoff: Duration::from_secs(16), rebuilds: 1, lease_poll: Duration::from_secs(15) }
+        Start { attempts: 5, backoff: Duration::from_secs(2), max_backoff: Duration::from_secs(16), rebuilds: 1, lease_poll: Duration::from_secs(15), refresh: Duration::from_secs(15 * 60) }
     }
 }
 
 impl Start {
     pub fn without_waits(self) -> Start {
-        Start { backoff: Duration::ZERO, max_backoff: Duration::ZERO, lease_poll: Duration::ZERO, ..self }
+        Start { backoff: Duration::ZERO, max_backoff: Duration::ZERO, lease_poll: Duration::ZERO, refresh: Duration::ZERO, ..self }
     }
 
     fn wait(&self, attempt: u32) -> Duration {
@@ -97,40 +107,136 @@ pub fn index_path(config_path: &Path, repository_root: Option<&Path>, graph_dir:
     Ok(IndexPath::parse(&wanted, &keep_out)?)
 }
 
-/// Start the reconciler in the background, when semantic search is configured. Call it after the MCP handshake. Returns at once.
+/// Start the reconciler in the background, when semantic search is configured. Call it after the MCP handshake. Returns at once. The task
+/// ends with the process (or, if the writer loses its lease, on its own): see [`keep`].
 pub fn spawn(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) {
-    tokio::spawn(async move { run(config, setup, status).await });
+    tokio::spawn(async move {
+        keep(config, setup, status).await;
+    });
 }
 
-/// The whole boot, to the end of the pass: the check of the endpoint, the embedder, then [`run_with`].
+/// The boot, to the end of its first pass: the check of the endpoint, the embedder, then [`run_with`].
 pub async fn run(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) -> Option<PassReport> {
+    let embedder = connect(&config, &setup, &status).await?;
+    run_with(Arc::new(embedder), &setup, &status).await
+}
+
+/// What the server runs (#828): the boot like [`run`], then a pass every [`Start::refresh`] for as long as the process lives ([`keep_with`]).
+pub async fn keep(config: SemanticConfig, setup: Setup, status: Arc<StatusCell>) {
+    if let Some(embedder) = connect(&config, &setup, &status).await {
+        keep_with(Arc::new(embedder), &setup, &status).await;
+    }
+}
+
+/// The checks before the first request, and the embedder. `None` says why in the status and on stderr.
+async fn connect(config: &SemanticConfig, setup: &Setup, status: &StatusCell) -> Option<HttpEmbedder> {
     // Before the first request, and before anything is read from the config but the endpoint's host.
     if ensure_local_http(&config.endpoint).is_err() {
         eprintln!(
             "semantic index: not started: `semantic.endpoint` must be plain http on this machine (localhost, 127.0.0.1 or [::1]), \
              because this build has no TLS and the endpoint receives your text. Searching by text is not affected"
         );
-        return unavailable(&status, Unavailable::EndpointNotLocal);
+        return unavailable(status, Unavailable::EndpointNotLocal);
     }
     let mut attempt = 1;
-    let embedder = loop {
-        match HttpEmbedder::connect(&config).await {
-            Ok(embedder) => break embedder,
+    loop {
+        match HttpEmbedder::connect(config).await {
+            Ok(embedder) => return Some(embedder),
             Err(EmbedError::Transient(_) | EmbedError::RateLimited { .. }) if attempt < setup.start.attempts => {
                 tokio::time::sleep(setup.start.wait(attempt)).await;
                 attempt += 1;
             }
             Err(error) => {
                 eprintln!("semantic index: not started: {error}. Searching by text is not affected");
-                return unavailable(&status, Unavailable::Embedder);
+                return unavailable(status, Unavailable::Embedder);
             }
         }
-    };
-    run_with(Arc::new(embedder), &setup, &status).await
+    }
 }
 
-/// Everything after the embedder is made, so a test can use the fake one.
+/// Everything after the embedder is made, so a test can use the fake one: the boot to the end of its first pass. The writer is let go
+/// when this returns; [`keep_with`] is the one that keeps it.
 pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) -> Option<PassReport> {
+    start(embedder, setup, status, false).await.and_then(|booted| booted.report)
+}
+
+/// [`run_with`], and then the next pass every [`Start::refresh`], by the same writer, holding its lease the whole time (#828). Returns when
+/// the boot ends in [`Unavailable`] or a pass that stops it, when the writer loses its lease or when the index file is deleted again and the
+/// rebuild is spent; otherwise it runs for the life of the process, so the caller spawns it. A pass that stops does not end it.
+pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>) {
+    while let Some(booted) = start(Arc::clone(&embedder), setup, status, true).await {
+        match refreshing(&booted.reconciler, setup).await {
+            // The index file was deleted under the writer while it slept or on a later pass: a boot again builds it, as it does when the
+            // file goes during the first pass. The writer is let go first, so the new one can take the lease.
+            Ended::FileGone if setup.start.rebuilds > 0 => {}
+            Ended::FileGone | Ended::LeaseLost => return,
+        }
+    }
+}
+
+/// What a pass found out about the writer's file or lease, ending the loop.
+enum Ended {
+    FileGone,
+    LeaseLost,
+}
+
+/// The loop after the first pass: rest holding the lease, then a pass, as long as the writer's file and lease are its own.
+async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup: &Setup) -> Ended {
+    loop {
+        let result = match reconciler.rest(setup.start.refresh).await {
+            Ok(()) => reconciler.refresh().await,
+            Err(stop) => Err(stop),
+        };
+        match result {
+            Ok(report) => {
+                // A pass that found nothing to do is the common one and says nothing. A failed page is a change a person may want to know of.
+                if report.pages_written + report.pages_removed + report.pages_rekeyed + report.sweep_differed + report.pages_failed + report.sweep_unread > 0 {
+                    eprintln!("semantic index: refresh {}", pass_summary(&report));
+                }
+            }
+            Err(Stop::Store(StoreError::FileGone)) => {
+                eprintln!("semantic index: the index file was deleted under this server, so the index is built again");
+                return Ended::FileGone;
+            }
+            Err(Stop::Store(StoreError::LeaseLost | StoreError::LeaseHeld)) => {
+                eprintln!("semantic index: another server process has the index now, so this one stops writing it");
+                return Ended::LeaseLost;
+            }
+            Err(stop) => eprintln!("semantic index: a refresh stopped early, and is tried again at the next one: {stop}"),
+        }
+    }
+}
+
+/// The counts of a finished pass, in fixed words.
+fn pass_summary(report: &PassReport) -> String {
+    format!(
+        "pass finished: {} pages listed, {} unchanged ({} of them under a new uuid), {} written, {} removed, {} failed; {} chunks embedded, {} reused, {} refused by the model; sweep: {} pages read, {} differed, {} not read in time",
+        report.pages_listed,
+        report.pages_unchanged,
+        report.pages_rekeyed,
+        report.pages_written,
+        report.pages_removed,
+        report.pages_failed,
+        report.chunks_embedded,
+        report.chunks_reused,
+        report.chunks_skipped,
+        report.sweep_read,
+        report.sweep_differed,
+        report.sweep_unread
+    )
+}
+
+/// The boot to the end of its first pass, with the writer that ran it. `report` is `None` when the pass stopped early (and the writer is
+/// still the index's: a later pass finishes the work).
+struct Booted<E: Embedder> {
+    reconciler: Reconciler<E>,
+    report: Option<PassReport>,
+}
+
+/// The boot: everything up to and including the first pass. `keeping` says a loop follows ([`keep_with`]), so a pass that stopped early does not
+/// end the writer: it holds the lease and the next interval's pass tries again. `None` when nothing is kept: the boot ended in
+/// [`Unavailable`], or the writer lost its lease or its file.
+async fn start<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup, status: &Arc<StatusCell>, keeping: bool) -> Option<Booted<E>> {
     let mut rebuilds_left = setup.start.rebuilds;
     let mut waiting = false;
     // Whether the wait is in a stretch in which LogSeq did not say which graph is open: one line on stderr for the stretch, not one per try.
@@ -208,27 +314,18 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
         let reconciler = Reconciler::new(writer, Arc::clone(&embedder), Arc::clone(&setup.client), setup.settings, Arc::clone(status));
         match reconciler.pass().await {
             Ok(report) => {
-                eprintln!(
-                    "semantic index: pass finished: {} pages listed, {} unchanged ({} of them under a new uuid), {} written, {} removed, {} failed; {} chunks embedded, {} reused, {} refused by the model; sweep: {} pages read, {} differed, {} not read in time",
-                    report.pages_listed,
-                    report.pages_unchanged,
-                    report.pages_rekeyed,
-                    report.pages_written,
-                    report.pages_removed,
-                    report.pages_failed,
-                    report.chunks_embedded,
-                    report.chunks_reused,
-                    report.chunks_skipped,
-                    report.sweep_read,
-                    report.sweep_differed,
-                    report.sweep_unread
-                );
-                return Some(report);
+                eprintln!("semantic index: {}", pass_summary(&report));
+                return Some(Booted { reconciler, report: Some(report) });
             }
             // The file was deleted under the writer, which has said so: the next pass makes it again and builds it from the start.
             Err(Stop::Store(StoreError::FileGone)) if rebuilds_left > 0 => {
                 rebuilds_left -= 1;
                 drop(reconciler);
+            }
+            // A pass that stops (LogSeq or the embedder down, a graph switched) leaves the index as it was, and the writer is still the writer.
+            Err(stop) if keeping && !matches!(stop, Stop::Store(StoreError::LeaseLost | StoreError::LeaseHeld | StoreError::FileGone)) => {
+                eprintln!("semantic index: the pass stopped early, and is tried again at the next refresh: {stop}");
+                return Some(Booted { reconciler, report: None });
             }
             Err(stop) => {
                 eprintln!("semantic index: the pass stopped early, and is finished on the next boot: {stop}");
@@ -238,7 +335,7 @@ pub async fn run_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setup
     }
 }
 
-fn unavailable(status: &StatusCell, reason: Unavailable) -> Option<PassReport> {
+fn unavailable<T>(status: &StatusCell, reason: Unavailable) -> Option<T> {
     status.update(|s| s.state = State::Unavailable(reason));
     None
 }
