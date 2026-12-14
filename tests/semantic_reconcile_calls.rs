@@ -715,8 +715,11 @@ async fn a_replacement_the_embedder_could_not_write_keeps_the_old_entry_and_the_
     let new_a = edit_under_a_new_uuid(&world, a);
     // The embedder is down for the edited chunk (and only for it, as the rest of the page's chunks are held).
     world.embedder.failing(|texts, _| texts.iter().any(|t| t.contains("bravoedited")).then(|| EmbedError::Transient("down".to_owned())));
+    let calls_before = world.logseq_calls();
     let report = world.boot().await.expect("one failed batch is under the limit in a row, so the pass goes on to its end");
     assert_eq!((report.pages_failed, report.pages_removed), (1, 0), "the page is counted as failed and nothing is removed");
+    // The same calls as the pass that lands (`1 + 3 + 2 + 1`): the old entry is not in `stale`, so there is no removal and no graph check for one.
+    assert_eq!(world.logseq_calls() - calls_before, 1 + 3 + 2 + 1);
     let held = world.held();
     assert!(held.0.contains(&uuid(a)) && !held.0.contains(&new_a), "the old entry is kept until its replacement is written");
     assert_eq!(held.1, chunks_before, "the index is as it was, chunks included");
@@ -1926,4 +1929,52 @@ async fn the_share_is_never_more_than_a_batch_and_never_more_than_the_pages_one_
     world.boot_with(&setup).await.unwrap();
     let report = world.boot_with(&setup).await.expect("the sweep stays within the bound");
     assert_eq!((report.sweep_read, report.pages_failed), (1_000, 0));
+}
+
+#[tokio::test]
+async fn a_kept_old_entry_is_removed_when_its_page_is_later_deleted_from_the_graph() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.unwrap();
+    let new_a = edit_under_a_new_uuid(&world, a);
+    world.embedder.failing(|texts, _| texts.iter().any(|t| t.contains("bravoedited")).then(|| EmbedError::Transient("down".to_owned())));
+    world.boot().await.expect("the pass goes on to its end");
+    assert!(world.held().0.contains(&uuid(a)), "the old entry is kept after the failed write");
+    // The page is deleted from the graph before the next boot: neither its old entry nor a replacement may linger.
+    world.graph.lock().unwrap().pages.retain(|page| page.id != a);
+    world.embedder.healthy();
+    let report = world.boot().await.unwrap();
+    assert_eq!((report.pages_removed, report.pages_written, report.pages_failed), (1, 0, 0));
+    let held = world.held().0;
+    assert!(!held.contains(&uuid(a)) && !held.contains(&new_a) && held.len() == 4, "the page has no entry left, under either uuid");
+}
+
+#[tokio::test]
+async fn a_move_the_store_declined_whose_write_does_not_land_keeps_the_old_entry() {
+    let world = World::stalling().await;
+    let (a, ..) = standard(&world);
+    world.boot_with(&world.stalling_setup(8, 100)).await.unwrap();
+    let chunks_before = world.held().1;
+    // Nothing in the page changed but its uuid, so its signal is the recorded one and the reconciler tries to move its entry.
+    let new_a = world.graph.lock().unwrap().move_uuid(a);
+    // The new uuid is already held when the store is asked to move to it (another writer got there first): the store declines, which is not an error.
+    let asked = world.graph.lock().unwrap().graph_calls;
+    let path = world.index_path();
+    let (old, new) = (uuid(a), new_a.clone());
+    world.graph.lock().unwrap().on_graph_call = Some((
+        asked + 2,
+        Box::new(move || {
+            let connection = Connection::open(path.as_path()).unwrap();
+            connection
+                .execute("INSERT INTO page (page_uuid, page_name, signal, content_hash, chunk_count, indexed_at_ms) SELECT ?1, page_name, signal, content_hash, 0, indexed_at_ms FROM page WHERE page_uuid = ?2", [&new, &old])
+                .unwrap();
+        }),
+    ));
+    // The page is then to be written, and LogSeq cannot read its blocks.
+    world.graph.lock().unwrap().stall = Some(Stall { over: 8, pages: vec![a], status: None });
+    let report = world.boot_with(&world.stalling_setup(8, 100)).await.expect("the pass finishes");
+    assert_eq!((report.pages_rekeyed, report.pages_written, report.pages_failed, report.pages_removed), (0, 0, 1, 0), "declined, then not written, and nothing removed");
+    let held = world.held();
+    assert!(held.0.contains(&uuid(a)), "the old entry is kept, as it is for a page whose signal differs");
+    assert_eq!(held.1, chunks_before, "its chunks are all still held");
 }

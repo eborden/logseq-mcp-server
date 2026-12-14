@@ -10,7 +10,7 @@
 //!    The index stores each page's lowercase name beside its uuid. A listed uuid the index does not hold, whose name is the name of exactly one page of the
 //!    index that the listing no longer has under its uuid (and of no other page of the listing), is that page. If its signal is the recorded one, the page's row and
 //!    chunks are moved to the new uuid ([`IndexWriter::rekey_pages`]: one transaction, no blocks read, nothing embedded), after the same graph check as any write.
-//!    If the signal differs it is written as a changed page, and its old entry is removed as it is written. A name shared by two pages is not told apart: both go the
+//!    If the signal differs it is written as a changed page, and its old entry is removed as it is written (and kept, not removed at the end of the pass, when the write does not land: #815). A name shared by two pages is not told apart: both go the
 //!    normal way. The name is graph data and is never logged.
 //! 3. Fetches the blocks of the changed and new pages in batches of [`Settings::page_batch`], one `ground`-batched query each (Pattern 4),
 //!    with a pause between batches. A no-change pass makes no such call, and embeds nothing.
@@ -434,7 +434,8 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             self.same_graph().await?;
             for ((old, new), moved) in moves.iter().zip(self.rekey(moves.clone()).await?) {
                 if !moved {
-                    // Another writer or a repeated call left it as it was: it is a page to write, and the old entry goes with it.
+                    // The store did not move it (another writer or a repeated call left it as it was): it is a page to write, and the old entry goes with the write
+                    // when it lands and is kept when it does not (#815), as for a page whose signal differs.
                     superseded.insert(new.clone(), old.clone());
                     continue;
                 }
