@@ -2608,7 +2608,9 @@ async fn a_boot_pass_that_loses_the_lease_to_another_process_waits_as_a_reader_a
             }),
         ));
     }
-    let mut setup = world.setup();
+    // An hour before the next pass and before the next heartbeat: it is the boot pass's own end that puts the status right, and not a later one.
+    let mut setup = refreshing_every(&world, 3_600_000);
+    setup.settings.heartbeat = Duration::from_secs(3600);
     setup.start.lease_poll = Duration::from_millis(20);
     let task = keep(&world, setup);
     until("the displaced writer waits as a reader", || waits_as_a_reader(&world)).await;
@@ -2621,6 +2623,46 @@ async fn a_boot_pass_that_loses_the_lease_to_another_process_waits_as_a_reader_a
     until("it takes the lease again and finishes the pass", || rested(&world)).await;
     stop(task).await;
     assert_eq!(world.held().1, 7);
+}
+
+/// A displaced writer waits like a reader, LogSeq's silence included (#826): a machine that slept past the lease's term often wakes before LogSeq answers.
+async fn a_displaced_writer_outlasts_a_logseq_that_does_not_say_which_graph_is_open(null: bool) {
+    let world = if null { World::new().await } else { World::stalling().await };
+    standard(&world);
+    let mut setup = refreshing_every(&world, 3_600_000);
+    setup.settings.heartbeat = Duration::from_millis(20);
+    setup.start.lease_poll = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world)).await;
+    // LogSeq does not answer (or answers `null`) for more than a boot's attempts at the question, from the next call on, and the lease is taken then.
+    let outage = {
+        let mut graph = world.graph.lock().unwrap();
+        let from = graph.graph_calls;
+        let calls = from + 1..=from + 2 * Start::default().attempts as usize;
+        graph.graph_outage = Some(GraphOutage { calls: calls.clone(), null });
+        calls
+    };
+    let far = Clock::System.now_ms() + 3_600_000 * 24;
+    let taker = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions { clock: Clock::Fixed(far), ..WriterOptions::default() }).expect("the lease had run out by that clock").0;
+    until("the displaced writer waits as a reader", || waits_as_a_reader(&world)).await;
+    // Through every try that LogSeq does not answer: the task is still there, and still a reader, and not `Unavailable`.
+    until("the outage has been tried through", || world.graph.lock().unwrap().graph_calls > *outage.end()).await;
+    assert!(!task.is_finished(), "{:?}", world.status.snapshot());
+    assert!(waits_as_a_reader(&world), "{:?}", world.status.snapshot());
+    drop(taker);
+    until("it takes the lease again and runs a pass", || rested(&world)).await;
+    assert!(!task.is_finished());
+    stop(task).await;
+}
+
+#[tokio::test]
+async fn a_displaced_writer_outlasts_a_logseq_that_answers_null_for_the_open_graph() {
+    a_displaced_writer_outlasts_a_logseq_that_does_not_say_which_graph_is_open(true).await;
+}
+
+#[tokio::test]
+async fn a_displaced_writer_outlasts_a_logseq_that_does_not_answer_for_the_open_graph() {
+    a_displaced_writer_outlasts_a_logseq_that_does_not_say_which_graph_is_open(false).await;
 }
 
 #[tokio::test]
