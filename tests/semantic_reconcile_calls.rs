@@ -60,6 +60,8 @@ struct Graph {
     slow_graph_call: Option<(usize, Duration)>,
     /// Run when the n-th `getCurrentGraph` is asked, before it is answered (something else happens to the index while the pass waits on LogSeq).
     on_graph_call: Option<(usize, Box<dyn FnMut() + Send>)>,
+    /// Run on every `getCurrentGraph`, with its number, before it is answered (a test that watches the status call by call).
+    on_each_graph_call: Option<Box<dyn FnMut(usize) + Send>>,
     /// How the blocks queries fail (a LogSeq that is busy), when they do.
     stall: Option<Stall>,
 }
@@ -85,7 +87,7 @@ fn paragraph(label: &str) -> String {
 
 impl Graph {
     fn new(dir: &Path) -> Graph {
-        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, next_uuid: 50_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None, on_graph_call: None, stall: None }
+        Graph { dir: dir.to_string_lossy().into_owned(), pages: Vec::new(), next_block: 10_000, next_uuid: 50_000, no_answer: false, graph_calls: 0, other_graph_after: None, slow_graph_call: None, on_graph_call: None, on_each_graph_call: None, stall: None }
     }
 
     fn add_page(&mut self, title: &str, file_time: Option<&str>, blocks: &[String]) -> i64 {
@@ -142,6 +144,9 @@ impl Graph {
         match request["method"].as_str().unwrap() {
             "logseq.App.getCurrentGraph" => {
                 self.graph_calls += 1;
+                if let Some(hook) = &mut self.on_each_graph_call {
+                    hook(self.graph_calls);
+                }
                 if let Some((n, hook)) = &mut self.on_graph_call {
                     if *n == self.graph_calls {
                         hook();
@@ -1247,19 +1252,141 @@ async fn a_write_that_finds_the_index_locked_is_repeated() {
 
 // ---- two reconcilers, one index ----
 
+/// The lease of the index, held by another process (here a second writer), with `ttl` as its term.
+fn hold_lease(world: &World, ttl: Duration) -> IndexWriter {
+    IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions { lease_ttl: ttl, ..WriterOptions::default() }).unwrap().0
+}
+
+/// What a test watches of a reconciler that waits for the lease: at each `getCurrentGraph`, its number, the state, and the calls made so far.
+type Watched = Arc<Mutex<Vec<(usize, State, usize, usize)>>>;
+
+/// Make the mock LogSeq note, on each `getCurrentGraph`, the status and the calls so far, and let go of `holder` at the `release_at`-th.
+fn watch_and_release(world: &World, holder: IndexWriter, release_at: usize) -> Watched {
+    let watched: Watched = Arc::new(Mutex::new(Vec::new()));
+    let (noted, status, embedder, logseq_seen) = (Arc::clone(&watched), Arc::clone(&world.status), Arc::clone(&world.embedder), Arc::clone(&world.logseq.seen));
+    let mut holder = Some(holder);
+    world.graph.lock().unwrap().on_each_graph_call = Some(Box::new(move |n| {
+        let calls = logseq_seen.lock().unwrap().len();
+        noted.lock().unwrap().push((n, status.snapshot().state, embedder.calls.load(Ordering::SeqCst), calls));
+        if n == release_at {
+            drop(holder.take());
+        }
+    }));
+    watched
+}
+
 #[tokio::test]
-async fn a_second_reconciler_does_not_write_while_the_first_holds_the_lease() {
+async fn a_second_reconciler_does_not_write_while_the_first_holds_the_lease_and_takes_over_when_it_lets_go() {
     let world = World::new().await;
     standard(&world);
-    let (held, _) = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap();
-    let before = world.logseq_calls();
-    let outcome = world.boot().await;
-    assert!(outcome.is_none());
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    // The holder lets go at the third question to LogSeq: two tries find the lease held, and the third takes it.
+    let watched = watch_and_release(&world, holder, 3);
+    let report = world.boot().await.expect("the lease is taken as soon as it is free, and a pass runs");
+    assert_eq!(report.pages_written, 5);
+    let watched = watched.lock().unwrap().clone();
+    let (numbers, states): (Vec<usize>, Vec<State>) = watched.iter().map(|(n, state, _, _)| (*n, *state)).unzip();
+    assert_eq!(&numbers[..4], &[1, 2, 3, 4]);
+    // The first question is the first try's, before anything is known; the second and third come after a try found the lease held; the
+    // fourth is the pass's own check of the graph, which comes after the takeover.
+    assert_eq!(states[0], State::Starting);
+    assert_eq!(&states[1..3], &[State::OtherWriter, State::OtherWriter]);
+    assert_eq!(states[3], State::Indexing);
+    assert_eq!(world.status.snapshot().state, State::Idle);
+    // Nothing was embedded while waiting, and the only calls to LogSeq were one question per try (the count is of the calls before this one).
+    assert!(watched[..3].iter().all(|(_, _, embedded, _)| *embedded == 0));
+    assert_eq!(watched[..3].iter().map(|(_, _, _, calls)| *calls).collect::<Vec<_>>(), vec![0, 1, 2], "one question per try, and no other call");
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_reconciler_that_finds_the_lease_held_asks_nobody_anything_while_it_waits() {
+    let world = World::new().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    let mut setup = world.setup();
+    setup.start.lease_poll = Duration::from_secs(3600);
+    // An hour between tries: in half a second it has made its first try and is asleep.
+    let outcome = tokio::time::timeout(Duration::from_millis(500), world.boot_with(&setup)).await;
+    assert!(outcome.is_err(), "it is still waiting");
     assert_eq!(world.status.snapshot().state, State::OtherWriter);
-    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0, "it embedded nothing");
-    assert_eq!(world.logseq_calls() - before, 1, "it asked LogSeq only which graph is open");
-    drop(held);
-    assert!(world.boot().await.is_some(), "with the lease free it indexes");
+    assert_eq!(methods(&world.logseq), vec!["logseq.App.getCurrentGraph".to_owned()], "the one try's question about the open graph, and nothing since");
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
+    drop(holder);
+}
+
+#[tokio::test]
+async fn a_lease_that_is_renewed_is_never_taken_however_long_the_other_server_works() {
+    let world = World::new().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_millis(300));
+    let mut setup = world.setup();
+    setup.start.lease_poll = Duration::from_millis(20);
+    let boot = world.boot_with(&setup);
+    tokio::pin!(boot);
+    // Three terms of the lease, renewed every 60 ms and polled every 20 ms.
+    for _ in 0..15 {
+        tokio::select! {
+            _ = &mut boot => panic!("a reconciler took a lease that was being renewed"),
+            _ = tokio::time::sleep(Duration::from_millis(60)) => holder.heartbeat().expect("the holder's lease was not taken"),
+        }
+    }
+    assert_eq!(world.status.snapshot().state, State::OtherWriter);
+    assert_eq!(world.embedder.calls.load(Ordering::SeqCst), 0);
+    // It stops renewing and lets go: now the waiting one takes it.
+    drop(holder);
+    assert!(boot.await.is_some());
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_lease_that_runs_out_is_taken_by_the_one_that_waits_and_the_old_holder_stops() {
+    let world = World::new().await;
+    standard(&world);
+    // A holder that is alive but writes nothing: its 150 ms term runs out.
+    let holder = hold_lease(&world, Duration::from_millis(150));
+    let mut setup = world.setup();
+    setup.start.lease_poll = Duration::from_millis(20);
+    let started = std::time::Instant::now();
+    let report = tokio::time::timeout(Duration::from_secs(10), world.boot_with(&setup)).await.expect("it takes over").expect("and runs a pass");
+    assert!(started.elapsed() >= Duration::from_millis(100), "not before the lease ran out");
+    assert_eq!(report.pages_written, 5);
+    assert_eq!(holder.heartbeat().unwrap_err(), StoreError::LeaseLost, "the old holder finds out it lost the lease");
+}
+
+#[tokio::test]
+async fn a_graph_switched_while_it_waits_is_the_one_the_lease_is_taken_for() {
+    let world = World::new().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    // The user switches graph after the first question; the holder lets go at the third.
+    world.graph.lock().unwrap().other_graph_after = Some(1);
+    let _watched = watch_and_release(&world, holder, 3);
+    assert!(world.boot().await.is_some());
+    let other = Manifest { graph: GraphId::parse(&format!("{}-other", world.graph_dir.to_str().unwrap())).unwrap(), ..world.manifest() };
+    let (writer, outcome) = IndexWriter::open(&world.index_path(), &other, &WriterOptions::default()).unwrap();
+    assert_eq!(outcome, logseq_mcp_server::semantic::store::OpenOutcome::Reused, "the index is the new graph's, not the old one's");
+    assert_eq!(writer.coverage().unwrap().chunks, 7);
+}
+
+#[tokio::test]
+async fn a_reconciler_that_waits_for_the_lease_stops_at_once_when_the_process_does() {
+    let world = World::new().await;
+    standard(&world);
+    let holder = hold_lease(&world, Duration::from_secs(30));
+    let mut setup = world.setup();
+    setup.start.lease_poll = Duration::from_secs(3600);
+    let status = Arc::clone(&world.status);
+    let embedder = Arc::clone(&world.embedder);
+    let task = tokio::spawn(async move { boot::run_with(embedder, &setup, &status).await });
+    while world.status.snapshot().state != State::OtherWriter {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The server's end (the runtime shutting down drops its tasks) is the task's drop: it is asleep on a timer, which holds nothing.
+    task.abort();
+    let ended = tokio::time::timeout(Duration::from_secs(2), task).await.expect("an hour-long sleep does not hold the task up");
+    assert!(ended.unwrap_err().is_cancelled());
+    drop(holder);
 }
 
 #[tokio::test]
