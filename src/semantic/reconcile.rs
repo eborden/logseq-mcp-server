@@ -1,4 +1,6 @@
-//! The reconciler (#788): one pass that brings the index in step with the graph, and is safe to stop at any step.
+//! The reconciler (#788): one pass that brings the index in step with the graph, and is safe to stop at any step. A pass runs on boot, and
+//! then every [`crate::semantic::boot::Start::refresh`] (15 minutes) on the same writer, which keeps its lease across the sleep (#828, see
+//! [`crate::semantic::boot`]): [`Reconciler::refresh`] is that later pass and [`Reconciler::rest`] the sleep. Each does what the first did.
 //!
 //! **What a pass does**, in a bounded number of LogSeq calls (ADR-0011):
 //! 1. Lists every page with the signal #783 found: the last-modified time of the page's file (one call), and the pages that have
@@ -24,10 +26,10 @@
 //!    hashed with the hash the index recorded ([`outline::content_hash`]). A page that matches is marked checked
 //!    ([`IndexWriter::touch_pages`]) and nothing is embedded; a page that differs is rewritten as a changed page is (its chunks that
 //!    are the same are reused). Every pass reads the next pages in the order of when they were last checked, so a graph of `N` such pages
-//!    is covered in `ceil(N / sweep_pages)` passes, however the boots fall. The sweep runs **last**, after the pass's own work was written and
+//!    is covered in `ceil(N / sweep_pages)` passes, however the passes fall. The sweep runs **last**, after the pass's own work was written and
 //!    recorded as finished, and has no budget of its own: its query is halved and counted against the same [`Settings::split_budget`]. A page
 //!    that times out alone is counted in [`PassReport::sweep_unread`] (and not in `pages_failed`, which is the pass's own pages) and marked
-//!    checked, so one page too large to read does not cost the halving on every boot; the cost is that it is read again after a full round.
+//!    checked, so one page too large to read does not cost the halving on every pass; the cost is that it is read again after a full round.
 //!    Any other failure of LogSeq or the embedder in the sweep stops the pass, as anywhere (BR-0003). A page that was indexed with blocks and comes
 //!    back with none under the same file time is treated as not read as well: it is kept as it is, never rewritten with no chunks on one empty
 //!    answer (BR-0011). **A pass that the sweep stops is recorded as stopped** ([`PassEnd::Stopped`]) though its own work finished, so a search
@@ -47,15 +49,15 @@
 //! - [`StoreError::Timeout`] from a `_within` write means the page **may have been written**: it is whole either way, and the write is
 //!   repeated, never read as "nothing was written".
 //! - A transient or rate-limited embedder failure is retried with backoff, up to [`Settings::embed_attempts`] on top of the embedder's own. Past that the batch's pages are
-//!   left for the next boot (counted, not hidden), and after [`Settings::max_consecutive_failures`] such failures in a row the pass stops,
+//!   left for the next pass (counted, not hidden), and after [`Settings::max_consecutive_failures`] such failures in a row the pass stops,
 //!   since a dead endpoint would otherwise cost the whole retry budget for every batch.
 //! - A blocks query that LogSeq does not answer in time (after its attempts) is asked again in halves, down to one page, so one page too
 //!   large to read in time costs that page and not the pass: it is counted in [`PassReport::pages_failed`], logged by uuid and left for the next
-//!   boot. Only a timeout is halved; any other failure of LogSeq stops the pass (BR-0003). The halving is bounded: [`Settings::split_budget`]
+//!   pass. Only a timeout is halved; any other failure of LogSeq stops the pass (BR-0003). The halving is bounded: [`Settings::split_budget`]
 //!   timed-out queries are handled per pass, and the next one stops the pass as a timeout does.
 //! - A text the model refuses for good (longer than its context: `truncate` is sent as `false` and the answer is an error, never a cut
 //!   text) is found by splitting the batch in halves, so one bad chunk costs that chunk and not its page or its batch. A page with a
-//!   skipped chunk is stored with a signal and hash that never match, so the next boot looks at it again, and the count is in
+//!   skipped chunk is stored with a signal and hash that never match, so the next pass looks at it again, and the count is in
 //!   [`PassReport`] and the status. A page that fails on its own (over a bound, a bad link) is logged by uuid, counted and skipped.
 //!
 //! The pass never writes to stdout and logs nothing but fixed text, counts and page uuids, never a page name, a block or a path (ADR-0004).
@@ -266,7 +268,7 @@ pub struct PassReport {
     pub pages_written: u64,
     /// Pages the graph no longer has, removed from the index.
     pub pages_removed: u64,
-    /// Pages left alone for the next boot: a failure that did not pass, or a page over a bound.
+    /// Pages left alone for the next pass: a failure that did not pass, or a page over a bound.
     pub pages_failed: u64,
     /// Chunks embedded, and chunks whose vector the index already held.
     pub chunks_embedded: u64,
@@ -383,7 +385,37 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
     pub async fn pass(&self) -> Result<PassReport, Stop> {
         self.status.update(|s| s.state = State::Indexing);
         let result = self.run().await;
-        match &result {
+        self.record_end(&result);
+        result
+    }
+
+    /// A pass that follows an earlier one on the same writer (#828): the question the boot asks before its pass (is the graph LogSeq has open
+    /// the one the index is for?), then [`Reconciler::pass`]. A graph switched since the last pass stops it here, before a listing of the other graph
+    /// is read. Whatever stops it is recorded in the status as a pass that stopped, and the index is as it was.
+    pub async fn refresh(&self) -> Result<PassReport, Stop> {
+        self.status.update(|s| s.state = State::Indexing);
+        if let Err(stop) = self.same_graph().await {
+            let result = Err(stop);
+            self.record_end(&result);
+            return result;
+        }
+        self.pass().await
+    }
+
+    /// Wait `wait` between two passes **with the lease kept**: the heartbeat renews it as it does while a pass waits on LogSeq, so no other
+    /// server takes the index over in the meantime. A writer that has lost its lease or its file stops waiting with that as the reason, and
+    /// the status says the last pass stopped ([`Unavailable::WriterStopped`]). A zero `wait` only gives the other tasks a turn.
+    pub async fn rest(&self, wait: Duration) -> Result<(), Stop> {
+        let result = self.pause(wait).await;
+        if let Err(stop) = &result {
+            self.record_end::<()>(&Err(stop.clone()));
+        }
+        tokio::task::yield_now().await;
+        result
+    }
+
+    fn record_end<T>(&self, result: &Result<T, Stop>) {
+        match result {
             Ok(_) => self.status.update(|s| {
                 s.state = State::Idle;
                 s.last_pass = Some(PassEnd::Finished);
@@ -396,7 +428,6 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
                 });
             }
         }
-        result
     }
 
     async fn run(&self) -> Result<PassReport, Stop> {
@@ -455,7 +486,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         }
         // An old entry that a page under a new uuid replaces is not a removal of this pass's end: it goes with the write of its replacement (`write`), and when
         // that does not land (the page failed, the embedder was down for it, LogSeq could not read it) it is kept, so the page is not absent from the index until
-        // the next boot and its unchanged chunks are not embedded again (#815).
+        // the next pass and its unchanged chunks are not embedded again (#815).
         {
             let replaced: HashSet<&PageUuid> = superseded.values().collect();
             stale.retain(|uuid| !replaced.contains(uuid));
@@ -626,9 +657,9 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         let mut works: Vec<Work> = Vec::new();
         for pending in batch {
             if unread.contains(&pending.page.id) {
-                // Its blocks were never read, so nothing of the page is known: the index keeps what it held, and the next boot tries again.
+                // Its blocks were never read, so nothing of the page is known: the index keeps what it held, and the next pass tries again.
                 report.pages_failed += 1;
-                eprintln!("semantic index: page {}: LogSeq did not answer in time for its blocks, even asked for alone, so the page is left for the next boot", pending.page.uuid.as_str());
+                eprintln!("semantic index: page {}: LogSeq did not answer in time for its blocks, even asked for alone, so the page is left for the next pass", pending.page.uuid.as_str());
                 continue;
             }
             let rows = by_page.remove(&(pending.page.id.get() as i64)).unwrap_or_default();
@@ -747,7 +778,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         for work in works {
             if deferred.contains(&work.page.uuid) {
                 report.pages_failed += 1;
-                eprintln!("semantic index: page {}: the embedder failed past its retries, so the page is left for the next boot", work.page.uuid.as_str());
+                eprintln!("semantic index: page {}: the embedder failed past its retries, so the page is left for the next pass", work.page.uuid.as_str());
                 continue;
             }
             self.write(work, &vectors, report).await?;
@@ -795,7 +826,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             if rows.is_empty() {
                 // The page was indexed with blocks (it is told by its file, so the index holds a signal for it) and its file time is the same, yet LogSeq
                 // gives it none: a page that is still being parsed, or a bad answer. That is not a page that lost its blocks (its file would have changed, and
-                // the pass's own signal finds that), and rewriting it with no chunks on one empty answer could empty 20 healthy pages in a boot
+                // the pass's own signal finds that), and rewriting it with no chunks on one empty answer could empty 20 healthy pages in a pass
                 // (BR-0003, BR-0011). It is counted as not read, kept as it is, and read again after a full round.
                 report.sweep_unread += 1;
                 eprintln!("semantic index: page {}: LogSeq gave no blocks for it in the sweep, so the index keeps it as it is and checks it again after the other pages", pending.page.uuid.as_str());
@@ -889,7 +920,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
                 }
                 if missing > 0 {
                     report.chunks_skipped += missing;
-                    eprintln!("semantic index: page {}: {missing} chunk(s) were refused by the model and are left out; the page is looked at again on the next boot", work.page.uuid.as_str());
+                    eprintln!("semantic index: page {}: {missing} chunk(s) were refused by the model and are left out; the page is looked at again on the next pass", work.page.uuid.as_str());
                 }
                 Ok(())
             }
