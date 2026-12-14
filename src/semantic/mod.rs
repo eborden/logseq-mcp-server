@@ -14,7 +14,7 @@
 //!   reconciler and a read-only handle for tools (ADR-0040, #786).
 //!
 //! - [`boot`], [`reconcile`], [`queries`], [`wire`], [`outline`], [`hash`], [`status`] (#788): the background reconciler that keeps the
-//!   index in step with the graph from every server boot, and the [`status::StatusCell`] it reports coverage in. With no `semantic`
+//!   index in step with the graph from every server boot and then every 15 minutes while it runs (#828), and the [`status::StatusCell`] it reports coverage in. With no `semantic`
 //!   section none of it runs.
 //!
 //! - [`fusion`] (#790): reciprocal rank fusion, which puts the chunks that hold every word of a short query beside the vector ranking.

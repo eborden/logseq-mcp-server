@@ -26,7 +26,7 @@ pub enum Unavailable {
     TooManyPages,
     /// The index file can't be placed or opened (a path inside the repository or the graph, a file that isn't an index, a full disk).
     Index,
-    /// The writer lost its lease or its file; the next boot builds the index again.
+    /// The writer lost its lease or its file; it stops, and the next boot builds the index again.
     WriterStopped,
 }
 
@@ -51,7 +51,7 @@ pub enum State {
     Starting,
     /// A pass is running. The index may be partial.
     Indexing,
-    /// The last pass finished, or stopped for a reason in [`IndexStatus::last_pass`]. Nothing runs until the next boot, or until a waiting server takes over the lease ([`State::OtherWriter`]).
+    /// The last pass finished, or stopped for a reason in [`IndexStatus::last_pass`]. The writer sleeps until its next pass (every [`crate::semantic::boot::Start::refresh`], 15 minutes, with the counts of the last pass kept); a server waiting for the lease ([`State::OtherWriter`]) runs a pass when it takes over.
     Idle,
     /// Another server process holds the writer lease and is keeping the index. This process reads it, and tries for the lease again every [`crate::semantic::boot::Start::lease_poll`].
     OtherWriter,
@@ -64,7 +64,7 @@ pub enum State {
 pub enum PassEnd {
     /// Every page was looked at. Some may have failed (see the counts); none was dropped without being counted.
     Finished,
-    /// The embedder, LogSeq or the store failed past its retries: the rest was left for the next boot.
+    /// The embedder, LogSeq or the store failed past its retries: the rest was left for the next pass.
     Stopped(Unavailable),
 }
 
@@ -80,7 +80,7 @@ pub struct IndexStatus {
     /// Chunks the index holds.
     pub chunks: u64,
     /// Pages left alone in this pass because they failed for good (a chunk the model refuses is skipped, not the page; a page over a bound is skipped)
-    /// or failed after the retries. Each is tried again on the next boot, and each is logged by page uuid.
+    /// or failed after the retries. Each is tried again on the next pass, and each is logged by page uuid.
     pub pages_failed: u64,
     /// Chunks the model refused, which the pages that hold them are searched without.
     pub chunks_skipped: u64,
