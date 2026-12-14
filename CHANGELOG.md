@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note.
 
+## [2.4.0] - 2026-12-14
+
+Adds behaviour, with no tool-contract change: `tools/list` and the recorded results are as in 2.3.1. With a `semantic` section in the config file, the index that `logseq_find_blocks` `query` reads now refreshes itself every 15 minutes while the server runs, so an edit is searchable without a restart. Without a `semantic` section the server does nothing new, as in 2.3.0 and 2.3.1.
+
+### Added
+
+- The semantic index is refreshed while the server runs (#828, #829). After its first pass the writer sleeps 15 minutes and runs the same pass again, for as long as the server runs, so a page edited while the server is up is searchable within about 15 minutes, with no restart. The interval is the crate's setting and not a config key. It runs on the background task, so `query` and every other tool keep answering while it works, and one pass runs at a time. The writer keeps its lease across the sleep. A waiting server (the one that found the lease held, #820) keeps its 15 second tries and never runs a pass of its own until it takes over. A pass is the boot's pass unchanged (the sweep included): it asks LogSeq which graph is open first and stops there if it is not the index's graph. With nothing changed it makes the same seven LogSeq calls as a boot with nothing changed and sends nothing to the model. A pass that stops (LogSeq or the endpoint down, another graph open, an empty listing while the index holds pages) leaves the index as it was, is shown in the status, and the next interval tries again, so a first pass that stops no longer ends the task. Stderr gets one line when a periodic pass changed something or left a page undone, and when the writer ends. A run of stopped passes is one line when it starts and one when a pass finishes again, not one per interval. A pass that found nothing says nothing, and no line carries a path or a page name.
+
+### Changed
+
+- The `index_partial` warning on a `query` no longer fires only because a periodic pass is running over an index that an earlier pass finished: that is the index being brought up to date, not a partial one. Coverage below 1, a stopped pass, an index no pass has finished and a first pass still running are partial as before (#828, #829).
+- The warnings for a stopped pass say the server tries again at its next pass, within about 15 minutes, and that no restart is needed, where they said the pass "is finished on the next server start". Only a writer that has ended still asks for a restart. A graph switched in LogSeq has its own reason (`LogSeq has another graph open than the one the index is for, so the index is left as it is`), which says the passes go on once the index's graph is open again, or that the user restarts the server to index the graph that is open. The text lives in a warning's message, so `tools/list`, the recorded results and the `meta.ranking` shape are unchanged (#828, #829, #832).
+- CI builds the Rust jobs with warnings as errors (`rustflags: -D warnings` and `build-warnings: deny` on every `setup-rust-toolchain` step in `ci.yml` and `release.yml`), and a guard keeps those settings from being dropped. The two compiler warnings a clean build printed, and a third that only the release profile printed in a test target, are removed. Nothing changes for a user building from source: a local build warns and does not fail (#823, #830).
+- The docs follow: `docs/configuration.md` ("What the server does at boot, and every 15 minutes", "Keeping it fresh", and the table of what to do about a warning), `docs/tool-behaviour.md`, `docs/performance.md` (the cost of a periodic pass) and `docs/development.md` (how to see the compiler warnings locally).
+
+### Fixed
+
+- A server whose writer lease was taken by another process (for example after the machine slept for longer than the 30-second lease in the middle of a build) stopped writing and searched literally until it was restarted. It now goes back to waiting for the lease as a reader that never had it: its state is `kept by another server`, nothing of the pass it ran is kept in the status, it asks only which graph is open between tries, and when the other process lets go of the lease or lets it run out, it takes it again and runs a pass, with no restart. The same holds for a lease lost during the boot pass, or found taken by a pass (#826, #832). A boot alone (without the loop) still ends with the writer stopped.
+
+### Known issues
+
+Tracked as issues where there is one:
+
+- A model swapped under the same name while the server runs (for example `ollama pull` of a new version) is not noticed until the server is restarted: the model's digest is read once, when the server connects to the endpoint, so each later pass embeds changed pages with the new weights into an index whose manifest still names the old digest, and `query` embeds with the new weights too. Nothing fails; the ranking is worse until a restart rebuilds the index (#831). A different vector length is already caught.
+- A `semantic.dimension` that disagrees with the model is not caught when the config loads: it empties the index and wastes an indexing pass. Closed as not planned, since it needs the optional `dimension` key set to a wrong value and the index is a cache that rebuilds from the graph (#822). Leave `dimension` out to learn it from the model's first answer.
+- A graph switched in LogSeq while the server runs keeps the periodic passes stopped (shown as stopped, with the reason) until it is switched back or the server is restarted for the new graph; the index is not re-placed for it. Unchanged by design: a graph with more pages than the index's cap is not indexed at all, and `query` says so with `semantic_unavailable`. A boot that cannot reach LogSeq or the endpoint after its five tries over about 30 seconds does not start the writer at all; restart the server.
+
 ## [2.3.1] - 2026-12-14
 
 A patch with no tool-contract change: `tools/list` and the recorded results are as in 2.3.0. It fixes two issues found while testing 2.3.0 against a real Ollama, both in the semantic index that `logseq_find_blocks` `query` reads. They only matter with a `semantic` section in the config file; without one the server does nothing new, as in 2.3.0.
@@ -304,6 +331,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[2.4.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.1.0...v2.2.0
