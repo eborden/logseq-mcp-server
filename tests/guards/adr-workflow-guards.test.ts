@@ -306,14 +306,14 @@ describe('ADR-0035: no workflow publishes to npm', () => {
   });
 });
 
-// ADR-0043 (tooling-checks-on-latest-node-only, which supersedes ADR-0022): the job that type-checks and runs the
-// guard tests runs on one Node major, the latest LTS, with no matrix. engines.node stays the dev toolchain's floor, which
-// ADR-0043 carries over, and no CI job runs it.
-describe('ADR-0043: the tooling checks run on the latest Node LTS major only', () => {
+// ADR-0044 (ci-runs-one-node-major-the-latest-lts, which supersedes ADR-0043, which superseded ADR-0022): every job of
+// every workflow that runs Node sets it up on one major, the latest LTS, and the job that type-checks and runs the guard
+// tests has no matrix. engines.node stays the dev toolchain's floor, which ADR-0044 carries over, and no CI job runs it.
+describe('ADR-0044: CI runs one Node major, the latest LTS', () => {
   const readJson = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf-8'));
   const pkg = readJson('../../package.json');
   const lock = readJson('../../package-lock.json');
-  // The latest LTS Node major. No test can ask nodejs.org, so move this by hand, with ci.yml.
+  // The latest LTS Node major. No test can ask nodejs.org, so move this by hand, with the workflows.
   const LATEST_LTS_MAJOR = '26';
 
   type Version = [number, number, number];
@@ -341,7 +341,29 @@ describe('ADR-0043: the tooling checks run on the latest Node LTS major only', (
 
   const floor = floorOf(pkg.engines.node);
 
-  /** What breaks the rule in a ci.yml's text, one line for each problem. Empty when it holds. */
+  const WORKFLOWS_DIR = new URL('../../.github/workflows/', import.meta.url);
+  // A shell line that names a Node command. It reads text, so it errs towards flagging (an `echo` naming npm counts).
+  const NODE_COMMAND = /(?<![\w./-])(?:node|npm|npx|pnpm|yarn|corepack)(?![\w./:-])|node_modules\/\.bin\//;
+  const runsNode = (script: string): boolean => script.split('\n').some(line => !line.trim().startsWith('#') && NODE_COMMAND.test(line));
+
+  /** What breaks the one-major rule in any job of a workflow's text, one line for each problem. Empty when it holds. */
+  const nodeProblems = (source: string): string[] =>
+    [...at(parseWorkflowYaml(source), 'jobs').map.entries()].flatMap(([id, job]) => {
+      const problems: string[] = [];
+      let setUp = false;
+      for (const step of job.map.get('steps')?.items ?? []) {
+        if (step.map.get('uses')?.value.toLowerCase().startsWith('actions/setup-node@')) {
+          setUp = true;
+          const version = step.map.get('with')?.map.get('node-version')?.value ?? '';
+          if (version !== LATEST_LTS_MAJOR) problems.push(`job "${id}" sets up Node "${version}", not ${LATEST_LTS_MAJOR}`);
+        } else if (!setUp && runsNode(step.map.get('run')?.value ?? '')) {
+          problems.push(`job "${id}" runs Node without setting it up first, so it gets the runner's own`);
+        }
+      }
+      return problems;
+    });
+
+  /** What breaks the tooling job's shape in a ci.yml's text, one line for each problem. Empty when it holds. */
   const toolingProblems = (source: string): string[] => {
     const jobs = [...at(parseWorkflowYaml(source), 'jobs').map.entries()].filter(([, job]) =>
       (job.map.get('steps')?.items ?? []).some(step => /^npx vitest run tests\/guards(?:\s|$)/.test(step.map.get('run')?.value ?? '')),
@@ -353,46 +375,76 @@ describe('ADR-0043: the tooling checks run on the latest Node LTS major only', (
     if (job.map.get('name')?.value.includes('${{')) problems.push(`job "${id}" has an expression in its name, so its check name varies`);
     const setups = at(job, 'steps').items.filter(step => step.map.get('uses')?.value.startsWith('actions/setup-node@'));
     if (setups.length !== 1) problems.push(`job "${id}" has ${setups.length} actions/setup-node steps, not one`);
-    for (const setup of setups) {
-      const version = setup.map.get('with')?.map.get('node-version')?.value ?? '';
-      if (version !== LATEST_LTS_MAJOR) problems.push(`job "${id}" sets up Node "${version}", not ${LATEST_LTS_MAJOR}`);
-    }
     return problems;
   };
 
-  it(`ci.yml has one guard-test job, on Node ${LATEST_LTS_MAJOR} and no matrix`, () => {
+  it('every job of every workflow that runs Node sets up the latest LTS major', () => {
+    const workflows = readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/.test(name));
+    expect(workflows).toContain('ci.yml');
+    const problems = workflows.flatMap(name => nodeProblems(readWorkflow(name)).map(problem => `${name}: ${problem}`));
+    expect(problems, 'CI runs one Node major, the latest LTS (ADR-0044)').toEqual([]);
+  });
+
+  it('fails on a job on another major, a moving alias or a version file, whichever job it is', () => {
+    const ci = readWorkflow('ci.yml');
+    const version = new RegExp(`node-version: ${LATEST_LTS_MAJOR}\n`, 'g');
+    const found = [...ci.matchAll(version)];
+    // The tooling job and the Rust job, so the cases below are not all the one job.
+    const jobs = found.map((_, nth) => {
+      let seen = -1;
+      const [problem, ...rest] = nodeProblems(ci.replace(version, match => (++seen === nth ? 'node-version: 24\n' : match)));
+      expect(rest).toEqual([]);
+      return /^job "([\w-]+)" sets up Node "24"/.exec(problem)?.[1];
+    });
+    expect(jobs).toEqual(['tooling', 'build-and-test']);
+
+    const job = (version: string) => `jobs:\n  extra:\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          ${version}\n`;
+    for (const other of ['22', '24', '27', 'latest', 'current', 'lts/*', '${{ matrix.node }}']) {
+      expect(nodeProblems(job(`node-version: ${other}`)), other).toEqual([`job "extra" sets up Node "${other}", not ${LATEST_LTS_MAJOR}`]);
+    }
+    expect(nodeProblems(job('node-version-file: .nvmrc'))).toEqual([`job "extra" sets up Node "", not ${LATEST_LTS_MAJOR}`]);
+    expect(nodeProblems(job(`node-version: ${LATEST_LTS_MAJOR}`))).toEqual([]);
+  });
+
+  it("fails on a job that runs Node on the runner's own, and reads comments and paths as no command", () => {
+    const setup = `      - uses: actions/setup-node@v7\n        with:\n          node-version: ${LATEST_LTS_MAJOR}\n`;
+    const job = (...steps: string[]) => `jobs:\n  extra:\n    steps:\n${steps.join('')}`;
+    const run = (script: string) => `      - run: ${script}\n`;
+    const bare = [`job "extra" runs Node without setting it up first, so it gets the runner's own`];
+    for (const script of ['npm ci', 'npx vitest run', 'node scripts/x.js', 'cargo build && npm test', 'node_modules/.bin/tsx x.ts']) {
+      expect(nodeProblems(job(run(script))), script).toEqual(bare);
+      expect(nodeProblems(job(setup, run(script))), script).toEqual([]);
+    }
+    expect(nodeProblems(job('      - run: |\n          set -e\n          npm ci\n'))).toEqual(bare);
+    expect(nodeProblems(job(run('npm ci'), setup))).toEqual(bare);
+    expect(nodeProblems(job('      - run: |\n          # npm is not needed here\n          cargo build\n'))).toEqual([]);
+    expect(nodeProblems(job(run('ls node_modules')))).toEqual([]);
+  });
+
+  it('ci.yml has one guard-test job, with one setup-node step and no matrix', () => {
     expect(toolingProblems(readWorkflow('ci.yml'))).toEqual([]);
   });
 
-  it('fails on a matrix, another major, a moving alias, a second setup step or a second guard-test job', () => {
+  it('fails on a matrix, a second setup step or a second guard-test job', () => {
     const ci = readWorkflow('ci.yml');
-    // The tooling job's own text, up to the next job, so another job on the same Node major changes nothing here.
+    // The tooling job's own text, up to the next job, so another job changes nothing here.
     const tooling = /^  tooling:\n(?:(?!  [\w-]+:\n).*\n)*/m.exec(ci)?.[0] ?? '';
     /** ci.yml with one piece of the tooling job's text replaced, which must be there exactly once in that job. */
     const changed = (from: string, to: string): string => {
       expect(tooling.split(from), `"${from}" in the tooling job`).toHaveLength(2);
       return ci.replace(tooling, () => tooling.replace(from, () => to));
     };
-    const version = `node-version: ${LATEST_LTS_MAJOR}\n`;
     const name = '    name: Type-check and guard tests\n';
     const run = '        run: npx vitest run tests/guards\n';
 
-    for (const other of ['22', '24', 'latest', 'current', 'lts/*', '${{ matrix.node }}']) {
-      expect(toolingProblems(changed(version, `node-version: ${other}\n`)), other).toEqual([
-        `job "tooling" sets up Node "${other}", not ${LATEST_LTS_MAJOR}`,
-      ]);
-    }
     expect(toolingProblems(changed(name, `${name}    strategy:\n      matrix:\n        node: [22, 24]\n`))).toEqual([
       'job "tooling" has a strategy, so it is not one run on one Node major',
     ]);
     expect(toolingProblems(changed(name, '    name: Type-check and guard tests (Node ${{ matrix.node }})\n'))).toEqual([
       'job "tooling" has an expression in its name, so its check name varies',
     ]);
-    const secondSetup = `      - uses: actions/setup-node@v7\n        with:\n          node-version: 22\n${run}`;
-    expect(toolingProblems(changed(run, secondSetup))).toEqual([
-      'job "tooling" has 2 actions/setup-node steps, not one',
-      `job "tooling" sets up Node "22", not ${LATEST_LTS_MAJOR}`,
-    ]);
+    const secondSetup = `      - uses: actions/setup-node@v7\n        with:\n          node-version: ${LATEST_LTS_MAJOR}\n${run}`;
+    expect(toolingProblems(changed(run, secondSetup))).toEqual(['job "tooling" has 2 actions/setup-node steps, not one']);
     const secondJob = `  older:\n    steps:\n      - name: Guard tests\n${run}  tooling:\n`;
     expect(toolingProblems(changed('  tooling:\n', secondJob))).toEqual(['expected one job that runs the guard tests, found 2']);
     expect(toolingProblems(changed(run, '        run: npm test\n'))).toEqual(['expected one job that runs the guard tests, found 0']);
@@ -408,11 +460,11 @@ describe('ADR-0043: the tooling checks run on the latest Node LTS major only', (
 
   it("the floor is the dev toolchain's (vite) lowest supported version in the floor's major or later", () => {
     const viteEngines = lock.packages['node_modules/vite']?.engines?.node;
-    expect(viteEngines, 'vite is no longer in the lockfile; supersede ADR-0043 and update this test').toBeDefined();
+    expect(viteEngines, 'vite is no longer in the lockfile; supersede ADR-0044 and update this test').toBeDefined();
     expect(
       lowestFrom(viteEngines, floor[0])?.join('.'),
       `vite's Node floor (engines "${viteEngines}") and engines.node ("${pkg.engines.node}") differ. ` +
-        `ADR-0043's Decision keeps the floor at >=22.12.0, the toolchain's, so moving it needs an ADR that supersedes ADR-0043`,
+        `ADR-0044's Decision keeps the floor at >=22.12.0, the toolchain's, so moving it needs an ADR that supersedes ADR-0044`,
     ).toBe(floor.join('.'));
   });
 
