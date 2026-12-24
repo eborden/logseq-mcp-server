@@ -332,6 +332,8 @@ mod tests {
         assert!(!yes("Bobby, Rob", "rob") && !yes("Bobby, Rob", "Ro"), "exact, case included");
         assert!(!yes("\"Bobby, Rob\"", "Rob"), "a quoted value is not split");
         assert!(yes("\"Bobby, Rob\"", "\"Bobby, Rob\""), "but it matches whole");
+        // the end items of a quoted text carry the quote marks, so only a middle one shows the text is left whole
+        assert!(!yes("\"Al, Bobby, Rob\"", "Bobby"), "not split in the middle either");
         assert!(yes("\"open, Rob", "Rob") && yes("Rob, shut\"", "Rob"), "one quote does not quote a value");
         // blank items are dropped, and no element is blank
         assert!(yes("a,,b,", "a") && yes("a,,b,", "b") && !yes("a,,b,", "") && !yes("a, ,b", " "));

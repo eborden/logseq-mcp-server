@@ -1,1 +1,1 @@
-nicknames:: "Hank, Gail"
+nicknames:: "Ida, Hank, Gail"

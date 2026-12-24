@@ -131,7 +131,7 @@ finds the page, and `property-any-of.test.ts` runs one set of cases against both
 | `03` | `Ida, Hank, Gail` | three items |
 | `04` | `Hank, Ida` | only one of `Hank`, `Gail` |
 | `05` | `Hank， Gail` | a full-width comma |
-| `06` | `"Hank, Gail"` | quoted, so never split |
+| `06` | `"Ida, Hank, Gail"` | quoted, so never split: its middle item would match if it were |
 | `07` | `[[Erin, Frank, Nils]]` | a set of one page whose name holds commas |
 | `08` | `[[Erin]], [[Frank]]` | a set of two |
 | `09` | `x, 1` | a number item |
