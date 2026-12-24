@@ -63,7 +63,7 @@ How it works (`helpers/server-under-test.ts` and `helpers/tools.ts`, over `scrip
 npm run test:integration -- tests/integration/semantic-query.test.ts
 ```
 
-It takes about a minute: one test waits out the 15 seconds the server gives an embedder that never answers, and each server builds its index of the fixture (about 2 seconds).
+It takes about two minutes: one test waits out the 15 seconds the server gives an embedder that never answers, two wait out the 30 seconds of a writer lease that a killed server leaves behind (the MCP client's `close` kills the process), and each server builds its index of the fixture (about 2 seconds).
 
 How it differs from the other suites (`helpers/semantic-setup.ts`):
 

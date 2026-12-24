@@ -357,16 +357,29 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       await dir.writeConfig(fixture, stub);
       const old = await startServer(dir);
       await waitUntilReady(old, ROOM_NAMES);
+      const otherModel = /^The semantic index was built for another model, model digest, so its vectors can't be compared with this query\./;
+      const leaseHeld = /^semantic index: another server process is keeping the index, so this one reads it/;
 
+      // The old server keeps the writer lease for as long as it runs (#828), so the new one reads and does not rebuild yet
       await dir.writeConfig(fixture, stub, { model: 'stub-embed-b' });
       const changed = await startServer(dir);
-      await waitUntilReady(changed, ROOM_NAMES);
+      await changed.waitForStderr(leaseHeld);
+      await expectFallback(changed, otherModel);
+      expect(stub.documentsEmbedded).toBe(FIXTURE_CHUNKS);
 
+      // It takes over once the old one stops: the SDK's close kills the process, so the lease has to run out (30 s) before the next try
+      await old.close();
+      await waitUntilReady(changed, ROOM_NAMES);
       await changed.waitForStderr(/^semantic index: the index was built for another model, model digest, so it is built again$/);
       expect(stub.documentsEmbedded).toBe(2 * FIXTURE_CHUNKS);
-      // The server that still has the old model finds the index is the new one's
-      await expectFallback(old, /^The semantic index was built for another model, model digest, so its vectors can't be compared with this query\./);
-    });
+
+      // A server that still has the old model finds the index is the new one's, and leaves it
+      await dir.writeConfig(fixture, stub);
+      const stale = await startServer(dir);
+      await stale.waitForStderr(leaseHeld);
+      await expectFallback(stale, otherModel);
+      expect(stub.documentsEmbedded).toBe(2 * FIXTURE_CHUNKS);
+    }, 150_000); // up to 90 s for the first index, then up to 45 s for the lease to run out and be taken
 
     it('a config inside a repository gets no index, one line on stderr, and no embedding', async () => {
       const stub = await newStub();
