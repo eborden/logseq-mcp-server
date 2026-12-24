@@ -35,7 +35,7 @@
   "homepage": "https://github.com/eborden/logseq-mcp-server#readme",
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.22.0",
-    "@types/node": "^24.10.1",
+    "@types/node": "^26.6.12",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4",
     "zod": "3.25.76"
