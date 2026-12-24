@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # One Node major, the latest (ADR-0043). Move the number here and LATEST_MAJOR in
+  # One Node major, the latest LTS (ADR-0043). Move the number here and LATEST_LTS_MAJOR in
   # tests/guards/adr-workflow-guards.test.ts together. engines.node in package.json stays 22.12, the floor of the dev
   # toolchain (vite 7), which this job does not run. These checks need no Rust build.
   tooling:

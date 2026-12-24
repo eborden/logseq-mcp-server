@@ -307,14 +307,14 @@ describe('ADR-0035: no workflow publishes to npm', () => {
 });
 
 // ADR-0043 (tooling-checks-on-latest-node-only, which supersedes ADR-0022): the job that type-checks and runs the
-// guard tests runs on one Node major, the latest, with no matrix. engines.node stays the dev toolchain's floor, which
+// guard tests runs on one Node major, the latest LTS, with no matrix. engines.node stays the dev toolchain's floor, which
 // ADR-0043 carries over, and no CI job runs it.
-describe('ADR-0043: the tooling checks run on the latest Node major only', () => {
+describe('ADR-0043: the tooling checks run on the latest Node LTS major only', () => {
   const readJson = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf-8'));
   const pkg = readJson('../../package.json');
   const lock = readJson('../../package-lock.json');
-  // The latest released Node major. No test can ask nodejs.org, so move this by hand, with ci.yml.
-  const LATEST_MAJOR = '26';
+  // The latest LTS Node major. No test can ask nodejs.org, so move this by hand, with ci.yml.
+  const LATEST_LTS_MAJOR = '26';
 
   type Version = [number, number, number];
   const parseVersion = (text: string): Version => {
@@ -355,12 +355,12 @@ describe('ADR-0043: the tooling checks run on the latest Node major only', () =>
     if (setups.length !== 1) problems.push(`job "${id}" has ${setups.length} actions/setup-node steps, not one`);
     for (const setup of setups) {
       const version = setup.map.get('with')?.map.get('node-version')?.value ?? '';
-      if (version !== LATEST_MAJOR) problems.push(`job "${id}" sets up Node "${version}", not ${LATEST_MAJOR}`);
+      if (version !== LATEST_LTS_MAJOR) problems.push(`job "${id}" sets up Node "${version}", not ${LATEST_LTS_MAJOR}`);
     }
     return problems;
   };
 
-  it(`ci.yml has one guard-test job, on Node ${LATEST_MAJOR} and no matrix`, () => {
+  it(`ci.yml has one guard-test job, on Node ${LATEST_LTS_MAJOR} and no matrix`, () => {
     expect(toolingProblems(readWorkflow('ci.yml'))).toEqual([]);
   });
 
@@ -373,13 +373,13 @@ describe('ADR-0043: the tooling checks run on the latest Node major only', () =>
       expect(tooling.split(from), `"${from}" in the tooling job`).toHaveLength(2);
       return ci.replace(tooling, () => tooling.replace(from, () => to));
     };
-    const version = `node-version: ${LATEST_MAJOR}\n`;
+    const version = `node-version: ${LATEST_LTS_MAJOR}\n`;
     const name = '    name: Type-check and guard tests\n';
     const run = '        run: npx vitest run tests/guards\n';
 
-    for (const other of ['22', '24', 'latest', 'current', '${{ matrix.node }}']) {
+    for (const other of ['22', '24', 'latest', 'current', 'lts/*', '${{ matrix.node }}']) {
       expect(toolingProblems(changed(version, `node-version: ${other}\n`)), other).toEqual([
-        `job "tooling" sets up Node "${other}", not ${LATEST_MAJOR}`,
+        `job "tooling" sets up Node "${other}", not ${LATEST_LTS_MAJOR}`,
       ]);
     }
     expect(toolingProblems(changed(name, `${name}    strategy:\n      matrix:\n        node: [22, 24]\n`))).toEqual([
@@ -391,15 +391,15 @@ describe('ADR-0043: the tooling checks run on the latest Node major only', () =>
     const secondSetup = `      - uses: actions/setup-node@v7\n        with:\n          node-version: 22\n${run}`;
     expect(toolingProblems(changed(run, secondSetup))).toEqual([
       'job "tooling" has 2 actions/setup-node steps, not one',
-      `job "tooling" sets up Node "22", not ${LATEST_MAJOR}`,
+      `job "tooling" sets up Node "22", not ${LATEST_LTS_MAJOR}`,
     ]);
     const secondJob = `  older:\n    steps:\n      - name: Guard tests\n${run}  tooling:\n`;
     expect(toolingProblems(changed('  tooling:\n', secondJob))).toEqual(['expected one job that runs the guard tests, found 2']);
     expect(toolingProblems(changed(run, '        run: npm test\n'))).toEqual(['expected one job that runs the guard tests, found 0']);
   });
 
-  it('the latest major is not below the floor', () => {
-    expect(Number(LATEST_MAJOR)).toBeGreaterThanOrEqual(floor[0]);
+  it('the latest LTS major is not below the floor', () => {
+    expect(Number(LATEST_LTS_MAJOR)).toBeGreaterThanOrEqual(floor[0]);
   });
 
   it('the lockfile root carries the same engines.node as package.json', () => {
