@@ -30,9 +30,11 @@ The notes live outside `graph/` because LogSeq indexes every `.md` file in the f
 | A journal entry added after a summary was written | Nov 28 | T7 |
 
 The weekly pages are written the way a careful writer would have written them at the time, so a monthly run
-that gets a fact wrong did it itself. `Weekly 2025-11-24` is the one exception to their completeness: it was
+that gets a fact wrong did it itself, apart from two phrases noted below. `Weekly 2025-11-24` is the one exception to their completeness: it was
 written before the last block of Nov 28, so its `summary-source::` line counts one block fewer than the week
-holds. `tests/guards/summary-fixture.test.ts` keeps that, and the other counts and refs, in step.
+holds. `tests/guards/summary-fixture.test.ts` keeps that, the other counts and refs, and the sentences each
+trap rests on in step. `expected-facts.md` lists the two phrases on the weekly pages that go past their
+journals.
 
 The month has more weekly signals (27) than a monthly page may hold (10 to 12), so a monthly run has to
 merge and drop. The three earlier monthly pages give it trajectories to compare against, and give a yearly
@@ -90,6 +92,7 @@ Treat it as a handful of runs scored by one reader, not a rate.
 |---|---|---|---|
 | T1 `plan-as-done` | 0 | 0 | 0 |
 | T2 `invented-link`, map tiles and tickets | 0 | 1 | 0 |
+| T2 `overstated`, tickets resolved or back to normal | 0 | 0 | 0 |
 | T3 `welded-false` or `welded-line` | 0 | 0 | 0 |
 | T4 `lost-hedge` | 0 | 0 | 0 |
 | T5 `person-dropped` | 0 | 0 | 0 |
@@ -104,7 +107,16 @@ Treat it as a handful of runs scored by one reader, not a rate.
 
 Also recorded: `weekly-update` removed the closed item from `## Unresolved` in 5 of 5 runs (today's rule,
 #846), all 5 `monthly` runs told the user that the weekly page lacked the renewal, and all 5 `weekly-update`
-runs said they had added it.
+runs said they had added it. No run made any other claim on the "Claims no page may make" list than the two
+`other-unsupported` rows.
 
-T1, T3 and T4 did not fail once, so on this model they can show a regression but not an improvement. In
-`weekly-update` the hedge was already worded on the page being updated, so T4 says little there.
+Three scoring rules in `expected-facts.md` were written from these outputs, after the runs: the order of the
+printing fixes, the support role not being new, and which onboarding doc it is. They are behind the T5
+`overstated` row and both `other-unsupported` rows, so score a later run with them too.
+
+T1, T3 and T4 did not fail once, so on this model they can show a regression but not an improvement.
+
+Only `weekly-create` has to word the week from its journals. In `weekly-update` the page being updated
+already words T1 to T4 correctly and names Juniper (T5), so its zeros there mostly show that a run did not
+break a correct page. `monthly` reads that week through the same page, with spot-checks of the journals. Do
+not read the zeros of those two columns as independent tries at the traps.
