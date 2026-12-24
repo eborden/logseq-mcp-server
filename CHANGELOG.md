@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note.
 
+## [Unreleased]
+
+### Added
+
+- `logseq_find_blocks` and `logseq_find_pages` take `any_of` with `property`, in place of `value`: 1 to 50 non-empty strings, of which one is enough. A string matches as `value` does, or when it is one item of comma-separated text (split on `,` and the full-width comma, trimmed, exact and case-sensitive; a value in double quotes is not split). `logseq_find_pages` lists the strings that matched each page as `matched`, in request order (#836). `value` matches what it matched before.
+
+### Changed
+
+- The `property`-without-a-value error names `value` or `any_of`, and the tip for a property search with no hit says `any_of` also matches comma items (#836).
+
 ## [2.4.0] - 2026-12-14
 
 Adds behaviour, with no tool-contract change: `tools/list` and the recorded results are as in 2.3.1. With a `semantic` section in the config file, the index that `logseq_find_blocks` `query` reads now refreshes itself every 15 minutes while the server runs, so an edit is searchable without a restart. Without a `semantic` section the server does nothing new, as in 2.3.0 and 2.3.1.
