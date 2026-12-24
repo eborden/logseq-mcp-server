@@ -10,7 +10,7 @@ As in ADR-0043, two alternatives were not taken. Naming `latest` or `current` in
 
 ## Decision
 
-CI runs one Node major, the latest LTS one. Every job in `.github/workflows/` that runs Node sets it up itself, with that major pinned by number, and does not rely on the Node a runner comes with. At this ADR's date the major is 26. Moving the pin to a newer LTS major is an ordinary change to the workflows and their guard in one pull request, not a new decision.
+CI runs one Node major, the latest LTS one. This is about the Node that the repository's own commands run on. A JavaScript action runs on the runtime its `action.yml` names, which `setup-node` does not change. Every job in `.github/workflows/` whose commands run Node sets it up itself, with that major pinned by number, and does not rely on the Node a runner comes with. At this ADR's date the major is 26. Moving the pin to a newer LTS major is an ordinary change to the workflows and their guard in one pull request, not a new decision.
 
 The `tooling` job, which type-checks and runs `tests/guards`, has no matrix.
 
