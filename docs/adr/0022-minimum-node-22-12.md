@@ -27,6 +27,6 @@ Date: 2026-12-24
 ## Mechanical enforcement
 
 - test: `tests/guards/package-metadata.test.ts` (engines.node is exactly >=22.12.0; it does not read the toolchain's own floor)
-- test: `tests/guards/adr-workflow-guards.test.ts` (the lockfile root carries the same engines.node, and the floor is vite's lowest supported version in that major; which Node CI runs is ADR-0043's)
-- ci: `.github/workflows/ci.yml` (no longer runs the floor or two majors; ADR-0043 says what it runs)
+- test: `tests/guards/adr-workflow-guards.test.ts` (the lockfile root carries the same engines.node, and the floor is vite's lowest supported version in that major; which Node CI runs is ADR-0044's)
+- ci: `.github/workflows/ci.yml` (no longer runs the floor or two majors; ADR-0044 says what it runs)
 - reviewer: The Node floor applies to the dev tooling only (the parity harness, the guard tests, the integration suites and the scripts). The server is the Rust binary at the repo root, which has no Node floor (ADR-0025, #356; its toolchain is pinned by `rust-toolchain.toml`).
