@@ -29,7 +29,7 @@ An element matches a stored value as a string `value` does, or, when the stored 
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-23
 
