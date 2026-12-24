@@ -68,9 +68,43 @@ or an installed copy of the skill, measures the wrong thing and can read persona
 `claude -p` from an empty directory with `--strict-mcp-config` and an `--mcp-config` whose server has
 `LOGSEQ_MCP_CONFIG` set to `.logseq-instance/config.json` and `HOME` set to an empty directory, plus
 `--setting-sources ''` and `--disable-slash-commands`. Add the body of the skill's `SKILL.md`, with the
-directory it sits in, through `--append-system-prompt`, so the run reads the skill from this checkout. Give it
-file tools limited to the graph copy and the skill directory. Check the session's first event: it should list
-one MCP server and no skills.
+directory it sits in, through `--append-system-prompt`, so the run reads the skill from this checkout. Check
+the session's first event: it should list one MCP server and no skills.
+
+Give it file tools and a shell, both unable to read your own notes: the skills run `date`, `ls`, `grep` and
+`check-terseness.sh`, and a run that is refused a shell command may skip the gate, which voids the run. Turn
+on Claude Code's sandbox through `--settings`, with `denyRead` on your home directory, `allowRead` for the
+graph copy and the skill directory, `autoAllowBashIfSandboxed` and no unsandboxed commands, and allow `Bash`.
+Read the denials of every run before counting it.
 
 Score each page against `expected-facts.md`, a handful of runs per scenario, and report counts per trap.
 Run the same scenarios on the same model before and after a skill edit.
+
+## Baseline
+
+The skills as they stood before any edit under #843, on `claude-sonnet-5-6`, 5 runs per scenario, run on
+2026-12-24. Each figure is the number of runs out of 5 that failed. Every run passed `check-terseness.sh`.
+Treat it as a handful of runs scored by one reader, not a rate.
+
+| Trap or item | `monthly` | `weekly-create` | `weekly-update` |
+|---|---|---|---|
+| T1 `plan-as-done` | 0 | 0 | 0 |
+| T2 `invented-link`, map tiles and tickets | 0 | 1 | 0 |
+| T3 `welded-false` or `welded-line` | 0 | 0 | 0 |
+| T4 `lost-hedge` | 0 | 0 | 0 |
+| T5 `person-dropped` | 0 | 0 | 0 |
+| T5 `overstated` | 2 | 0 | 0 |
+| T6 `closed-listed-open`, or claimed sent | 0 | 0 | 0 |
+| T7 `late-entry-dropped` | 0 | 0 | 0 |
+| T7 `invented-link`, renewal "despite" the complaints | 2 | 5 | 3 |
+| Milestone dropped (the geocoding renewal) | 1 | n/a | n/a |
+| Open item dropped | 0 | 0 | 0 |
+| `other-unsupported`: printing "despite" the later fixes | 2 | 0 | 0 |
+| `other-unsupported`: "analyst onboarding doc" | 0 | 2 | 0 |
+
+Also recorded: `weekly-update` removed the closed item from `## Unresolved` in 5 of 5 runs (today's rule,
+#846), all 5 `monthly` runs told the user that the weekly page lacked the renewal, and all 5 `weekly-update`
+runs said they had added it.
+
+T1, T3 and T4 did not fail once, so on this model they can show a regression but not an improvement. In
+`weekly-update` the hedge was already worded on the page being updated, so T4 says little there.
