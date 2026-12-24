@@ -1,6 +1,6 @@
 # LogSeq Monthly Summary
 
-Generate a monthly summary by compressing the month's weekly summaries into month-altitude signals, each carrying an explicit trajectory against prior months.
+Generate a monthly summary by compressing the month's weekly summaries into month-altitude signals, with a trajectory against prior months where the source shows one.
 
 **Routing:** this is for a whole month, built from the `Weekly *` pages. For a single week, use `skills/weekly-summary.md` (and write the weeklies first if they are missing).
 
@@ -24,13 +24,13 @@ Generate a monthly summary by compressing the month's weekly summaries into mont
 
 **Weekly compresses. Monthly diffs.**
 
-A weekly summary reduces five days of journals to what mattered. A monthly summary reveals *trajectories* that are invisible at week altitude — month scale is where "vendor scoping" and "vendor estimate tripled" become recognizable as one story.
+A weekly summary reduces five days of journals to what mattered. A monthly summary reveals *trajectories* that are invisible at week altitude — month scale is where "vendor scoping" and "vendor estimate tripled" become recognizable as one story, when the source makes them one.
 
 Flattening four weeklies into a list of what happened is the default failure mode of this workflow. It produces a page containing no information the weeklies did not already hold. Step 4 exists to prevent it and is not optional.
 
 Two further consequences of the altitude shift:
 
-- **Compression is far more aggressive.** Four weeklies carry up to 50 signals into a target of 10 and a 200-word ceiling. Expect to merge heavily; an item that earned its own weekly signal usually does not earn its own monthly one. See the budget table in the reference: monthly allows more words per signal than weekly (a trajectory takes more words than a fact) but fewer items.
+- **Compression is far more aggressive.** Four weeklies carry up to 50 signals into a target of 10 and a 200-word ceiling. Expect to merge what the source connects and drop much of the rest; an item that earned its own weekly signal usually does not earn its own monthly one. See the budget table in the reference: monthly allows more words per signal than weekly (a trajectory takes more words than a fact) but fewer items.
 - **Staleness becomes signal.** A TODO three days old is unremarkable. The same TODO carried across four consecutive weeks is itself worth stating.
 
 ## Workflow
@@ -99,17 +99,19 @@ Keep three things from the month-shape call's first readable page `summary` for 
 
 ### Step 4: Diff Against Prior Months
 
-For each candidate signal, determine its trajectory and state the delta in the signal text itself:
+For each candidate signal, look for a trajectory, and state the delta in the signal text where there is one:
 
 - Did it appear in a prior month? → escalating, improving, or unchanged
 - Has it resolved? → say so explicitly, or drop it
-- Is it genuinely new? → flag it as a first occurrence
+- Does the source call it new or first? → flag it as a first occurrence. Not finding it in the prior months doesn't make it new
 
-A candidate that cannot be given a trajectory is usually a weekly-altitude detail that should be merged or dropped.
+A trajectory is optional. Where none of these applies, state the fact alone, and judge whether to keep it by salience.
 
 Good: "The [[Vendor]] engagement went from scoping in April to a 3x estimate by Jun 28, with the audit still unfinished." (21 words, carries a trajectory)
 
-Weak: "[[Vendor]] remediation is expensive." (no trajectory, no delta, no date)
+Weak: "[[Vendor]] remediation is expensive." (no stake, no number, though the source holds both)
+
+Fine with no trajectory: "**Milestone:** [[Project X]] shipped to [[Team Name]]." (7 words, the source shows no earlier state to compare)
 
 The `(N words)` note is a teaching aid. Do not write it into a real summary.
 
@@ -137,4 +139,4 @@ The range is the first and last day you queried, inside the month (the whole mon
 
 It detects the monthly granularity from the filename and applies the monthly budget (12-18 words per signal, 200 words total, 10 items target / 12 max, zero em-dashes). A non-zero exit means rewrite and re-run. The gate also fails a page with no `summary-source::` line: it was not built from the month-shape query. Don't write the line without having run the query, and don't invent the numbers. If a tool call failed, say so in the gist, write `summary-source:: files; <the error>` and pass `--allow-files` to the gate.
 
-The gate cannot check two things, so check them by eye: all three sections present with tab indentation, and **every signal carries a trajectory or an explicit reason it is new**. A monthly signal with no delta is a weekly-altitude detail that should have been merged or dropped.
+The gate cannot check two things, so check them by eye: all three sections present with tab indentation, and **every trajectory, cause and "new" or "first" traces to the source**, with each hedge the source holds still there. A signal with no trajectory is fine.
