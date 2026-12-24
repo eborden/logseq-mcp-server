@@ -7,7 +7,7 @@
 mod common;
 
 use common::{args_of, client, editor_block, methods, mock_logseq, uuid};
-use logseq_mcp_server::markdown::TRUNCATED_BLOCK_MARKER;
+use logseq_mcp_server::markdown::{PARTIAL_BLOCK_MARKER, TRUNCATED_BLOCK_MARKER};
 use logseq_mcp_server::resources::{self, MAX_PAGE_CHARS};
 use serde_json::{Value, json};
 
@@ -154,7 +154,8 @@ async fn the_blocks_share_the_cap_with_the_property_block_805() {
     let blocks = vec![editor_block(12, &"y".repeat(20_000)), editor_block(13, "Last")];
     let text = read_with_property_block(40_000, blocks).await;
     assert!(text.contains(&format!("description:: {}\n\n- yyy", "x".repeat(40_000))), "the property block is whole");
-    assert!(text.ends_with(&format!("y{TRUNCATED_BLOCK_MARKER}\n\n{}\n", cut_notice())), "{}", &text[text.len() - 300..]);
+    // the 20,000-character block is under the limit on its own, so the marker doesn't say otherwise
+    assert!(text.ends_with(&format!("y{PARTIAL_BLOCK_MARKER}\n\n{}\n", cut_notice())), "{}", &text[text.len() - 300..]);
     assert!(!text.contains("Last"));
     assert!(text.len() < MAX_PAGE_CHARS + 500, "{}", text.len());
 }
