@@ -66,7 +66,7 @@ Monthly gets more words per signal because a trajectory takes more words to stat
 The budget decides what to leave out. It never changes what a kept claim says.
 
 - **Never cut a hedge to meet the budget.** "proposed", "preferred", "planned", "hypothesis", "guess", "unchecked" and "may" stay with the claim they qualify, and count as words like any other. If the hedged signal doesn't fit, cut other words or cut the whole signal. A plan with no later record that it happened is still a plan.
-- **Sequence is not cause.** Link two events only when a source block links them. Words such as "because", "after", "despite", "amid" and "while" each claim a link, and so does one signal holding both. Events that are only close in time are stated separately, or one is left out. The gist follows the same rule: its two-sentence limit is no reason to word one event as the background of another. Name fewer events instead.
+- **Sequence is not cause.** Word one event as the cause or background of a different one only when the source does. "because", "after", "despite", "amid" and "while" each claim that, and so does putting two events the source doesn't connect into one signal. Events that are only close in time are stated separately, or one is left out. Following one thing over time, as "Merging Versus Dropping" and a trajectory do, is not such a link. The gist follows the same rule: its two-sentence limit is no reason to word one event as the background of another. Name fewer events instead.
 
 ### Merging Versus Dropping
 

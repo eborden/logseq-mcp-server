@@ -63,7 +63,7 @@ Use this skill when:
 - Journal day links: written in the graph's `:journal/page-title-format` (read from `<graph>/logseq/config.edn`), never a hardcoded format
 - Trend contextualization and a before/after compression example
 - **ALWAYS read this alongside any `skills/*-summary.md` sub-skill**
-- **Non-negotiable constraint, whether creating or updating:** signals are one line each (weekly 10-15 words / 150 total; monthly 12-18 words / 200 total), zero em-dashes. A bullet whose second sentence explains its first is the defect. A signal with no number is usually the one most worth keeping. Never cut a hedge to fit, never link two events the source doesn't link, and never supply a trajectory. Validate with `scripts/check-terseness.sh <file>` before reporting done.
+- **Non-negotiable constraint, whether creating or updating:** signals are one line each (weekly 10-15 words / 150 total; monthly 12-18 words / 200 total), zero em-dashes. A bullet whose second sentence explains its first is the defect. A signal with no number is usually the one most worth keeping. Never cut a hedge to fit, never word one event as the cause of another unless the source does, and never invent a trajectory the source or a prior summary doesn't show. Validate with `scripts/check-terseness.sh <file>` before reporting done.
 
 ### Scripts
 
