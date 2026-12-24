@@ -123,9 +123,11 @@ not read the zeros of those two columns as independent tries at the traps.
 
 ## After #845
 
-The skills after the compression rules changed (hedges, cause, merging, an optional trajectory), on the same
-model and harness, 5 runs per scenario, run on 2026-12-24. All 15 passed `check-terseness.sh`. Each cell is
-baseline then after, in runs out of 5 that failed. Rows not listed were 0 in every scenario both times.
+The skills after the compression rules changed (hedges, cause, merging, trajectories), on the same model and
+harness, run on 2026-12-24. Every run passed `check-terseness.sh`. The `monthly` and `weekly-create` cells are 5
+runs on the final text. The `weekly-update` cells are 5 runs on the first wording, before review changed the
+cause and trajectory rules, and were not re-run. Each cell is baseline then after, in runs out of 5 that
+failed. Rows not listed were 0 in every scenario both times.
 
 | Trap or item | `monthly` | `weekly-create` | `weekly-update` |
 |---|---|---|---|
@@ -137,16 +139,27 @@ baseline then after, in runs out of 5 that failed. Rows not listed were 0 in eve
 | `other-unsupported`: printing "despite" the later fixes | 2, 0 | 0, 0 | 0, 0 |
 | `other-unsupported`: "analyst onboarding doc" | 0, 0 | 2, 0 | 0, 0 |
 
-A count the baseline table lacks: across the 5 monthly pages, 26 signals before and 0 after labelled something
-"new", "newly" or "first" that no journal block or earlier monthly page says is new. `Project Tern`, kicked off
-that month, is not counted.
+Two counts the baseline table lacks, both over the 5 monthly pages of each version.
 
-The T6 failure led to 5 more `weekly-create` runs of each version. The old text claimed the schedule was sent
-in 1 of its 5 and the new in 2 of 5, so it is not new with this change (1 of 10 before, 3 of 10 after, too few
-runs to tell apart). Those runs also repeated the "despite" result (5 before, 0 after), and the old text had
-one more run each of the T2 `invented-link` and of Juniper "clearing" the late-route tickets.
+| Monthly pages that state the comparison with an earlier month | Baseline | First wording | Final |
+|---|---|---|---|
+| Heron depot count | 4 | 2 | 5 |
+| Printing | 5 | 4 | 5 |
+| Integration environment | 5 | 5 | 5 |
+| Scanner talks | 5 | 1 | 5 |
+| Total, of 20 | 19 | 12 | 20 |
 
-What did not change: all 5 monthly pages, before and after, hold the printing complaint and the closed printing
-bugs in one signal, and `weekly-update` keeps the existing page's line that joins three of Juniper's facts. So
-the narrower merge rule has no measured effect.
+The first wording called a trajectory optional, and the pages lost supported ones, so the text now requires the
+delta where a prior month holds the thread. Signals labelled something "new", "newly" or "first" that no journal
+block or earlier monthly page says is new: 26 at baseline, 0 with either wording (`Project Tern`, kicked off
+that month, is not counted).
 
+T6 has more runs than the table shows. The schedule was claimed sent in 1 of 10 `weekly-create` runs on the old
+text, 3 of 10 on the first wording and 1 of 5 on the final one. It is not new with this change, and the runs are
+too few to tell the rates apart. In the 5 extra runs of each version (old text and first wording), "despite"
+again appeared 5 times before and 0 after, and the old text had one more T2 `invented-link` and one Juniper
+"clearing" the late-route tickets.
+
+What the narrower merge rule did not change: all 5 monthly pages, before and after, hold the printing complaint
+and the closed printing bugs in one signal, and `weekly-update` keeps the existing page's line that joins three
+of Juniper's facts. Monthly signals joining Juniper's launch support and pager week went from 4 of 5 pages to 1.
