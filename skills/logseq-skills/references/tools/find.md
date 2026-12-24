@@ -4,8 +4,8 @@ You have criteria, not the thing: a word, a property value, a period, a page it 
 
 | Tool | Finds | Filters (all AND together) |
 |------|-------|----------------------------|
-| `logseq_find_blocks` | blocks | `text` or `query` (not both), `page`, `links_to`, `property` with `value`, a period |
-| `logseq_find_pages` | non-journal pages, each with its aliases | `text`, `names`, `property` with `value` |
+| `logseq_find_blocks` | blocks | `text` or `query` (not both), `page`, `links_to`, `property` with `value` or `any_of`, a period |
+| `logseq_find_pages` | non-journal pages, each with its aliases | `text`, `names`, `property` with `value` or `any_of` |
 
 `text` is literal: there are no synonyms or stems, and a miss means the words are not in the graph, not that the idea isn't. `query` is for when you do not know the wording: it ranks blocks by meaning, if the user has set up semantic search on the server. When a `text` search comes back empty, try a `query` with the same filters and look up the vocabulary with `logseq_find_pages` before you guess again.
 
@@ -19,8 +19,9 @@ Find blocks, newest first (best first with `query`). At least one filter is requ
 | `query` | string | | A topic or question in plain words, ranked by meaning, for when you do not know the wording. **Not with `text`**: a call with both is refused, so make two calls. The other filters apply first and the ranking is over the blocks they leave. An empty `query` is no filter |
 | `page` | string | | Only blocks written on this page (name, alias or ISO date), under every name of the page. A page that doesn't exist is an error with the closest names, and no search is made |
 | `links_to` | 1 to 5 strings | | Only blocks that link to **every one** of these pages, under any of their names (aliases followed). `[[x]]`, `#x` and `#[[multi word]]` count, plain text does not. Links inherited from parent blocks don't count |
-| `property` | string | | A block property key, as stored (`created-by`) or camelCase. Needs `value` |
-| `value` | string, number or boolean | | The exact value. No wildcards. A multi-value property matches on any one value. Needs `property` |
+| `property` | string | | A block property key, as stored (`created-by`) or camelCase. Needs `value` or `any_of` |
+| `value` | string, number or boolean | | The exact value. No wildcards. A multi-value property matches on any one value; comma-separated text is one string. Needs `property`, not with `any_of` |
+| `any_of` | 1 to 50 strings | | One is enough. A string matches as `value` does, or as one item of comma-separated text that isn't in double quotes (split on `,` and `，`, trimmed, exact and case-sensitive). Needs `property`, not with `value` |
 | `start_date`, `end_date` | number `YYYYMMDD` | | A period of journal days, both included. Give both or neither |
 | `last_n` | integer, 1+ | | The last N **calendar days**, today included, whether or not each has a journal |
 | `preset` | `today`, `yesterday`, `this_week`, `last_week`, `this_month`, `last_month`, `this_year`, `year_to_date` | | A named period in local time, weeks Monday to Sunday |
@@ -95,19 +96,20 @@ Read the next hits. Send the cursor alone (the search and its `limit` are in it)
 
 ## logseq_find_pages
 
-Find non-journal pages, A to Z, each as `{ name, aliases? }`. Use it to learn the graph's vocabulary, to check which names exist, or to find pages by a page property. Journals are not pages of this tool (use `logseq_explore_timeline`).
+Find non-journal pages, A to Z, each as `{ name, aliases?, matched? }`. Use it to learn the graph's vocabulary, to check which names exist, or to find pages by a page property. Journals are not pages of this tool (use `logseq_explore_timeline`).
 
 | Parameter | Type | Default | What it does |
 |-----------|------|---------|--------------|
 | `text` | string | | Pages whose name or an alias contains this text, any case. The page comes back whole with all its aliases, so searching an alias finds its page |
 | `names` | 1 to 50 strings | | Page names or aliases to look up exactly, ignoring case, in one call. Each is answered with its page, or with `null` and the closest names |
-| `property` | string | | A **page** property key (`vendor`, `created-by`). Needs `value`. Block properties are not matched: use `logseq_find_blocks` |
-| `value` | string, number or boolean | | The exact value of the property. A multi-value property matches on any one value. Needs `property` |
+| `property` | string | | A **page** property key (`vendor`, `created-by`). Needs `value` or `any_of`. Block properties are not matched: use `logseq_find_blocks` |
+| `value` | string, number or boolean | | The exact value of the property. A multi-value property matches on any one value; comma-separated text is one string. Needs `property`, not with `any_of` |
+| `any_of` | 1 to 50 strings | | One is enough; matches as `any_of` of `logseq_find_blocks` does. Each page's `matched` lists the strings that hit it, as sent and in request order. Needs `property`, not with `value` |
 | `limit` | integer | 200 | Page size: most pages per call, max 1000 |
 | `cursor` | string | | The `nextCursor` of the previous result, passed alone: the arguments are in the token |
 | `format` | `json`, `toon` | `json` | `toon` writes the list's keys once. A list of pages with aliases saves little |
 
-**Returns:** `{ pages: [{ name, aliases? }], total, names?, hasMore?, nextCursor?, warnings? }`. `nextCursor` is there while `hasMore` is true; pass it alone as `cursor` for the next page. A call with a cursor does not repeat `names`: page 1 carries them, never cut. `total` counts every matching page, aliases excluded, including those not returned. `names` is there only when `names` was sent: one `{ name, page }` per name in the order sent, with `page: null` and `suggestions` (the closest page names) when no page has that exact name or alias, or `candidates` when several pages declare that alias. `null` means no page with that exact name: a namespace leaf (`meetings` for `project/meetings`) or an ISO date answers `null` here, though `logseq_get_page` resolves both. `pages_unavailable` means the list is unknown, not empty.
+**Returns:** `{ pages: [{ name, aliases?, matched? }], total, names?, hasMore?, nextCursor?, warnings? }`. `nextCursor` is there while `hasMore` is true; pass it alone as `cursor` for the next page. A call with a cursor does not repeat `names`: page 1 carries them, never cut. `total` counts every matching page, aliases excluded, including those not returned. `names` is there only when `names` was sent: one `{ name, page }` per name in the order sent, with `page: null` and `suggestions` (the closest page names) when no page has that exact name or alias, or `candidates` when several pages declare that alias. `null` means no page with that exact name: a namespace leaf (`meetings` for `project/meetings`) or an ISO date answers `null` here, though `logseq_get_page` resolves both. `pages_unavailable` means the list is unknown, not empty.
 
 **Cost:** about 6 to 10 tokens a page, so a 200-page call is about 2k tokens and a 1000-page call up to 8k. Prefer `text`, `names` or `property` when you want a few.
 
