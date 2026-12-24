@@ -148,7 +148,7 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       expect(dir.indexMode).toBe(0o600);
       expect(statSync(dir.dir).mode & 0o077).toBe(0);
       await server.waitForStderr(/^semantic index: a new index is built$/);
-      await server.waitForStderr(new RegExp(`^semantic index: pass finished: ${pagesCounted} pages listed, 0 unchanged, ${pagesCounted} written, 0 removed, 0 failed; ${FIXTURE_CHUNKS} chunks embedded, 0 reused`));
+      await server.waitForStderr(new RegExp(`^semantic index: pass finished: ${pagesCounted} pages listed, 0 unchanged \\(0 of them under a new uuid\\), ${pagesCounted} written, 0 removed, 0 failed; ${FIXTURE_CHUNKS} chunks embedded, 0 reused`));
     });
 
     it('a second boot over the same directory reuses the index and embeds no chunk', async () => {
@@ -170,7 +170,7 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       const embeddedByTheSecond = stub.embeddedTexts.slice(textsBefore);
       expect(embeddedByTheSecond.length).toBeGreaterThan(0);
       expect(embeddedByTheSecond.every(text => text.startsWith(QUERY_PREFIX))).toBe(true);
-      await second.waitForStderr(new RegExp(`^semantic index: pass finished: ${pagesCounted} pages listed, ${pagesCounted} unchanged, 0 written, 0 removed, 0 failed; 0 chunks embedded, 0 reused, 0 refused by the model; sweep: 20 pages read, 0 differed, 0 not read in time$`));
+      await second.waitForStderr(new RegExp(`^semantic index: pass finished: ${pagesCounted} pages listed, ${pagesCounted} unchanged \\(0 of them under a new uuid\\), 0 written, 0 removed, 0 failed; 0 chunks embedded, 0 reused, 0 refused by the model; sweep: 20 pages read, 0 differed, 0 not read in time$`));
       expect(second.stderrLines.some(line => line.includes('a new index is built'))).toBe(false);
     });
   });
