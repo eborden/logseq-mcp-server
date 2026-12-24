@@ -17,6 +17,7 @@
 //! - A message shows the value that was sent as JSON, whole, and nothing else.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use rmcp::model::JsonObject;
 use schemars::JsonSchema;
@@ -430,8 +431,8 @@ impl<'de> MapAccess<'de> for Sent<'de> {
 /// visitor as what they are; an array or an object is the wrong kind for every argument we take.
 ///
 /// A count (`u8` to `u64`) is a whole number from the schema's minimum up to [`MAX_SAFE_INTEGER`]. A
-/// signed integer (`i8` to `i64`) is a date (`YYYYMMDD`), the one signed number a tool takes. A string
-/// is at most the schema's `maxLength` characters.
+/// signed integer (`i8` to `i64`) is a date (`YYYYMMDD`), the one signed number a tool takes. Either is
+/// also held to what its type holds. A string is at most the schema's `maxLength` characters.
 struct Argument<'de> {
     value: &'de Value,
     limits: Limits,
@@ -463,12 +464,13 @@ impl<'de> Argument<'de> {
         visitor.visit_u64(n as u64)
     }
 
-    /// A day number: a whole number within 2^53 - 1 either way. Whether it is a real day is the tool's to
-    /// say. One that is no whole number is worded as the date format when the argument is a [`YyyyMmDd`],
-    /// and as the number it is otherwise.
-    fn date<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> {
+    /// A day number: a whole number within `range`, which is 2^53 - 1 either way for an `i64` and what the type
+    /// holds for a narrower one, said as a limit and not as a wrong kind of value. Whether it is a real day is the
+    /// tool's to say. One that is refused is worded as the date format when the argument is a [`YyyyMmDd`], and
+    /// as the number it is otherwise.
+    fn date<V: Visitor<'de>>(self, range: RangeInclusive<i64>, visitor: V) -> Result<V::Value, ArgError> {
         let Value::Number(number) = self.value else { return Err(ArgError::new(Why::Mismatch)) };
-        if let Some(n) = Self::whole(number) {
+        if let Some(n) = Self::whole(number).filter(|n| range.contains(n)) {
             return visitor.visit_i64(n);
         }
         let n = number.as_f64().expect("a JSON number is finite");
@@ -477,9 +479,9 @@ impl<'de> Argument<'de> {
         } else if n.fract() != 0.0 {
             ArgError::refused("an integer, not a fraction", Some("20251115"))
         } else if n > 0.0 {
-            ArgError::refused(format!("at most {MAX_SAFE_INTEGER}"), None)
+            ArgError::refused(format!("at most {}", range.end()), None)
         } else {
-            ArgError::refused(format!("at least -{MAX_SAFE_INTEGER}"), None)
+            ArgError::refused(format!("at least {}", range.start()), None)
         })
     }
 
@@ -553,8 +555,8 @@ macro_rules! counts {
 }
 
 macro_rules! dates {
-    ($($method:ident)*) => {
-        $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> { self.date(visitor) })*
+    ($($method:ident => $range:expr,)*) => {
+        $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> { self.date($range, visitor) })*
     };
 }
 
@@ -577,7 +579,12 @@ impl<'de> Deserializer<'de> for Argument<'de> {
         deserialize_u32 => u64::from(u32::MAX),
         deserialize_u64 => u64::MAX,
     }
-    dates! { deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64 }
+    dates! {
+        deserialize_i8 => i64::from(i8::MIN)..=i64::from(i8::MAX),
+        deserialize_i16 => i64::from(i16::MIN)..=i64::from(i16::MAX),
+        deserialize_i32 => i64::from(i32::MIN)..=i64::from(i32::MAX),
+        deserialize_i64 => -MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER,
+    }
     texts! { deserialize_str deserialize_string }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(self, name: &'static str, visitor: V) -> Result<V::Value, ArgError> {
@@ -867,11 +874,32 @@ mod tests {
     }
 
     #[test]
-    fn a_value_outside_a_narrow_signed_type_is_refused_as_a_mismatch_780() {
-        // A known bug (#780), pinned as it is: the refusal says a number is not a number
-        assert_eq!(narrow_signed(json!({"small": 128})).unwrap_err(), message("small", "128", "a number, not a number", Some("5")));
-        assert_eq!(narrow_signed(json!({"small": 1, "medium": -32769})).unwrap_err(), message("medium", "-32769", "a number, not a number", Some("5")));
-        assert_eq!(narrow_signed(json!({"small": 1, "wide": 2147483648u64})).unwrap_err(), message("wide", "2147483648", "a number, not a number", Some("5")));
+    fn a_value_outside_a_narrow_signed_type_is_refused_as_past_its_limit_780() {
+        let bad = |extra: Value| {
+            let mut sent = json!({"small": 0});
+            sent.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            narrow_signed(sent).unwrap_err()
+        };
+        assert_eq!(bad(json!({"small": 128})), message("small", "128", "at most 127", None));
+        assert_eq!(bad(json!({"small": -129})), message("small", "-129", "at least -128", None));
+        assert_eq!(bad(json!({"medium": 32768})), message("medium", "32768", "at most 32767", None));
+        assert_eq!(bad(json!({"medium": -32769})), message("medium", "-32769", "at least -32768", None));
+        assert_eq!(bad(json!({"wide": 2147483648u64})), message("wide", "2147483648", "at most 2147483647", None));
+        assert_eq!(bad(json!({"wide": -2147483649i64})), message("wide", "-2147483649", "at least -2147483648", None));
+        // past 2^53 - 1 the limit named is still the type's own
+        assert_eq!(bad(json!({"small": 1e300})), message("small", "1e+300", "at most 127", None));
+        assert_eq!(bad(json!({"small": -1e300})), message("small", "-1e+300", "at least -128", None));
+        // a fraction is still said to be one, whatever its size, with the date path's example as before
+        assert_eq!(bad(json!({"small": 200.5})), message("small", "200.5", "an integer, not a fraction", Some("20251115")));
+        // what fits is read, both ends of each type included
+        assert_eq!(
+            narrow_signed(json!({"small": 127, "medium": 32767, "wide": 2147483647})).unwrap(),
+            NarrowSigned { small: i8::MAX, medium: Some(i16::MAX), wide: Some(i32::MAX) }
+        );
+        assert_eq!(
+            narrow_signed(json!({"small": -128, "medium": -32768, "wide": -2147483648i64})).unwrap(),
+            NarrowSigned { small: i8::MIN, medium: Some(i16::MIN), wide: Some(i32::MIN) }
+        );
     }
 
     #[test]
