@@ -173,6 +173,14 @@ describe('find_blocks by property: Datalog vs Editor API crawl', () => {
     expect(await queryByProperty(client, 'nicknames', '1')).toEqual([]);
   });
 
+  // #837 again: JavaScript reads an empty or blank string as 0, so the unguarded `contains?` matched every non-empty text.
+  it('does not match a text value for an empty or blank value (#837)', async () => {
+    for (const value of ['', ' ']) {
+      expect(await queryByProperty(client, 'summary', value), JSON.stringify(value)).toEqual([]);
+      expect(await queryByProperty(client, 'nicknames', value), JSON.stringify(value)).toEqual([]);
+    }
+  });
+
   it('returns the newest block first', async () => {
     for (const { label, key, value } of cases) {
       const result = (await queryByProperty(client, key, value)) as BlockEntity[];
