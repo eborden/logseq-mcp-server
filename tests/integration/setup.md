@@ -109,7 +109,9 @@ What `start` does:
 - **Waits** up to 90 seconds until the API serves the graph, `requireFixtureGraph` passes and every page and journal is indexed. If that fails, it stops the instance again and points at `logseq.log`.
 - **`stop` signals only the pid it recorded**, and only while that process still runs on this worktree's profile. It never quits your LogSeq. It also deletes `config.json`, so a leftover config never points the tests at a port another worktree's instance has taken since. It leaves `graph/`, `profile/`, `home/` and `logseq.log`, so you can look at what LogSeq wrote; the next `start` replaces them.
 
-It never touches your LogSeq, its profile, your `~/.logseq` or `~/.logseq-mcp/config.json`. Set `LOGSEQ_APP` if LogSeq is not at `/Applications/Logseq.app`.
+It never touches your LogSeq, its profile, your `~/.logseq` or `~/.logseq-mcp/config.json`.
+
+**Which app it runs.** Logseq and Logseq-OG both work (#857). `start` launches `/Applications/Logseq.app` if it is installed, else `/Applications/Logseq-OG.app`. Set `LOGSEQ_APP` to choose one, or for an app somewhere else: it names the app bundle, whose executable must be `Contents/MacOS/Logseq` or `Contents/MacOS/Logseq-OG`, and no other app is tried. `start` prints the executable it launched. Your own LogSeq may be either app and can stay open: the instance has its own `--user-data-dir` and home, so the two share no profile, `~/.logseq` or single-instance lock, and `stop` goes by pid, not by app or process name.
 
 How it opens the graph without the UI: a new LogSeq profile opens the demo graph, and the API server does not start there. Before the first launch, `start` writes the profile's localStorage (`current-repo` names the graph copy, `http-server-enabled` turns the API server on) and an empty graph cache file, without which LogSeq falls back to the demo graph. `scripts/logseq-instance/local-storage.ts` has the details.
 

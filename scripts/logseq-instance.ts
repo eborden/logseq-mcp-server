@@ -6,7 +6,8 @@
  *   npx tsx scripts/logseq-instance.ts status
  *   npx tsx scripts/logseq-instance.ts stop
  *
- * `start` launches a second LogSeq app on a fresh profile in `.logseq-instance/` (gitignored),
+ * `start` launches a second LogSeq app (Logseq or Logseq-OG; `LOGSEQ_APP` chooses) on a fresh
+ * profile in `.logseq-instance/` (gitignored),
  * on a port derived from this worktree's path (12320-12399) with a new random API token (written
  * only to the gitignored .logseq-instance/config.json and the profile's configs.edn), copies the
  * fixture graph to .logseq-instance/graph/ and opens the copy, so LogSeq never writes to the
