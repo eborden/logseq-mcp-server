@@ -52,8 +52,15 @@ export function newInstanceToken(randomBytes: (size: number) => Uint8Array): str
 /** Files that hold the token are readable by their owner only. */
 export const PRIVATE_FILE_MODE = 0o600;
 
-/** The macOS app bundle launched unless `LOGSEQ_APP` names another. */
-export const DEFAULT_APP_BUNDLE = '/Applications/Logseq.app';
+/**
+ * The apps an instance can run: LogSeq and Logseq-OG, the same code under two names. Unless
+ * `LOGSEQ_APP` names a bundle, `start` launches the first of these that is installed. Both read
+ * `--user-data-dir` and `~/.logseq`, so the isolation in `launchSpec` covers either.
+ */
+export const LOGSEQ_APPS = [
+  { bundle: '/Applications/Logseq.app', executable: 'Logseq' },
+  { bundle: '/Applications/Logseq-OG.app', executable: 'Logseq-OG' },
+] as const;
 
 /** How long `start` waits for the API and the graph, and how often it asks. */
 export const READY_TIMEOUT_MS = 90_000;
@@ -225,6 +232,29 @@ export function isInstanceProcess(commandLine: string | undefined, profileDir: s
   return next === undefined || next === ' ' || next === '\n';
 }
 
+/**
+ * The executable to launch. With `LOGSEQ_APP` set, it is whichever of LOGSEQ_APPS' executable
+ * names that bundle holds (so a renamed bundle still works) and no other app is tried. Without it,
+ * the first installed app in LOGSEQ_APPS.
+ */
+export async function findExecutable(
+  env: Record<string, string | undefined>,
+  exists: (path: string) => Promise<boolean>,
+): Promise<string> {
+  const named = env.LOGSEQ_APP?.trim();
+  const executable = (bundle: string, name: string) => join(bundle, 'Contents', 'MacOS', name);
+  const candidates = named
+    ? LOGSEQ_APPS.map(app => executable(named, app.executable))
+    : LOGSEQ_APPS.map(app => executable(app.bundle, app.executable));
+  for (const candidate of candidates) {
+    if (await exists(candidate)) return candidate;
+  }
+  throw new InstanceError(
+    `LogSeq not found: none of ${candidates.join(', ')} exists. ` +
+      'Set LOGSEQ_APP to a Logseq or Logseq-OG app bundle (e.g. ~/Applications/Logseq.app).',
+  );
+}
+
 /** How to launch the app. */
 export interface LaunchSpec {
   command: string;
@@ -241,7 +271,7 @@ export interface LaunchSpec {
 export const PASSED_ENV = ['PATH', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', '__CF_USER_TEXT_ENCODING'] as const;
 
 /**
- * Launch the app's executable directly rather than through `open -n -a Logseq`, so the pid we
+ * Launch the app's executable directly rather than through `open -n -a <app>`, so the pid we
  * get is the app's own (which `stop` needs) and the environment reaches it.
  *
  * HOME and CFFIXED_USER_HOME both point at the instance's home: LogSeq finds `~/.logseq` through
@@ -250,12 +280,12 @@ export const PASSED_ENV = ['PATH', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG',
  * the maintainer's global config, preferences and plugins. Everything else comes from
  * PASSED_ENV.
  */
-export function launchSpec(appBundle: string, paths: InstancePaths, env: Record<string, string | undefined>): LaunchSpec {
+export function launchSpec(executable: string, paths: InstancePaths, env: Record<string, string | undefined>): LaunchSpec {
   const passed = Object.entries(env).filter(
     ([name, value]) => value !== undefined && ((PASSED_ENV as readonly string[]).includes(name) || name.startsWith('LC_')),
   );
   return {
-    command: join(appBundle, 'Contents', 'MacOS', 'Logseq'),
+    command: executable,
     args: [`--user-data-dir=${paths.profile}`],
     env: { ...Object.fromEntries(passed), HOME: paths.home, CFFIXED_USER_HOME: paths.home },
   };
@@ -547,11 +577,7 @@ export async function startInstance(options: StartOptions, deps: InstanceDeps): 
   }
   const expectedFiles = await graphFiles(sourceGraphDir, deps);
 
-  const appBundle = deps.env.LOGSEQ_APP?.trim() || DEFAULT_APP_BUNDLE;
-  const spec = launchSpec(appBundle, paths, deps.env);
-  if (!(await deps.exists(spec.command))) {
-    throw new InstanceError(`LogSeq not found at ${spec.command}. Set LOGSEQ_APP to the app bundle (e.g. ~/Applications/Logseq.app).`);
-  }
+  const spec = launchSpec(await findExecutable(deps.env, deps.exists), paths, deps.env);
 
   const lost = new Set<number>();
   for (let attempt = 1; ; attempt++) {
@@ -600,7 +626,7 @@ async function launch(
   };
   // Recorded before waiting, so stop can find the process if the wait fails or is interrupted.
   await deps.writeFile(paths.record, `${JSON.stringify(record, null, 2)}\n`);
-  deps.log(`Started LogSeq (pid ${pid}) on port ${port}; waiting for the fixture graph...`);
+  deps.log(`Started ${spec.command} (pid ${pid}) on port ${port}; waiting for the fixture graph...`);
 
   try {
     const fixtureVersion = await waitUntilReady(record, token, expectedFiles, options.readyTimeoutMs ?? READY_TIMEOUT_MS, deps, focusGuard(previous, pid, deps));
