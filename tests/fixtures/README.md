@@ -118,6 +118,28 @@ The page holds the word "test" for `find_blocks`.
 With `:property-pages/enabled?`, every property key that is not built in (`status`, `effort`,
 `created-by` and so on, but not `alias`, `tags` or `id`) is also a page with no file.
 
+#### Comma lists, for `any_of` (`nickname case 01` to `13`, #836)
+
+One page per way a `nicknames` value can be written, each holding that one page property. `nicknames` is not listed in
+`:property/separated-by-commas`. The page's property block is a block too, so `find_blocks` finds it and `find_pages`
+finds the page, and `property-any-of.test.ts` runs one set of cases against both.
+
+| Page | `nicknames` | Why |
+|---|---|---|
+| `01` | `Hank, Gail` | two comma items |
+| `02` | `Gail, Hank` | the other order |
+| `03` | `Ida, Hank, Gail` | three items |
+| `04` | `Hank, Ida` | only one of `Hank`, `Gail` |
+| `05` | `Hank， Gail` | a full-width comma |
+| `06` | `"Hank, Gail"` | quoted, so never split |
+| `07` | `[[Erin, Frank, Nils]]` | a set of one page whose name holds commas |
+| `08` | `[[Erin]], [[Frank]]` | a set of two |
+| `09` | `x, 1` | a number item |
+| `10` | `10, 21` | holds the digit `1`, but no item `1` |
+| `11` | `a.b (c), other` | regex metacharacters |
+| `12` | `axb c, other` | what they would match unescaped |
+| `13` | `Hank,, Gail,` | blank items |
+
 #### Page properties, for `find_pages` (#490)
 
 `getAllPages` carries a page's own (page-level) properties, and `find_pages` filters by them with `property` and
@@ -357,16 +379,16 @@ the file, and its date changes every day. Exact assertions on page, journal or `
 counts must exclude it, and date-range tests must use fixed windows that end before 2026.
 
 Measured total (#139, re-measured with #553 on LogSeq 0.10.15, a per-worktree instance: `getAllPages`): the graph
-holds **298 pages** in `:block/name`, built-in pages and today's journal included. They are:
+holds **332 pages** in `:block/name`, built-in pages and today's journal included. They are:
 
 | Part | Count |
 |---|---|
-| Pages with a file (`pages/` and `journals/`; 10 of them are journals) | 154 |
+| Pages with a file (`pages/` and `journals/`; 10 of them are journals) | 167 |
 | Built-in pages, none with a file (the 16 listed above) | 16 |
 | Today's journal | 1 |
-| Pages with no file: link targets, property keys, block-embed uuids, alias stubs, namespace parents | 127 |
+| Pages with no file: link targets, property keys, block-embed uuids, alias stubs, namespace parents | 148 |
 
-Without today's journal that is 297, and without the built-ins too, 281. There is no `readme` page and no
-`#NN` tag page, and no README among the 155 indexed files (154 pages plus `config.edn`). The number moves
+Without today's journal that is 331, and without the built-ins too, 315. There is no `readme` page and no
+`#NN` tag page, and no README among the 168 indexed files (167 pages plus `config.edn`). The number moves
 whenever a page, a property key or a block embed is added to the fixture, and nothing in the tests pins it,
 so the tests compute what they need rather than copy it (#90).

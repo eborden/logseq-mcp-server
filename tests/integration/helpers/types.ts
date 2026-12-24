@@ -67,7 +67,7 @@ export interface NameAnswer {
 
 export interface FindPagesResult {
   names?: NameAnswer[];
-  pages: Array<{ name: string; aliases?: string[] }>;
+  pages: Array<{ name: string; aliases?: string[]; matched?: string[] }>;
   total: number;
   hasMore?: boolean;
   nextCursor?: string;

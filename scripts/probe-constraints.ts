@@ -132,6 +132,43 @@ async function probeProperties(
 }
 
 /**
+ * Probes for `find_blocks`' `any_of` property clause (#836): a collection input, telling text from a set without
+ * `string?`, and the comma-item pattern. The rows are those of the fixture's `nickname case` pages; on any other graph
+ * with no `nicknames` property they read 0. Prints counts only.
+ */
+async function probeAnyOf(
+  client: LogseqClient,
+  rawDq: (q: string, ...inputs: unknown[]) => Promise<Outcome>
+) {
+  console.log('\n== find_blocks any_of (#836)');
+  const dq = (q: string, ...inputs: unknown[]) => rawDq(q, ...inputs.map(v => JSON.stringify(v)));
+  const count = async (label: string, q: string, ...inputs: unknown[]) => {
+    const o = await dq(q, ...inputs);
+    console.log(`${label.padEnd(58)} ${o.ok ? `rows=${o.value === null ? 0 : (o.rows ?? o.value)}` : `ERROR ${o.error}`}`);
+  };
+  const head = '[?b :block/properties ?p] [(get ?p :nicknames) ?v]';
+  const q = (inputs: string, clause: string) => `[:find ?b :in $ ${inputs} :where ${head} ${clause}]`;
+  const eq = '[(str ?v) ?s] [(= ?s ?value)]';
+  await count('1. [?value ...] two elements one block matches twice', q('[?value ...]', eq), ['Hank, Gail', '"Hank, Gail"']);
+  await count('1. (contains? ?v ?value) over a collection, two elements', q('[?value ...]', '[(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)]'), ['Erin', 'Frank']);
+  await count('2. (= ?s ?v): text values', q('', '[(str ?v) ?s] [(= ?s ?v)]'));
+  await count('2. (not= ?s ?v): non-text values', q('', '[(str ?v) ?s] [(not= ?s ?v)]'));
+  const items = (alternation: string) => `^(?!"[\\s\\S]*"$)(?:[\\s\\S]*?[,\uFF0C])?\\s*(?:${alternation})\\s*(?:[,\uFF0C]|$)`;
+  const pattern = '[(str ?v) ?s] [(= ?s ?v)] [(re-pattern ?pattern) ?re] [(re-find ?re ?v)]';
+  await count('3. item pattern from :in: Gail (full-width comma too)', q('?pattern', pattern), items('Gail'));
+  await count('3. item pattern, no text-only test: two (inside a set)', q('?pattern', '[(str ?v) ?s] [(re-pattern ?pattern) ?re] [(re-find ?re ?s)]'), items('Frank'));
+  await count('3. item pattern, text-only test: Frank', q('?pattern', pattern), items('Frank'));
+  await count(
+    '3. or-join over all three branches',
+    q('[?value ...] ?pattern', `(or-join [?v ?value ?pattern] (and ${eq}) (and [(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)]) (and ${pattern}))`),
+    ['Gail'],
+    items('Gail')
+  );
+  await count('4. value query as is: "1" (only `x, 1` holds item 1)', q('?value', `(or-join [?v ?value] (and ${eq}) [(contains? ?v ?value)])`), '1');
+  await count('4. (contains? ?v "1") on text values', q('?value', '[(str ?v) ?s] [(= ?s ?v)] [(contains? ?v ?value)]'), '1');
+}
+
+/**
  * Page-resolution probes (#41): how aliases, namespaces and journal days are
  * stored and which query forms work. Prints counts and shapes only, never names.
  */
@@ -552,6 +589,7 @@ async function main() {
   report(':block/path-refs present', await dq(`[:find (count ?b) . :where [?b :block/path-refs]]`));
 
   await probeProperties(client, dq);
+  await probeAnyOf(client, dq);
   await probeResolution(client, dq);
   await probeAliasSets(client, dq);
   await probeJournalDay(client);
