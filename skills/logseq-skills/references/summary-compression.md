@@ -44,7 +44,7 @@ Leave routine items unmarked so they blend into the compressed list. Over-markin
 | Gist | 2 sentences max | 2 sentences max |
 | Em-dashes | zero, anywhere in the file | zero |
 
-Monthly gets more words per signal because a trajectory takes more words to state than a fact does. It gets fewer items because four weeks of signals must merge.
+Monthly gets more words per signal because a trajectory takes more words to state than a fact does. It gets fewer items because four weeks of signals must merge or drop.
 
 - **Every signal is: the thing, plus the number or the stake. Then stop.**
 - **Cut the read-through.** If a clause explains why the fact matters, delete it. The reader lived the period and only needs the pointer.
@@ -61,9 +61,18 @@ Monthly gets more words per signal because a trajectory takes more words to stat
 
 **Examples in these skill files must be synthetic.** Use the placeholder vocabulary ([[Alice]], [[Project X]], [[Team Name]], [[Manager]], [[Vendor]]) and invented numbers. Never copy a bullet, person, vendor, metric, or dated filename out of the graph or a real summary into a skill file: these files are version-controlled and may be shared or published, while the journal is private.
 
+### What the Budget Never Changes
+
+The budget decides what to leave out. It never changes what a kept claim says.
+
+- **Never cut a hedge to meet the budget.** "proposed", "preferred", "planned", "hypothesis", "guess", "unchecked" and "may" stay with the claim they qualify, and count as words like any other. If the hedged signal doesn't fit, cut other words or cut the whole signal. A plan with no later record that it happened is still a plan.
+- **Sequence is not cause.** Link two events only when a source block links them. Words such as "because", "after", "despite", "amid" and "while" each claim a link, and so does one signal holding both. Events that are only close in time are stated separately, or one is left out. The gist follows the same rule: its two-sentence limit is no reason to word one event as the background of another. Name fewer events instead.
+
 ### Merging Versus Dropping
 
-When over the cap, prefer merging to dropping — two thin signals about the same underlying thing usually combine into one strong signal. Drop an item only when it is genuinely low-substance at the current altitude, or when it already appears in `## Unresolved`. Never state the same open item in both sections.
+Merge only items the source itself connects: the same thing followed over days, the same kind of thing counted ("three budget conversations"), or facts a block names together. Two different things are not connected because they share a person, a project or a date.
+
+When over the cap, merge what is connected, then drop the least substantial item. A dropped minor item costs less than two facts joined into a claim nobody made. An item already in `## Unresolved` can go too: never state the same open item in both sections.
 
 ## Output Structure
 

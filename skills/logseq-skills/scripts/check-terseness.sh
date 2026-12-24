@@ -100,13 +100,13 @@ printf 'items: %d / %d\n' "$items" "$TARGET_ITEMS"
 printf 'signal words: %d / %d\n' "$total_words" "$MAX_TOTAL_WORDS"
 
 if (( items > HARD_MAX_ITEMS )); then
-  echo "FAIL: $items signals, merge related items onto one line"; fail=1
+  echo "FAIL: $items signals; merge items the source connects, or drop the least substantial"; fail=1
 elif (( items > TARGET_ITEMS )); then
-  echo "WARN: $items signals, over the target of $TARGET_ITEMS. Fine if every line is tight; merge if not."; warn=1
+  echo "WARN: $items signals, over the target of $TARGET_ITEMS. Fine if every line is tight; merge connected items or drop one if not."; warn=1
 fi
 
 if (( total_words > MAX_TOTAL_WORDS )); then
-  echo "FAIL: over the word budget by $((total_words - MAX_TOTAL_WORDS)), cut the read-through clauses"; fail=1
+  echo "FAIL: over the word budget by $((total_words - MAX_TOTAL_WORDS)), cut the read-through clauses or a whole signal, never a hedge"; fail=1
 fi
 
 if grep -q '—' "$FILE"; then
