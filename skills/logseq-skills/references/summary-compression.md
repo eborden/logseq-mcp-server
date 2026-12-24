@@ -171,7 +171,7 @@ The granularity is detected from the filename (`Weekly *` or `Monthly *`) and th
 Raw signals become narrative when placed against prior periods. Read the previous 2-3 summaries at the same granularity. Where one of them holds the same thread, or the period's source shows how it moved, the signal states that trajectory:
 
 - **Escalating** — a minor concern is now critical: "Technical debt now blocking delivery" against a prior "considering a refactor"
-- **Trend change** — direction shifted: "Velocity improving after the tooling change" against a prior "multiple sprint misses"
+- **Trend change** — direction shifted: "Velocity improving, reversing last month's misses" against a prior "multiple sprint misses"
 - **First occurrence** — the source says it is the first, or that it just started: "**Unusual:** First customer escalation in six months". Something missing from the few summaries you read is not thereby new
 - **Continuing** — persistent across periods: "Hiring still stalled - third period waiting on approvals"
 
@@ -188,7 +188,7 @@ State the delta in the signal text: "vendor estimate tripled since scoping last 
 		- Finalized team restructuring with [[Manager Name]]
 	- ### Budget & Operations
 		- Finalized [[Team Name]] [[budget]] for next quarter
-		- Completed vendor requisition form
+		- Completed [[Team Name]] vendor requisition form
 	- ### Projects & Initiatives
 		- Delivered architecture presentation for [[Project Name]]
 		- Shipped feature X to production
