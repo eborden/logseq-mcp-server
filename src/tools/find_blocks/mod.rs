@@ -80,7 +80,7 @@ const COUNT_CUT: &str = "results_truncated";
 const WHAT: &str = "matching blocks";
 
 /// The tool's description, as `tools/list` carries it (recorded in the `tool-list` golden, ADR-0034).
-const DESCRIPTION: &str = "Find blocks. Filters AND: text (exact substring, newest first); query (topic or question in plain words, ranked by relevance; not with text; falls back to text with a warning); page; links_to (1-5 pages); property + value; period on journals (start_date + end_date, last_n or preset). hasMore: send only cursor=nextCursor.\n\n\
+const DESCRIPTION: &str = "Find blocks. Filters AND: text (exact substring, newest first); query (topic/question, relevance-ranked; not with text; falls back to text, warned); page; links_to (1-5); property + one of value/any_of (any_of: any string, comma items too); journal period (dates, last_n or preset). hasMore: send only cursor=nextCursor.\n\n\
 **Can't find:** ranged values, how pages connect (logseq_explore_network).";
 
 fn default_limit() -> u64 {
@@ -106,11 +106,11 @@ pub struct Args {
     pub links_to: Option<Vec<String>>,
     /// Block property to match (letters, digits, "-" and "_"; createdAt and created-at are equivalent). Needs value or any_of
     pub property: Option<String>,
-    /// Exact value of the property. A multi-value property matches if any one value equals it. Needs property
+    /// Must equal the whole stored text (comma-separated text is one string; for one item use any_of), or any one value of a multi-value property. Needs property
     #[serde(default)]
     #[schemars(with = "Scalar")]
     pub value: Option<Scalar>,
-    /// Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value
+    /// Match if any string equals the property value, an element of a multi-value one, or one item of unquoted comma-separated text. Needs property; not with value
     #[schemars(length(min = 1, max = 50), inner(length(min = 1)))]
     pub any_of: Option<Vec<String>>,
     /// Start date in YYYYMMDD format (e.g., 20251115). Needs end_date
@@ -1274,8 +1274,8 @@ mod tests {
                     "description": "Only blocks that link to every one of these pages, under any of their names: [[x]], #x and #[[x]] count, plain text does not (1 to 5 page names, aliases or ISO dates)"
                 },
                 "property": {"type": "string", "description": "Block property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value or any_of"},
-                "value": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}], "description": "Exact value of the property. A multi-value property matches if any one value equals it. Needs property"},
-                "any_of": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 50, "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value"},
+                "value": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}], "description": "Must equal the whole stored text (comma-separated text is one string; for one item use any_of), or any one value of a multi-value property. Needs property"},
+                "any_of": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 50, "description": "Match if any string equals the property value, an element of a multi-value one, or one item of unquoted comma-separated text. Needs property; not with value"},
                 "start_date": {"type": "number", "description": "Start date in YYYYMMDD format (e.g., 20251115). Needs end_date"},
                 "end_date": {"type": "number", "description": "End date in YYYYMMDD format (e.g., 20251120). Needs start_date"},
                 "last_n": {"type": "integer", "minimum": 1, "description": "Only blocks on journal pages in the last N calendar days, today included (whole number, 1+)"},

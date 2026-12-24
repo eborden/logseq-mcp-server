@@ -292,7 +292,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Find blocks. Filters AND: text (exact substring, newest first); query (topic or question in plain words, ranked by relevance; not with text; falls back to text with a warning); page; links_to (1-5 pages); property + value; period on journals (start_date + end_date, last_n or preset). hasMore: send only cursor=nextCursor.\n\n**Can't find:** ranged values, how pages connect (logseq_explore_network).",
+    "description": "Find blocks. Filters AND: text (exact substring, newest first); query (topic/question, relevance-ranked; not with text; falls back to text, warned); page; links_to (1-5); property + one of value/any_of (any_of: any string, comma items too); journal period (dates, last_n or preset). hasMore: send only cursor=nextCursor.\n\n**Can't find:** ranged values, how pages connect (logseq_explore_network).",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -337,7 +337,7 @@
           ]
         },
         "value": {
-          "description": "Exact value of the property. A multi-value property matches if any one value equals it. Needs property",
+          "description": "Must equal the whole stored text (comma-separated text is one string; for one item use any_of), or any one value of a multi-value property. Needs property",
           "anyOf": [
             {
               "type": "string"
@@ -351,7 +351,7 @@
           ]
         },
         "any_of": {
-          "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value",
+          "description": "Match if any string equals the property value, an element of a multi-value one, or one item of unquoted comma-separated text. Needs property; not with value",
           "type": [
             "array",
             "null"
@@ -425,7 +425,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Find non-journal pages as { name, aliases? }. Filters AND: text (substring of name or alias); names (up to 50, exact name or alias; each gets its page, or null + closest names); property + value (page property). limit max 1000; hasMore: send only cursor=nextCursor.\n\n**Can't find:** journals (logseq_explore_timeline) or block text (logseq_find_blocks). pages_unavailable: list unknown, not empty.",
+    "description": "Find non-journal pages: { name, aliases?, matched? }. Filters AND: text (in name/alias); names (≤50, exact name/alias; each: page or null + closest); property + one of value/any_of (any_of: any string, comma items too). limit ≤1000; hasMore: send only cursor=nextCursor.\n\n**Can't find:** journals (logseq_explore_timeline), block text (logseq_find_blocks). pages_unavailable: list unknown, not empty.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -456,7 +456,7 @@
           ]
         },
         "value": {
-          "description": "Exact value of the property. A multi-value property matches if any one value equals it. Needs property",
+          "description": "Must equal the whole stored text (comma-separated text is one string; for one item use any_of), or any one value of a multi-value property. Needs property",
           "anyOf": [
             {
               "type": "string"
@@ -470,7 +470,7 @@
           ]
         },
         "any_of": {
-          "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value. Each page lists those as matched",
+          "description": "Match if any string equals the property value, an element of a multi-value one, or one item of unquoted comma-separated text. Needs property; not with value. Each page's matched lists the strings that hit it",
           "type": [
             "array",
             "null"
