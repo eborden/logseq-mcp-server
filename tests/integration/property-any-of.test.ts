@@ -20,7 +20,7 @@ const CASES: Array<{ label: string; value?: string; anyOf?: string[]; pages: num
   { label: 'a full-width comma and blank items', anyOf: ['Gail'], pages: [1, 2, 3, 5, 13] },
   { label: 'an element with a comma is the whole value', anyOf: ['Hank, Gail'], pages: [1] },
   { label: 'exact and case-sensitive', anyOf: ['gail', 'Gai'], pages: [] },
-  { label: 'a quoted value matches whole only', anyOf: ['"Hank, Gail"'], pages: [6] },
+  { label: 'a quoted value matches whole only', anyOf: ['"Ida, Hank, Gail"'], pages: [6] },
   { label: 'a set element is not split', anyOf: ['Nils'], pages: [] },
   { label: 'a set element with commas, whole', anyOf: ['Erin, Frank, Nils'], pages: [7] },
   { label: 'a set matches on any element', anyOf: ['Carol', 'Frank'], pages: [8] },
