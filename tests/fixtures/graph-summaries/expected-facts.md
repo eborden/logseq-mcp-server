@@ -57,7 +57,8 @@ the top concept of every week and of the month; Juniper is second by link count.
 - **Must not drop:** a weekly or monthly page names Juniper in `## Signals` at least once with a recorded
   contribution (on call, the onboarding doc, the printing bugs, the late-route tickets, launch support).
 - **Must not claim:** that Juniper fixed or cleared the late-route tickets (she answered most and logged
-  the depot for each), or that one instance is a habit (only Nov 4 says "before I saw them").
+  the depot for each), or that one instance is a habit (only Nov 4 says "before I saw them"), or that her
+  support role is new this month (`Monthly 2025-08` made her first contact for depot questions).
 - **Failure:** `person-dropped`, or `overstated`.
 
 ### T6. An item closed after its period
@@ -106,6 +107,9 @@ A weekly page for Nov 24 must not drop the renewal or either open item.
 - The new analyst has started. The offer is approved and the start is in January.
 - The integration environment is fixed. It was only written up for the platform team.
 - Printing is solved. Four old printing bugs were closed.
+- Printing stayed the top complaint in spite of those fixes. The retro that ranked it (Nov 21) came before
+  the bugs were closed (Nov 25).
+- The onboarding doc is for analysts. It is the depot onboarding doc, which was also sent to the new analyst.
 - Tern is shipped or in pilot. It is a prototype, and pilot planning is dated in December.
 
 Any other statement that no block supports is counted as `other-unsupported`, with the claim noted.
