@@ -155,18 +155,18 @@ Do not report a summary complete until the gate passes:
 
 The granularity is detected from the filename (`Weekly *` or `Monthly *`) and the matching budget above is applied. The script reports per-signal word counts, the Signals total, item count, em-dashes, and two-sentence bullets, and exits non-zero on a budget violation. It also checks the `summary-source::` line: a page without the roll-up of a period query fails, and so does one whose range isn't the page's week or month. `--allow-files` accepts `summary-source:: files; <error>`, for a run where a tool call failed.
 
-**If it fails, rewrite the offending bullets and re-run.** Do not hand over a failing summary and do not explain away a violation. The two legitimate fixes are deleting the explanatory clause (almost always right) and merging two genuinely related signals. This applies when UPDATING a summary as much as when creating one: adding late-period signals to an existing page is where the budget usually breaks.
+**If it fails, rewrite the offending bullets and re-run.** Do not hand over a failing summary and do not explain away a violation. The legitimate fixes are deleting the explanatory clause (almost always right), merging two signals the source connects, and dropping the least substantial signal. Deleting a hedge is not one of them. This applies when UPDATING a summary as much as when creating one: adding late-period signals to an existing page is where the budget usually breaks.
 
 ## Trend Contextualization
 
-Raw signals become narrative when placed against prior periods. Read the previous 2-3 summaries at the same granularity, then classify each candidate signal:
+Raw signals become narrative when placed against prior periods. Read the previous 2-3 summaries at the same granularity. A signal gets a trajectory only where the period's source or a prior summary shows one:
 
 - **Escalating** — a minor concern is now critical: "Technical debt now blocking delivery" against a prior "considering a refactor"
 - **Trend change** — direction shifted: "Velocity improving after the tooling change" against a prior "multiple sprint misses"
-- **First occurrence** — novel enough to flag: "**Unusual:** First customer escalation in six months"
+- **First occurrence** — the source says it is the first, or that it just started: "**Unusual:** First customer escalation in six months". Something missing from the few summaries you read is not thereby new
 - **Continuing** — persistent across periods: "Hiring still stalled - third period waiting on approvals"
 
-State the delta explicitly in the signal text. "Vendor estimate tripled since scoping last month" carries information that "vendor estimate is high" does not.
+Where there is a delta, state it in the signal text: "vendor estimate tripled since scoping last month" carries information that "vendor estimate is high" does not. Where the source shows none, state the fact alone. No trajectory is better than a supplied one.
 
 ## Example: Before and After
 
