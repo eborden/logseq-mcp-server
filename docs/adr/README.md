@@ -38,7 +38,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0019-parse-input-at-boundary](0019-parse-input-at-boundary.md) | Parse external input at the boundary | accepted |
 | [0020-additive-tool-contracts](0020-additive-tool-contracts.md) | Change tool contracts additively | accepted |
 | [0021-rebase-merge-to-main](0021-rebase-merge-to-main.md) | Merge pull requests by rebase to keep atomic commits on main | accepted |
-| [0022-minimum-node-22-12](0022-minimum-node-22-12.md) | Require Node 22.12 or newer | accepted |
+| [0022-minimum-node-22-12](0022-minimum-node-22-12.md) | Require Node 22.12 or newer | superseded by 0043-tooling-checks-on-latest-node-only |
 | [0023-mit-license](0023-mit-license.md) | License the project under MIT | accepted |
 | [0024-baseline-test-before-skill-edits](0024-baseline-test-before-skill-edits.md) | Baseline-test a skill before editing it | accepted |
 | [0025-rust-implementation-alongside-typescript](0025-rust-implementation-alongside-typescript.md) | Explore a Rust implementation alongside TypeScript, and re-scope the process docs per toolchain | superseded by 0031-second-implementation-matches-tool-list-by-meaning |
@@ -59,6 +59,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0040-derived-semantic-index-outside-the-graph](0040-derived-semantic-index-outside-the-graph.md) | Keep an opt-in, rebuildable semantic index on local disk, outside the graph and the repo | accepted |
 | [0041-one-c-dependency-in-the-release-build](0041-one-c-dependency-in-the-release-build.md) | Allow one C dependency in the release build, and install musl-tools on the musl leg | accepted |
 | [0042-any-of-property-filter](0042-any-of-property-filter.md) | Add `any_of` to the property filter of both finders | accepted |
+| [0043-tooling-checks-on-latest-node-only](0043-tooling-checks-on-latest-node-only.md) | Run the tooling checks on the latest Node major only | proposed |
 
 ## File naming rule
 
