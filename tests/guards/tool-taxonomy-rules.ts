@@ -72,10 +72,11 @@ export const ALLOWED_PARAMETERS: Readonly<Record<string, readonly string[]>> = {
   // ADR-0037's `limit` and `offset` vocabulary stays as written, but each paged tool moved to `limit` (the page size)
   // and `cursor` (#528). `explore_context` took `cursor` and lost `references_offset` in #555: its `max_*` caps
   // are the page size of each list, and `page` stays, optional beside a cursor (BR-0008).
-  logseq_find_pages: ['text', 'names', 'property', 'value', 'limit', 'format', 'cursor'],
+  logseq_find_pages: ['text', 'names', 'property', 'value', 'any_of', 'limit', 'format', 'cursor'],
   // ADR-0040 point 6 adds `query` to `find_blocks` (#789): a topic or question in plain words, ranked by relevance, not with `text`. ADR-0037's
   // table is not edited (an accepted ADR is immutable, README), and this comment is the pointer, as for `cursor` and `before_path` above.
-  logseq_find_blocks: ['text', 'query', 'page', 'links_to', 'property', 'value', ...PERIOD, 'limit', 'include_context', 'slim_results', 'cursor'],
+  // ADR-0042 adds `any_of` to both finders (#836): several strings in place of `value`, comma items included.
+  logseq_find_blocks: ['text', 'query', 'page', 'links_to', 'property', 'value', 'any_of', ...PERIOD, 'limit', 'include_context', 'slim_results', 'cursor'],
   // `include_temporal_context` is the one toggle kept as today (#493). The ADR-0037 row says "its caps", read loosely to cover it (maintainer, #519).
   logseq_explore_context: [
     'page',

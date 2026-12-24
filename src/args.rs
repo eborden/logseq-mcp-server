@@ -7,7 +7,7 @@
 //!   was not sent included, so the first wrong one in that order is the one reported.
 //! - The limits an argument has are the ones its schema advertises: a count is at least the schema's
 //!   `minimum` (0 for an unsigned type), a string is at most `maxLength` characters, and a list of
-//!   strings has between `minItems` and `maxItems` of them. They are written once, as
+//!   strings has between `minItems` and `maxItems` of them, none of them empty where its `items` has a `minLength`. They are written once, as
 //!   `#[schemars(range(min = 1))]` or `#[schemars(length(max = N))]` on the field.
 //! - A list is a JSON array of strings (`Vec<String>`), and nothing else is a list: a lone string
 //!   is not a one-element list, and an element that is no string refuses the whole argument.
@@ -344,6 +344,8 @@ struct Limits {
     min_items: usize,
     /// A list has at most this many elements (`maxItems`)
     max_items: Option<usize>,
+    /// Each string of a list has at least this many characters (`items.minLength`)
+    min_item_chars: usize,
 }
 
 impl Limits {
@@ -356,6 +358,10 @@ impl Limits {
             day_format: false,
             min_items: number("minItems").map_or(0, |limit| limit as usize),
             max_items: number("maxItems").map(|limit| limit as usize),
+            min_item_chars: property
+                .as_deref()
+                .and_then(|property| property.get("items")?.get("minLength")?.as_u64())
+                .map_or(0, |limit| limit as usize),
         }
     }
 }
@@ -498,6 +504,9 @@ impl<'de> Argument<'de> {
         if let Some(max) = self.limits.max_items.filter(|max| items.len() > *max) {
             // The count sent, not the list: echoing it spends the caller's context and hides how far over it was
             return Err(ArgError::refused_showing(items_of(items.len()), format!("at most {}", items_of(max)), Some(LIST_EXAMPLE)));
+        }
+        if items.iter().any(|item| item.as_str().is_some_and(|text| text.chars().count() < self.limits.min_item_chars)) {
+            return Err(ArgError::refused("a list of non-empty strings", Some(LIST_EXAMPLE)));
         }
         visitor.visit_seq(Elements { items: items.iter() })
     }

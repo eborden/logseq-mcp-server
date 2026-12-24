@@ -330,7 +330,7 @@
           "maxItems": 5
         },
         "property": {
-          "description": "Block property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value",
+          "description": "Block property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value or any_of",
           "type": [
             "string",
             "null"
@@ -349,6 +349,19 @@
               "type": "boolean"
             }
           ]
+        },
+        "any_of": {
+          "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "maxItems": 50
         },
         "start_date": {
           "description": "Start date in YYYYMMDD format (e.g., 20251115). Needs end_date",
@@ -436,7 +449,7 @@
           "maxItems": 50
         },
         "property": {
-          "description": "Page property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value",
+          "description": "Page property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value or any_of",
           "type": [
             "string",
             "null"
@@ -455,6 +468,19 @@
               "type": "boolean"
             }
           ]
+        },
+        "any_of": {
+          "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value. Each page lists those as matched",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "maxItems": 50
         },
         "limit": {
           "description": "Page size: most pages per call (default: 200, max: 1000)",

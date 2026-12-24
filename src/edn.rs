@@ -17,8 +17,8 @@
 //! value.
 //!
 //! [`DatalogInput`] has no `From<String>` or `From<i64>`: which variant a value is must be written
-//! out, so a page name can't slip through as free text by `.into()`. There is no list of plain
-//! strings either: the only list input a query binds is a list of page names.
+//! out, so a page name can't slip through as free text by `.into()`. The list inputs are written out the
+//! same way: page names, and the free strings of `any_of` ([`DatalogInput::Strs`]).
 
 use std::fmt;
 
@@ -29,6 +29,8 @@ use serde_json::Value;
 pub enum DatalogInput {
     /// Free text: a search term, a regex source for `re-pattern`, a property value. Sent as is.
     Str(String),
+    /// Free strings for `:in $ [?v ...]`, each sent as is (the `any_of` of a property filter, #836).
+    Strs(Vec<String>),
     /// A page name for a `:block/name` lookup. Lowercase by construction.
     PageName(PageName),
     /// Page names for `:in $ [?n ...]`.
@@ -47,6 +49,7 @@ impl DatalogInput {
     pub fn to_edn(&self) -> String {
         let value = match self {
             DatalogInput::Str(s) => Value::from(s.as_str()),
+            DatalogInput::Strs(strings) => Value::from(strings.as_slice()),
             DatalogInput::PageName(name) => Value::from(name.as_str()),
             DatalogInput::PageNames(names) => Value::from(names.iter().map(PageName::as_str).collect::<Vec<_>>()),
             DatalogInput::JournalDay(day) => Value::from(day.as_int()),

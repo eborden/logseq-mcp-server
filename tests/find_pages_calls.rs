@@ -195,7 +195,7 @@ async fn names_are_written_as_toon_when_asked() {
 #[tokio::test]
 async fn what_cannot_be_read_is_refused_before_any_call() {
     for (args, message) in [
-        (json!({"property": "status"}), "Invalid parameter 'value': missing\n\nExpected: the value to match (property and value go together)\nExample: value: \"active\""),
+        (json!({"property": "status"}), "Invalid parameter 'value': missing\n\nExpected: the value to match: value or any_of (property takes exactly one of them)\nExample: value: \"active\""),
         (json!({"value": "active"}), "Invalid parameter 'property': missing\n\nExpected: the property to match value against (property and value go together)\nExample: property: \"status\""),
         (json!({"property": "a b", "value": "x"}), "Invalid parameter 'property': a b\n\nExpected: a property name made of letters, digits, \"-\" and \"_\", starting with a letter or digit\nExample: status"),
         (json!({"names": []}), "Invalid parameter 'names': []\n\nExpected: at least 1 item\nExample: names: [\"...\"]"),
