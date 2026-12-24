@@ -87,6 +87,10 @@ async fn one_and_fifty_elements_are_taken_and_a_null_any_of_is_not_sent() {
     ] {
         let logseq = mock_logseq(vec![graph()]).await;
         find_pages::call(&client(&logseq), true, &Snapshots::new(1), arguments(args.clone())).await.unwrap_or_else(|error| panic!("{args}: {error}"));
+
+        let logseq = mock_logseq(vec![json!([])]).await;
+        find_blocks::call(&client(&logseq), true, NOW, &Snapshots::new(1), arguments(args.clone())).await.unwrap_or_else(|error| panic!("{args}: {error}"));
+        assert!(!methods(&logseq).is_empty(), "{args}");
     }
 }
 
