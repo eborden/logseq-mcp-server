@@ -588,7 +588,8 @@ describe('startInstance', () => {
   });
 
   // The instance may run one app while the maintainer's LogSeq is the other, with another bundle id.
-  it.each(['com.electron.logseq', 'com.logseq.logseq-og'])(
+  // Upstream LogSeq has two ids: 0.10.x and 2.x.
+  it.each(['com.electron.logseq', 'com.logseq.logseq', 'com.logseq.logseq-og'])(
     'never activates %s, whichever app the instance runs',
     async bundleId => {
       world.front = { pid: 1111, bundleId };

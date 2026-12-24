@@ -53,14 +53,18 @@ export function newInstanceToken(randomBytes: (size: number) => Uint8Array): str
 export const PRIVATE_FILE_MODE = 0o600;
 
 /**
- * The apps an instance can run: LogSeq and Logseq-OG, the same code under two names. Unless
- * `LOGSEQ_APP` names a bundle, `start` launches the first of these that is installed. Both read
- * `--user-data-dir` and `~/.logseq`, so the isolation in `launchSpec` covers either.
+ * The apps an instance can run: LogSeq and Logseq-OG. Unless `LOGSEQ_APP` names a bundle, `start`
+ * launches the first of these that is installed. The fixture is a Markdown file graph, so it needs
+ * the file version: LogSeq 0.10.x or Logseq-OG. LogSeq 2.x is upstream's database version and
+ * likely can't open the fixture (not tried); with that installed, set `LOGSEQ_APP` to Logseq-OG.
+ *
+ * `bundleIds` are for the focus guard, which must know every LogSeq that may be in front, 2.x
+ * included: 0.10.x is `com.electron.logseq` and 2.x is `com.logseq.logseq`.
  */
-export const LOGSEQ_APPS = [
-  { bundle: '/Applications/Logseq.app', executable: 'Logseq', bundleId: 'com.electron.logseq' },
-  { bundle: '/Applications/Logseq-OG.app', executable: 'Logseq-OG', bundleId: 'com.logseq.logseq-og' },
-] as const;
+export const LOGSEQ_APPS: readonly { bundle: string; executable: string; bundleIds: readonly string[] }[] = [
+  { bundle: '/Applications/Logseq.app', executable: 'Logseq', bundleIds: ['com.electron.logseq', 'com.logseq.logseq'] },
+  { bundle: '/Applications/Logseq-OG.app', executable: 'Logseq-OG', bundleIds: ['com.logseq.logseq-og'] },
+];
 
 /** How long `start` waits for the API and the graph, and how often it asks. */
 export const READY_TIMEOUT_MS = 90_000;
@@ -322,7 +326,7 @@ export function parseFrontApp(info: string): FrontApp | undefined {
  * it leaves them there. Best effort, so a failure here never fails `start`.
  *
  * It does nothing when the app in front at launch is a LogSeq: it has the instance's own bundle id
- * or one of LOGSEQ_APPS', which makes it the maintainer's own, of the same kind as the instance or
+ * or one in LOGSEQ_APPS, which makes it the maintainer's own, of the same kind as the instance or
  * the other one. `open -b` resolves a bundle id through LaunchServices, which could pick the
  * instance again or that real LogSeq, and it sends a running app a reopen event that Electron
  * answers by showing or creating a window. The guard never sends their LogSeq anything.
@@ -331,7 +335,7 @@ export function focusGuard(previous: FrontApp | undefined, instancePid: number, 
   return {
     async tick(): Promise<void> {
       if (previous === undefined || previous.pid === instancePid) return;
-      if (LOGSEQ_APPS.some(app => app.bundleId === previous.bundleId)) return;
+      if (LOGSEQ_APPS.some(app => app.bundleIds.includes(previous.bundleId))) return;
       try {
         const front = await deps.frontmostApp();
         // Only an app that is still running: `open -b` would launch one that quit during startup.
