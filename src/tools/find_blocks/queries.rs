@@ -4,7 +4,7 @@
 
 use crate::edn::{BlockUuid, DatalogInput, DayBound, PageId, Query, ground_ids, ground_uuids};
 use crate::escape::escape_regex;
-use crate::property::PropertyFilter;
+use crate::property::{COMMAS, PropertyFilter, Wanted, can_be_an_item};
 
 use crate::period::Period;
 
@@ -35,6 +35,11 @@ pub struct Match<'a> {
 ///   string input read as EDN, matches nothing, constraint 1). `?v` is a scalar or a set, and LogSeq has no `string?`
 ///   or `coll?`, so one `or-join` covers both: `(str ?v)` equals the value, or the set contains it. `[?b :block/page]`
 ///   keeps blocks only, since a page carries its own `:block/properties` too.
+/// - `property` with `any_of` (#836): the strings are one collection input, so a block matches when one of them does,
+///   and is one row however many do. `(= ?s ?v)` is true for a text and false for a set, which is how the two are
+///   told apart without `string?`: `contains?` runs on non-text values only (on a text it answers true for a string
+///   that reads as a number), and the comma-item pattern ([`item_pattern`]) on text only (on the `#{...}` text of a set
+///   it could match inside one page name). The `value` clause above is as it was recorded.
 /// - `period`: the blocks on the journal pages whose `:block/journal-day` falls in the span, both ends included, the
 ///   bounds bound as typed [`DayBound`]s. `[?page :block/name]` is required, or the blocks LogSeq creates in the app
 ///   on a journal page (which carry `:block/journal-day` too) match as pages (#140).
@@ -68,19 +73,42 @@ pub fn find_blocks(wanted: &Match<'_>) -> Query {
         clauses.push("[?b :block/page]".to_owned());
     }
     if let Some(filter) = wanted.property {
-        declared.push_str(" ?key ?value");
+        declared.push_str(" ?key");
         inputs.push(DatalogInput::Str(filter.key.as_str().to_owned()));
-        inputs.push(DatalogInput::Str(filter.value.clone()));
-        clauses.push(
+        let value_test = match &filter.wanted {
+            Wanted::Value(value) => {
+                declared.push_str(" ?value");
+                inputs.push(DatalogInput::Str(value.clone()));
+                "(or-join [?v ?value] \
+                 (and [(str ?v) ?s] [(= ?s ?value)]) \
+                 [(contains? ?v ?value)])"
+                    .to_owned()
+            }
+            Wanted::AnyOf(elements) => {
+                declared.push_str(" [?value ...]");
+                inputs.push(DatalogInput::Strs(elements.clone()));
+                let (join, items) = match item_pattern(elements) {
+                    Some(pattern) => {
+                        declared.push_str(" ?items");
+                        inputs.push(DatalogInput::Str(pattern));
+                        ("?v ?value ?items", " (and [(str ?v) ?s] [(= ?s ?v)] [(re-pattern ?items) ?re] [(re-find ?re ?v)])")
+                    }
+                    None => ("?v ?value", ""),
+                };
+                format!(
+                    "(or-join [{join}] \
+                     (and [(str ?v) ?s] [(= ?s ?value)]) \
+                     (and [(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)]){items})"
+                )
+            }
+        };
+        clauses.push(format!(
             "[?b :block/properties ?props] \
              [?b :block/page] \
              [(keyword ?key) ?kw] \
              [(get ?props ?kw) ?v] \
-             (or-join [?v ?value] \
-             (and [(str ?v) ?s] [(= ?s ?value)]) \
-             [(contains? ?v ?value)])"
-                .to_owned(),
-        );
+             {value_test}"
+        ));
     }
     if let Some(text) = wanted.text {
         declared.push_str(" ?pattern");
@@ -91,6 +119,16 @@ pub fn find_blocks(wanted: &Match<'_>) -> Query {
         text: format!("[:find (pull ?b [* {{:block/page [:db/id :block/name :block/original-name]}}]) :in {declared} :where {}]", clauses.join(" ")),
         inputs,
     }
+}
+
+/// The pattern that finds one of `elements` as an item of comma-separated text, each escaped so it is literal: the
+/// item sits at the start of the text or after a comma, and ends at a comma or at the end, with white space (`\s`)
+/// around it. The look-ahead at the start leaves a text in double quotes unsplit. `None` when no element can be an item
+/// ([`can_be_an_item`]), so the query has no such branch.
+fn item_pattern(elements: &[String]) -> Option<String> {
+    let items: Vec<String> = elements.iter().filter(|element| can_be_an_item(element)).map(|element| escape_regex(element)).collect();
+    let commas: String = COMMAS.iter().collect();
+    (!items.is_empty()).then(|| format!(r#"^(?!"[\s\S]*"$)(?:[\s\S]*?[{commas}])?\s*(?:{})\s*(?:[{commas}]|$)"#, items.join("|")))
 }
 
 /// The blocks with these uuids, in the shape [`find_blocks`] answers (each with its page's id, name and original name nested). The ranked
@@ -109,7 +147,7 @@ mod tests {
     use crate::property::PropertyKey;
 
     fn property(key: &str, value: &str) -> PropertyFilter {
-        PropertyFilter { key: PropertyKey::parse(key, "property").unwrap(), value: value.to_owned() }
+        PropertyFilter { key: PropertyKey::parse(key, "property").unwrap(), wanted: Wanted::Value(value.to_owned()) }
     }
 
     #[test]
@@ -137,6 +175,42 @@ mod tests {
         assert!(!query.text.contains("created") && !query.text.contains('"'));
         assert!(query.text.contains(":in $ ?key ?value :where [?b :block/properties ?props] [?b :block/page] [(keyword ?key) ?kw] [(get ?props ?kw) ?v]"));
         assert!(query.text.ends_with("(or-join [?v ?value] (and [(str ?v) ?s] [(= ?s ?value)]) [(contains? ?v ?value)])]"));
+    }
+
+    fn any_of(elements: &[&str]) -> PropertyFilter {
+        PropertyFilter {
+            key: PropertyKey::parse("nicknames", "property").unwrap(),
+            wanted: Wanted::AnyOf(elements.iter().map(|element| (*element).to_owned()).collect()),
+        }
+    }
+
+    #[test]
+    fn any_of_is_bound_as_a_collection_with_an_item_pattern_of_its_escaped_elements() {
+        let filter = any_of(&["a.b (c)", "Bobby, Rob", " pad", "Rob"]);
+        let query = find_blocks(&Match { property: Some(&filter), ..Match::default() });
+        assert!(query.text.contains(":in $ ?key [?value ...] ?items :where "), "{}", query.text);
+        assert!(
+            query.text.ends_with(
+                "(or-join [?v ?value ?items] (and [(str ?v) ?s] [(= ?s ?value)]) (and [(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)]) \
+                 (and [(str ?v) ?s] [(= ?s ?v)] [(re-pattern ?items) ?re] [(re-find ?re ?v)]))]"
+            ),
+            "{}",
+            query.text
+        );
+        assert!(!query.text.contains("a.b") && !query.text.contains("Rob"), "no element is part of the text");
+        assert_eq!(query.inputs[1], DatalogInput::Strs(vec!["a.b (c)".into(), "Bobby, Rob".into(), " pad".into(), "Rob".into()]));
+        // the element with a comma and the padded one can only match whole, so they are not in the pattern
+        let DatalogInput::Str(pattern) = &query.inputs[2] else { panic!("a pattern") };
+        assert_eq!(pattern, "^(?!\"[\\s\\S]*\"$)(?:[\\s\\S]*?[,\u{ff0c}])?\\s*(?:a\\.b \\(c\\)|Rob)\\s*(?:[,\u{ff0c}]|$)");
+    }
+
+    #[test]
+    fn any_of_with_no_element_that_could_be_an_item_has_no_item_branch() {
+        let filter = any_of(&["Bobby, Rob"]);
+        let query = find_blocks(&Match { property: Some(&filter), text: Some("x"), ..Match::default() });
+        assert!(query.text.contains(":in $ ?key [?value ...] ?pattern :where "), "{}", query.text);
+        assert!(!query.text.contains("?items"));
+        assert_eq!(query.inputs.len(), 3);
     }
 
     #[test]

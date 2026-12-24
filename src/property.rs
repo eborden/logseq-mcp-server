@@ -5,7 +5,17 @@
 //! - the key is the one LogSeq stores (`created-at`) or its camelCase spelling (`createdAt`, which is how the
 //!   Editor API sends it), whatever the case, with `_` read as `-`;
 //! - the value is an exact string, and a number or boolean is the text JavaScript writes for it (`3`, `true`);
-//! - a multi-value property (a set) matches when any one of its values equals the value.
+//! - a multi-value property (a set) matches when any one of its values equals the value;
+//! - `any_of` (in place of `value`) is a list of strings, of which one is enough. An element matches as a `value`
+//!   does, or, when the stored value is text, when it equals one of that text's comma items (#836): the text split on
+//!   `,` and the full-width `\u{ff0c}`, each item trimmed, blank ones dropped, as LogSeq's `sep-by-comma` does it
+//!   (LogSeq itself splits only the keys `config.edn` lists). Item equality is exact and case-sensitive, and a text
+//!   in double quotes is never split. A set's elements are never split, since a page name can hold a comma.
+//!
+//! "Does one element match this stored value" is one function ([`element_matches`], and in `find_blocks`' query one
+//! pattern), and "any" is a step over it, so an `all_of` would be another step over the same two.
+
+use std::collections::HashSet;
 
 use crate::args::Scalar;
 use crate::errors::InvalidParameter;
@@ -64,36 +74,107 @@ impl PropertyKey {
     }
 }
 
-/// The property filter, checked: a key LogSeq can store and the value as the text it is matched by.
+/// The most strings `any_of` takes, as `names` takes names.
+pub const MAX_ANY_OF: usize = 50;
+
+/// The two characters that separate the items of a comma list: the comma and the full-width comma.
+pub(crate) const COMMAS: [char; 2] = [',', '\u{ff0c}'];
+
+/// What the property must hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted {
+    /// `value`: the text it is matched by
+    Value(String),
+    /// `any_of`: the strings as the caller sent them, at least one
+    AnyOf(Vec<String>),
+}
+
+/// The property filter, checked: a key LogSeq can store and what it must hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyFilter {
     pub key: PropertyKey,
-    pub value: String,
+    pub wanted: Wanted,
 }
 
-/// `property` and `value` go together. Both or neither is a filter; one alone is refused before any LogSeq call,
-/// naming the one that is missing. A key LogSeq can't store is refused the same way (the arguments are checked in the
-/// order the schema lists them, so a bad `property` is reported before a missing `value`).
-pub fn property_filter(property: Option<&str>, value: Option<&Scalar>) -> Result<Option<PropertyFilter>, InvalidParameter> {
-    match (property, value) {
-        (None, None) => Ok(None),
-        (Some(property), Some(value)) => Ok(Some(PropertyFilter { key: PropertyKey::parse(property, "property")?, value: value.to_js_string() })),
-        (Some(property), None) => {
-            PropertyKey::parse(property, "property")?;
-            Err(InvalidParameter {
-                param: "value".to_owned(),
-                value: "missing".to_owned(),
-                expected: "the value to match (property and value go together)".to_owned(),
-                example: Some("value: \"active\"".to_owned()),
-            })
+impl PropertyFilter {
+    /// Whether `properties`, those of one page as the Editor API sends them, pass the filter. `None` when they don't.
+    /// When they do, the elements of `any_of` that match, as sent, in request order and each distinct string once;
+    /// for a `value` filter the list is empty.
+    pub(crate) fn matched(&self, properties: Option<&Properties>) -> Option<Vec<String>> {
+        let holds = |test: &dyn Fn(&PropertyValue) -> bool| {
+            properties.is_some_and(|properties| properties.0.iter().any(|(name, value)| self.key.names(name) && test(value)))
+        };
+        match &self.wanted {
+            Wanted::Value(wanted) => holds(&|value| value_matches(value, wanted)).then(Vec::new),
+            Wanted::AnyOf(elements) => {
+                let mut seen = HashSet::new();
+                let matched: Vec<String> = elements
+                    .iter()
+                    .filter(|element| seen.insert(element.as_str()) && holds(&|value| element_matches(value, element)))
+                    .cloned()
+                    .collect();
+                (!matched.is_empty()).then_some(matched)
+            }
         }
-        (None, Some(_)) => Err(InvalidParameter {
-            param: "property".to_owned(),
-            value: "missing".to_owned(),
-            expected: "the property to match value against (property and value go together)".to_owned(),
-            example: Some("property: \"status\"".to_owned()),
-        }),
     }
+}
+
+/// `property` takes exactly one of `value` and `any_of`, and neither goes without it. Anything else is refused before
+/// any LogSeq call, naming the parameter at fault. A key LogSeq can't store is refused the same way, ahead of the
+/// pairing (the arguments are checked in the order the schema lists them).
+pub fn property_filter(property: Option<&str>, value: Option<&Scalar>, any_of: Option<&[String]>) -> Result<Option<PropertyFilter>, InvalidParameter> {
+    let refuse = |param: &str, sent: &str, expected: &str, example: &str| InvalidParameter {
+        param: param.to_owned(),
+        value: sent.to_owned(),
+        expected: expected.to_owned(),
+        example: Some(example.to_owned()),
+    };
+    let Some(property) = property else {
+        let expected = match (value, any_of) {
+            (None, None) => return Ok(None),
+            (_, Some(_)) => "the property to match any_of against",
+            (Some(_), None) => "the property to match value against (property and value go together)",
+        };
+        return Err(refuse("property", "missing", expected, "property: \"status\""));
+    };
+    let key = PropertyKey::parse(property, "property")?;
+    let wanted = match (value, any_of) {
+        (Some(value), None) => Wanted::Value(value.to_js_string()),
+        (None, Some(elements)) => Wanted::AnyOf(elements.to_vec()),
+        (Some(_), Some(_)) => return Err(refuse("any_of", "sent with value", "value or any_of, not both", "any_of: [\"Alice\", \"Bob\"]")),
+        (None, None) => {
+            return Err(refuse("value", "missing", "the value to match: value or any_of (property takes exactly one of them)", "value: \"active\""));
+        }
+    };
+    Ok(Some(PropertyFilter { key, wanted }))
+}
+
+/// White space as JavaScript's `\s` has it, which is what the query's pattern and LogSeq's own trim of an item use:
+/// Rust's set with the byte-order mark (U+FEFF) added and NEL (U+0085) left out.
+fn is_js_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// Whether `element` could be a comma item at all: it holds neither comma and has no white space at either end.
+/// Any other element can only match a whole value.
+pub(crate) fn can_be_an_item(element: &str) -> bool {
+    !element.is_empty() && !element.contains(COMMAS) && element.trim_matches(is_js_space) == element
+}
+
+/// A text in double quotes is stored as written and never split.
+fn is_quoted(text: &str) -> bool {
+    text.len() >= 2 && text.starts_with('"') && text.ends_with('"')
+}
+
+/// Whether one element of `any_of` matches a stored value: as a `value` does, or as a comma item of a text.
+pub(crate) fn element_matches(value: &PropertyValue, element: &str) -> bool {
+    value_matches(value, element)
+        || match value {
+            PropertyValue::Text(text) => {
+                !is_quoted(text) && can_be_an_item(element) && text.split(COMMAS).any(|item| item.trim_matches(is_js_space) == element)
+            }
+            PropertyValue::Number(_) | PropertyValue::Flag(_) | PropertyValue::Set(_) | PropertyValue::Other => false,
+        }
 }
 
 /// The key as LogSeq stores it: kebab-case, lowercase, `_` as `-`.
@@ -132,11 +213,6 @@ pub(crate) fn value_matches(value: &PropertyValue, wanted: &str) -> bool {
         PropertyValue::Set(items) => items.iter().any(|item| item == wanted),
         PropertyValue::Other => false,
     }
-}
-
-/// Whether `properties`, those of one page as the Editor API sends them, hold `key` with a value that matches `wanted`.
-pub(crate) fn has_property(properties: &Properties, key: &PropertyKey, wanted: &str) -> bool {
-    properties.0.iter().any(|(name, value)| key.names(name) && value_matches(value, wanted))
 }
 
 #[cfg(test)]
@@ -218,17 +294,83 @@ mod tests {
         assert!(!value_matches(&PropertyValue::Other, ""));
     }
 
+    fn filter(property: &str, value: Option<&str>, any_of: Option<&[&str]>) -> Result<Option<PropertyFilter>, InvalidParameter> {
+        let any_of: Option<Vec<String>> = any_of.map(|elements| elements.iter().map(|element| (*element).to_owned()).collect());
+        property_filter(Some(property), value.map(|value| Scalar::Text(value.to_owned())).as_ref(), any_of.as_deref())
+    }
+
+    fn matched(stored: PropertyValue, any_of: &[&str]) -> Option<Vec<String>> {
+        let filter = filter("nicknames", None, Some(any_of)).unwrap().unwrap();
+        filter.matched(Some(&Properties(vec![("nicknames".to_owned(), stored)])))
+    }
+
+    fn text(text: &str) -> PropertyValue {
+        PropertyValue::Text(text.to_owned())
+    }
+
     #[test]
     fn a_page_has_a_property_when_one_of_its_keys_names_it_and_the_value_matches() {
         let properties = Properties(vec![
-            ("type".to_owned(), PropertyValue::Text("project".to_owned())),
+            ("type".to_owned(), text("project")),
             ("createdBy".to_owned(), PropertyValue::Set(vec!["Alice".to_owned()])),
         ]);
-        let key = |name: &str| PropertyKey::parse(name, "property").unwrap();
-        assert!(has_property(&properties, &key("type"), "project"));
-        assert!(has_property(&properties, &key("created-by"), "Alice"));
-        assert!(!has_property(&properties, &key("created-by"), "Bob"));
-        assert!(!has_property(&properties, &key("status"), "project"));
-        assert!(!has_property(&Properties::default(), &key("type"), "project"));
+        let has = |name: &str, value: &str| filter(name, Some(value), None).unwrap().unwrap().matched(Some(&properties));
+        assert_eq!(has("type", "project"), Some(vec![]), "a value filter lists no elements");
+        assert_eq!(has("created-by", "Alice"), Some(vec![]));
+        assert_eq!(has("created-by", "Bob"), None);
+        assert_eq!(has("status", "project"), None);
+        assert_eq!(filter("type", Some("project"), None).unwrap().unwrap().matched(None), None);
+    }
+
+    #[test]
+    fn an_element_matches_a_whole_value_or_one_comma_item_of_a_text() {
+        let yes = |stored: &str, element: &str| element_matches(&text(stored), element);
+        assert!(yes("Bobby, Rob", "Rob") && yes("Bobby, Rob", "Bobby") && yes("Bobby, Rob", "Bobby, Rob"));
+        assert!(!yes("Rob, Bobby", "Bobby, Rob"), "a comma element never matches items");
+        assert!(!yes("Al, Bobby, Rob", "Bobby, Rob"), "nor a run of them");
+        assert!(yes("Bobby\u{ff0c} Rob", "Rob"), "the full-width comma separates too");
+        assert!(!yes("Bobby, Rob", "rob") && !yes("Bobby, Rob", "Ro"), "exact, case included");
+        assert!(!yes("\"Bobby, Rob\"", "Rob"), "a quoted value is not split");
+        assert!(yes("\"Bobby, Rob\"", "\"Bobby, Rob\""), "but it matches whole");
+        assert!(yes("\"open, Rob", "Rob") && yes("Rob, shut\"", "Rob"), "one quote does not quote a value");
+        // blank items are dropped, and no element is blank
+        assert!(yes("a,,b,", "a") && yes("a,,b,", "b") && !yes("a,,b,", "") && !yes("a, ,b", " "));
+        // an element with white space at an end can only be a whole value
+        assert!(!yes("Bobby,  Rob", " Rob") && yes(" Rob", " Rob"));
+        // the white space is JavaScript's: a byte-order mark is trimmed, NEL is not
+        assert!(yes("a,\u{feff}b\u{feff}", "b") && !yes("a,\u{85}b", "b") && yes("a,\u{85}b", "\u{85}b"));
+        assert!(yes("1,000", "1") && yes("1,000", "000"));
+        // a set's elements are never split, and numbers and booleans match as text only
+        let set = PropertyValue::Set(vec!["Jan 15th, 2025".to_owned()]);
+        assert!(!element_matches(&set, "2025") && element_matches(&set, "Jan 15th, 2025"));
+        assert!(element_matches(&PropertyValue::Number(1.0), "1") && element_matches(&PropertyValue::Flag(true), "true"));
+        assert!(!element_matches(&PropertyValue::Other, "x"));
+    }
+
+    #[test]
+    fn matched_lists_the_elements_as_sent_in_request_order_each_distinct_string_once() {
+        let owned = |elements: &[&str]| Some(elements.iter().map(|element| (*element).to_owned()).collect::<Vec<_>>());
+        assert_eq!(matched(text("Bobby, Rob"), &["Rob", "Al", "Bobby, Rob", "Rob", "Bobby"]), owned(&["Rob", "Bobby, Rob", "Bobby"]));
+        assert_eq!(matched(text("Al, Bobby"), &["Bobby", "Rob"]), owned(&["Bobby"]));
+        assert_eq!(matched(text("Rob, Bobby"), &["Bobby", "Rob"]), owned(&["Bobby", "Rob"]));
+        assert_eq!(matched(text("Bobby, Rob"), &["rob", "Ro"]), None);
+        let set = PropertyValue::Set(vec!["Alice".to_owned(), "Bob".to_owned()]);
+        assert_eq!(matched(set, &["Carol", "Bob"]), owned(&["Bob"]));
+    }
+
+    #[test]
+    fn property_takes_exactly_one_of_value_and_any_of_and_each_refusal_names_the_parameter() {
+        let param = |property: Option<&str>, value: Option<&str>, any_of: Option<&[String]>| {
+            property_filter(property, value.map(|value| Scalar::Text(value.to_owned())).as_ref(), any_of).unwrap_err().param
+        };
+        let elements = vec!["a".to_owned()];
+        assert_eq!(param(Some("status"), None, None), "value");
+        assert_eq!(param(Some("status"), Some("x"), Some(&elements)), "any_of");
+        assert_eq!(param(None, None, Some(&elements)), "property");
+        assert_eq!(param(None, Some("x"), Some(&elements)), "property");
+        assert_eq!(param(None, Some("x"), None), "property");
+        // a bad key is reported ahead of the pairing
+        assert_eq!(param(Some("a b"), Some("x"), Some(&elements)), "property");
+        assert!(property_filter(None, None, None).unwrap().is_none());
     }
 }

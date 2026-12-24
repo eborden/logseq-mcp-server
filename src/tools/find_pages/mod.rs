@@ -46,7 +46,7 @@ use crate::meta::ResultWarning;
 use crate::order;
 use crate::output_format::ListFormat;
 use crate::paging::{Cut, PagedCut, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
-use crate::property::{PropertyFilter, has_property};
+use crate::property::PropertyFilter;
 use crate::resolve::MAX_SUGGESTIONS;
 use crate::snapshots::{Snapshots, resident_weight};
 use crate::tips::{non_empty, tips_value};
@@ -91,12 +91,15 @@ pub struct Args {
     /// Page names or aliases to look up exactly, ignoring case (1 to 50)
     #[schemars(length(min = 1, max = 50))]
     pub names: Option<Vec<String>>,
-    /// Page property to match (letters, digits, "-" and "_"; createdAt and created-at are equivalent). Needs value
+    /// Page property to match (letters, digits, "-" and "_"; createdAt and created-at are equivalent). Needs value or any_of
     pub property: Option<String>,
     /// Exact value of the property. A multi-value property matches if any one value equals it. Needs property
     #[serde(default)]
     #[schemars(with = "Scalar")]
     pub value: Option<Scalar>,
+    /// Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value. Each page lists those as matched
+    #[schemars(length(min = 1, max = 50), inner(length(min = 1)))]
+    pub any_of: Option<Vec<String>>,
     /// Page size: most pages per call (default: 200, max: 1000)
     #[serde(default = "default_limit")]
     pub limit: u64,
@@ -168,6 +171,7 @@ fn stored_arguments(args: &Args) -> Map<String, Value> {
             Scalar::Flag(flag) => json!(flag),
         }),
     );
+    put("any_of", args.any_of.as_ref().map(|elements| json!(elements)));
     put("limit", Some(json!(args.limit.min(MAX_FIND_PAGES_LIMIT))));
     put(
         "format",
@@ -246,13 +250,17 @@ fn narrowed(args: &Args) -> bool {
     args.text.as_deref().and_then(non_empty).is_some() || args.names.is_some() || args.property.is_some()
 }
 
-/// One page of the list (#171). `aliases` holds the other names of the page, in original casing
+/// One page of the list (#171, #836). `aliases` holds the other names of the page, in original casing
 /// and name order, and is left out when there are none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListedPage {
     pub name: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// With `any_of`, the elements that match this page's property, as sent, in request order (never empty there, and
+    /// left out without `any_of`). Built with the list, so a snapshot keeps it and the budget counts it
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<String>,
 }
 
 /// How one requested name came out. `page` is the page it names, in the page's own casing (the page that
@@ -387,9 +395,9 @@ fn nest_aliases<'a>(pages: &[&'a ListedEntity]) -> Vec<Entry<'a>> {
     entries
 }
 
-/// `property` and `value` go together ([`crate::property::property_filter`]).
+/// `property` takes `value` or `any_of` ([`crate::property::property_filter`]).
 fn property_filter(args: &Args) -> Result<Option<PropertyFilter>, InvalidParameter> {
-    crate::property::property_filter(args.property.as_deref(), args.value.as_ref())
+    crate::property::property_filter(args.property.as_deref(), args.value.as_ref(), args.any_of.as_deref())
 }
 
 /// Which entries each requested name names, and how each name came out. A name matches an entry when it equals the
@@ -437,7 +445,7 @@ fn answer_names(names: &[String], entries: &[Entry<'_>], pages: &[&ListedEntity]
 
 /// Non-journal pages in name order, at most `limit` of them (#61). Each page carries its aliases, which use no
 /// `limit` slots (#171). `text` matches the page's name or any alias, and returns the page with all its aliases.
-/// `names` keeps the pages one of the names finds, and `property` with `value` the pages that have the property; all
+/// `names` keeps the pages one of the names finds, and `property` with `value` or `any_of` the pages that have the property; all
 /// three AND together. `total` counts every matching page, whatever `limit` is. When pages remain after the ones
 /// returned, a `pages_truncated` warning says so and offers the raise of `limit` that is the one way on without a
 /// cursor: the library function reads the first page only and keeps no snapshot, so it carries no `nextCursor`.
@@ -656,24 +664,31 @@ async fn listing_of(client: &LogseqClient, args: &Args, property: Option<&Proper
         text.as_ref().is_none_or(|lower| {
             entry.page.name.to_lowercase().contains(lower) || entry.aliases.iter().any(|alias| alias.name.to_lowercase().contains(lower))
         }) && named.as_ref().is_none_or(|found| found.contains(&at))
-            && property
-                .is_none_or(|filter| entry.page.properties.as_ref().is_some_and(|properties| has_property(properties, &filter.key, &filter.value)))
     });
 
-    let keys = entries.iter().map(|entry| entry.page.name.clone()).collect();
-    let pages = entries
+    // The property is matched last, and what matched it is listed with the page
+    let (keys, pages) = entries
         .iter()
-        .map(|entry| ListedPage {
-            name: entry.page.display_name.clone(),
-            aliases: entry.aliases.iter().map(|alias| alias.display_name.clone()).collect(),
+        .filter_map(|entry| {
+            let matched = match property {
+                Some(filter) => filter.matched(entry.page.properties.as_ref())?,
+                None => Vec::new(),
+            };
+            let page = ListedPage {
+                name: entry.page.display_name.clone(),
+                aliases: entry.aliases.iter().map(|alias| alias.display_name.clone()).collect(),
+                matched,
+            };
+            Some((entry.page.name.clone(), page))
         })
-        .collect();
+        .unzip();
     Ok(Listing { names, unavailable: None, pages, keys })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::property::Wanted;
     use crate::tool::testing::{keys, meaning, schema_of};
     use crate::wire::{Properties, PropertyValue};
     use serde_json::json;
@@ -843,13 +858,13 @@ mod tests {
     #[test]
     fn property_and_value_go_together_and_a_missing_half_is_named_before_any_call() {
         let both = property_filter(&args_with(json!({"property": "createdBy", "value": "Alice"}))).unwrap().unwrap();
-        assert_eq!((both.key.as_str(), both.value.as_str()), ("created-by", "Alice"));
+        assert_eq!((both.key.as_str(), &both.wanted), ("created-by", &Wanted::Value("Alice".into())));
         let number = property_filter(&args_with(json!({"property": "effort", "value": 3}))).unwrap().unwrap();
-        assert_eq!(number.value, "3", "a number is matched as the text JavaScript writes");
+        assert_eq!(number.wanted, Wanted::Value("3".into()), "a number is matched as the text JavaScript writes");
         assert!(property_filter(&args_with(json!({}))).unwrap().is_none());
         assert_eq!(
             property_filter(&args_with(json!({"property": "status"}))).err().unwrap().to_string(),
-            "Invalid parameter 'value': missing\n\nExpected: the value to match (property and value go together)\nExample: value: \"active\""
+            "Invalid parameter 'value': missing\n\nExpected: the value to match: value or any_of (property takes exactly one of them)\nExample: value: \"active\""
         );
         assert_eq!(
             property_filter(&args_with(json!({"value": "active"}))).err().unwrap().to_string(),
@@ -876,8 +891,8 @@ mod tests {
     fn a_page_with_the_property_is_a_page_with_a_file_that_carries_it() {
         let atlas = with_properties(entity(1, "Project Atlas", true, &[]), &[("status", text("active"))]);
         let stub = entity(2, "Atlas", false, &[]);
-        let filter = PropertyFilter { key: crate::property::PropertyKey::parse("status", "property").unwrap(), value: "active".to_owned() };
-        let has = |page: &ListedEntity| page.properties.as_ref().is_some_and(|properties| has_property(properties, &filter.key, &filter.value));
+        let filter = PropertyFilter { key: crate::property::PropertyKey::parse("status", "property").unwrap(), wanted: Wanted::Value("active".to_owned()) };
+        let has = |page: &ListedEntity| filter.matched(page.properties.as_ref()).is_some();
         assert!(has(&atlas));
         assert!(!has(&stub), "a page with no properties has none");
     }
@@ -898,7 +913,7 @@ mod tests {
     /// A list of pages with these names, in the order given, with no aliases.
     fn listing_of_names(names: impl IntoIterator<Item = String>) -> Listing {
         let names: Vec<String> = names.into_iter().collect();
-        Listing { names: None, unavailable: None, keys: names.iter().map(|name| key_of(name)).collect(), pages: names.into_iter().map(|name| ListedPage { name, aliases: Vec::new() }).collect() }
+        Listing { names: None, unavailable: None, keys: names.iter().map(|name| key_of(name)).collect(), pages: names.into_iter().map(|name| ListedPage { name, aliases: Vec::new(), matched: Vec::new() }).collect() }
     }
 
     /// A list of `count` pages whose names are `length` characters long, in name order.
@@ -1145,7 +1160,7 @@ mod tests {
     fn the_names_the_total_and_the_warning_come_before_the_pages() {
         let plain = FindPagesResult {
             names: None,
-            pages: vec![ListedPage { name: "Alice".into(), aliases: vec!["Al".into()] }, ListedPage { name: "Bob".into(), aliases: vec![] }],
+            pages: vec![ListedPage { name: "Alice".into(), aliases: vec!["Al".into()], matched: vec![] }, ListedPage { name: "Bob".into(), aliases: vec![], matched: vec![] }],
             total: 2,
             warnings: vec![],
             next_cursor: None,
@@ -1171,7 +1186,7 @@ mod tests {
         // the server's reading of the names comes first, as the echo of the request does (BR-0013)
         let named = FindPagesResult {
             names: Some(vec![NameAnswer { name: "bob".into(), page: Some("Bob".into()), candidates: vec![], candidate_count: None, suggestions: vec![] }]),
-            pages: vec![ListedPage { name: "Bob".into(), aliases: vec![] }],
+            pages: vec![ListedPage { name: "Bob".into(), aliases: vec![], matched: vec![] }],
             total: 1,
             warnings: vec![],
             next_cursor: None,
@@ -1258,8 +1273,9 @@ mod tests {
             "properties": {
                 "text": {"type": "string", "description": "Filter pages whose name or alias contains this text (case-insensitive)"},
                 "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50, "description": "Page names or aliases to look up exactly, ignoring case (1 to 50)"},
-                "property": {"type": "string", "description": "Page property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value"},
+                "property": {"type": "string", "description": "Page property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value or any_of"},
                 "value": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}], "description": "Exact value of the property. A multi-value property matches if any one value equals it. Needs property"},
+                "any_of": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 50, "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value. Each page lists those as matched"},
                 "limit": {"type": "integer", "minimum": 0, "default": 200, "description": "Page size: most pages per call (default: 200, max: 1000)"},
                 "format": {"type": "string", "enum": ["json", "toon"], "description": "json (default), or toon text: a list's keys once, not on every row"},
                 "cursor": {"type": "string", "description": crate::tool::CURSOR_DESCRIPTION},
@@ -1294,7 +1310,7 @@ mod tests {
     #[test]
     fn the_arguments_read_as_the_schema_defaults_say() {
         let defaults = parse_args::<Args>(None).unwrap();
-        assert_eq!(defaults, Args { text: None, names: None, property: None, value: None, limit: 200, format: None, cursor: None });
+        assert_eq!(defaults, Args { text: None, names: None, property: None, value: None, any_of: None, limit: 200, format: None, cursor: None });
         assert_eq!(serde_json::from_value::<Args>(json!({})).unwrap(), defaults);
         let bad = json!({"limit": 2.5, "cursor": -1});
         assert_eq!(

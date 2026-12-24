@@ -12,6 +12,8 @@ use crate::tips::{Kind, MAX_TIPS, suggest_call, suggest_topic};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Others {
     pub property: bool,
+    /// The property was asked for with `any_of`, not `value`
+    pub any_of: bool,
     pub period: bool,
     /// The search was limited to the blocks on a page
     pub page: bool,
@@ -66,8 +68,10 @@ pub fn find_tips(text: Option<&str>, others: Others, results: &[Value], matches:
 /// are listed in that order, with "and" before the last.
 fn how_the_filters_match(others: Others) -> String {
     let mut notes = Vec::new();
-    if others.property {
-        notes.push("A property value must equal the stored text");
+    if others.any_of {
+        notes.push("An any_of string must equal a property value or one comma item of it");
+    } else if others.property {
+        notes.push("A property value must equal the stored text (any_of also matches comma items)");
     }
     if others.period {
         notes.push("A period covers journal blocks only");
@@ -127,8 +131,8 @@ mod tests {
     #[test]
     fn a_miss_with_no_text_says_how_the_other_filters_match_and_has_no_word_to_suggest() {
         let said = |property: bool, period: bool| find_tips(None, Others { property, period, ..Others::default() }, &[], Some(0));
-        assert_eq!(said(true, true), ["No match. A property value must equal the stored text, and a period covers journal blocks only: loosen a filter."]);
-        assert_eq!(said(true, false), ["No match. A property value must equal the stored text: loosen a filter."]);
+        assert_eq!(said(true, true), ["No match. A property value must equal the stored text (any_of also matches comma items), and a period covers journal blocks only: loosen a filter."]);
+        assert_eq!(said(true, false), ["No match. A property value must equal the stored text (any_of also matches comma items): loosen a filter."]);
         assert_eq!(said(false, true), ["No match. A period covers journal blocks only: loosen a filter."]);
         // a page and links to pages say how they match, after the others, and three notes read as a list
         let pages = Others { page: true, links_to: true, ..Others::default() };
@@ -136,10 +140,15 @@ mod tests {
             find_tips(None, pages, &[], Some(0)),
             ["No match. A page covers the blocks written on it and on its aliases, and a link is a [[link]] or a #tag, not plain words, and every links_to page is needed: loosen a filter."]
         );
-        let three = Others { property: true, period: true, links_to: true, page: false };
+        let three = Others { property: true, period: true, links_to: true, page: false, any_of: false };
         assert_eq!(
             find_tips(None, three, &[], Some(0)),
-            ["No match. A property value must equal the stored text, a period covers journal blocks only, and a link is a [[link]] or a #tag, not plain words, and every links_to page is needed: loosen a filter."]
+            ["No match. A property value must equal the stored text (any_of also matches comma items), a period covers journal blocks only, and a link is a [[link]] or a #tag, not plain words, and every links_to page is needed: loosen a filter."]
+        );
+        let any = Others { property: true, any_of: true, ..Others::default() };
+        assert_eq!(
+            find_tips(None, any, &[], Some(0)),
+            ["No match. An any_of string must equal a property value or one comma item of it: loosen a filter."]
         );
         // matches that a cursor read past are no miss
         assert!(find_tips(None, Others::default(), &[], Some(4)).is_empty());

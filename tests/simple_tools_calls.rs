@@ -75,7 +75,7 @@ fn methods(logseq: &MockLogseq) -> Vec<String> {
 }
 
 fn find_args(text: Option<&str>, limit: u64) -> find_pages::Args {
-    find_pages::Args { text: text.map(str::to_owned), names: None, property: None, value: None, limit, format: None, cursor: None }
+    find_pages::Args { text: text.map(str::to_owned), names: None, property: None, value: None, any_of: None, limit, format: None, cursor: None }
 }
 
 /// The filters of a search for `text` alone.
@@ -335,7 +335,7 @@ async fn a_null_answer_to_a_property_search_is_written_as_an_empty_list_and_a_wa
     assert_eq!(content[0]["text"], "[]");
     assert_eq!(
         content[1]["text"],
-        r#"{"meta":{"hasMore":false,"warnings":[],"totals":{"matches":0},"tips":["No match. A property value must equal the stored text: loosen a filter."]}}"#
+        r#"{"meta":{"hasMore":false,"warnings":[],"totals":{"matches":0},"tips":["No match. A property value must equal the stored text (any_of also matches comma items): loosen a filter."]}}"#
     );
 }
 

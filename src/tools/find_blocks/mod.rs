@@ -1,5 +1,6 @@
 //! `logseq_find_blocks`: the blocks that match every filter given, newest first. `text` is a case-insensitive,
-//! literal substring of the block's content, `property` with `value` an exact property value, and a period
+//! literal substring of the block's content, `property` with `value` an exact property value (or with `any_of`, one of
+//! several strings, comma items included, `crate::property`), and a period
 //! (`start_date` with `end_date`, `last_n` or `preset`) limits the search to the blocks on the journal pages of those
 //! days (#491; the two tools it replaces, `search_blocks` and `query_by_property`, each had one of the first two).
 //! `page` limits it to the blocks on one page and `links_to` to the blocks that link to every one of 1 to 5 pages,
@@ -51,7 +52,7 @@ use crate::meta::{ResultMeta, ResultWarning};
 use crate::pages_by_ids::pages_by_ids;
 use crate::paging::{Cut, PagedCut, STALE_CODE, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::period::{Period, Selection, resolve_period};
-use crate::property::{PropertyFilter, property_filter};
+use crate::property::{PropertyFilter, Wanted, property_filter};
 use crate::resolve::RETRY_ADVICE;
 use crate::semantic::search::SemanticSearch;
 use crate::slim::{DEFAULT_SLIM_RESULTS, extract_page_refs, extract_tags, to_slim_block, to_slim_page};
@@ -91,7 +92,7 @@ fn default_slim_results() -> bool {
 }
 
 /// The finder's arguments. Unknown fields are ignored, as in every tool (see `input_schema`). That one filter at
-/// least is given, and that `property` and `value` go together, is checked by [`Filters::parse`] before any call.
+/// least is given, and that `property` takes `value` or `any_of`, is checked by [`Filters::parse`] before any call.
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
 pub struct Args {
     /// Text to find in block content (case-insensitive, literal)
@@ -103,12 +104,15 @@ pub struct Args {
     /// Only blocks that link to every one of these pages, under any of their names: [[x]], #x and #[[x]] count, plain text does not (1 to 5 page names, aliases or ISO dates)
     #[schemars(length(min = 1, max = 5))]
     pub links_to: Option<Vec<String>>,
-    /// Block property to match (letters, digits, "-" and "_"; createdAt and created-at are equivalent). Needs value
+    /// Block property to match (letters, digits, "-" and "_"; createdAt and created-at are equivalent). Needs value or any_of
     pub property: Option<String>,
     /// Exact value of the property. A multi-value property matches if any one value equals it. Needs property
     #[serde(default)]
     #[schemars(with = "Scalar")]
     pub value: Option<Scalar>,
+    /// Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value
+    #[schemars(length(min = 1, max = 50), inner(length(min = 1)))]
+    pub any_of: Option<Vec<String>>,
     /// Start date in YYYYMMDD format (e.g., 20251115). Needs end_date
     #[schemars(with = "Option<f64>")]
     pub start_date: Option<YyyyMmDd>,
@@ -161,7 +165,7 @@ impl Filters {
     pub fn from_args(args: &Args, today: CalendarDate) -> Result<Filters, InvalidParameter> {
         check_names(args.page.as_deref(), args.links_to.as_deref())?;
         check_text_or_query(args.text.as_deref(), args.query.as_deref())?;
-        let property = property_filter(args.property.as_deref(), args.value.as_ref())?;
+        let property = property_filter(args.property.as_deref(), args.value.as_ref(), args.any_of.as_deref())?;
         let selection = Selection {
             start_date: args.start_date.map(|day| day.0),
             end_date: args.end_date.map(|day| day.0),
@@ -175,7 +179,7 @@ impl Filters {
     /// The filters of a search with no period, from the arguments that name them ([`Filters::from_args`] checks the
     /// same things for a call).
     pub fn parse(text: Option<&str>, property: Option<&str>, value: Option<&Scalar>) -> Result<Filters, InvalidParameter> {
-        Filters::assemble(text, None, property_filter(property, value)?, None, false)
+        Filters::assemble(text, None, property_filter(property, value, None)?, None, false)
     }
 
     /// `names_a_page`: the call has a `page` or `links_to`, which are filters of their own (resolved later).
@@ -204,6 +208,7 @@ impl Filters {
     fn others(&self) -> Others {
         Others {
             property: self.property.is_some(),
+            any_of: self.property.as_ref().is_some_and(|filter| matches!(filter.wanted, Wanted::AnyOf(_))),
             period: self.period.is_some(),
             page: self.scope.page.is_some(),
             links_to: !self.scope.links_to.is_empty(),
@@ -343,6 +348,7 @@ fn stored_arguments(args: &Args, filters: &Filters) -> Map<String, Value> {
             Scalar::Flag(flag) => json!(flag),
         }),
     );
+    put("any_of", args.any_of.as_ref().map(|elements| json!(elements)));
     put("start_date", filters.period.map(|period| json!(period.start)));
     put("end_date", filters.period.map(|period| json!(period.end)));
     // The limit that is read: a larger one is clamped (so the same search with 600 and with 500 has one token)
@@ -476,7 +482,7 @@ pub async fn call_with(
         include_context: args.include_context,
         slim_results: args.slim_results,
         context_missing,
-        others: Others { property: filters.property.is_some(), period: filters.period.is_some(), page: args.page.is_some(), links_to: args.links_to.is_some() },
+        others: Others { property: filters.property.is_some(), any_of: args.any_of.is_some(), period: filters.period.is_some(), page: args.page.is_some(), links_to: args.links_to.is_some() },
         text: listing.searched_text.clone(),
         ranking: listing.ranking.clone(),
         tips_enabled,
@@ -1267,8 +1273,9 @@ mod tests {
                     "maxItems": 5,
                     "description": "Only blocks that link to every one of these pages, under any of their names: [[x]], #x and #[[x]] count, plain text does not (1 to 5 page names, aliases or ISO dates)"
                 },
-                "property": {"type": "string", "description": "Block property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value"},
+                "property": {"type": "string", "description": "Block property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value or any_of"},
                 "value": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}], "description": "Exact value of the property. A multi-value property matches if any one value equals it. Needs property"},
+                "any_of": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 50, "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value"},
                 "start_date": {"type": "number", "description": "Start date in YYYYMMDD format (e.g., 20251115). Needs end_date"},
                 "end_date": {"type": "number", "description": "End date in YYYYMMDD format (e.g., 20251120). Needs start_date"},
                 "last_n": {"type": "integer", "minimum": 1, "description": "Only blocks on journal pages in the last N calendar days, today included (whole number, 1+)"},
@@ -1312,6 +1319,7 @@ mod tests {
                 links_to: None,
                 property: None,
                 value: None,
+                any_of: None,
                 start_date: None,
                 end_date: None,
                 last_n: None,
@@ -1399,9 +1407,9 @@ mod tests {
         assert_eq!((only_text.text.as_deref(), only_text.property.is_none()), (Some("x"), true));
         let only_property = filters(None, Some("createdAt"), Some(Scalar::Text("today".into()))).unwrap();
         let property = only_property.property.unwrap();
-        assert_eq!((only_property.text, property.key.as_str(), property.value.as_str()), (None, "created-at", "today"));
+        assert_eq!((only_property.text, property.key.as_str(), &property.wanted), (None, "created-at", &Wanted::Value("today".into())));
         let both = filters(Some("x"), Some("status"), Some(Scalar::Flag(true))).unwrap();
-        assert_eq!((both.text.as_deref(), both.property.unwrap().value.as_str()), (Some("x"), "true"));
+        assert_eq!((both.text.as_deref(), both.property.unwrap().wanted), (Some("x"), Wanted::Value("true".into())));
         // one alone is refused, naming the one that is missing, and a bad key before a missing value
         assert!(filters(Some("x"), Some("status"), None).unwrap_err().starts_with("Invalid parameter 'value': missing"));
         assert!(filters(Some("x"), None, Some(Scalar::Text("a".into()))).unwrap_err().starts_with("Invalid parameter 'property': missing"));
@@ -1543,6 +1551,7 @@ mod tests {
                 links_to: Some(vec!["Alice".into(), "Bob".into()]),
                 property: Some("status".into()),
                 value: Some(Scalar::Text("doing".into())),
+                any_of: None,
                 start_date: Some(YyyyMmDd(20250310)),
                 end_date: Some(YyyyMmDd(20250312)),
                 last_n: None,
