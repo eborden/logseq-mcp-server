@@ -32,7 +32,7 @@ Date: 2026-12-24
 
 ## Mechanical enforcement
 
-- test: `tests/guards/adr-workflow-guards.test.ts` (exactly one ci.yml job runs `tests/guards`, it has no strategy, its name holds no expression, and its one setup-node step names the major 26; the lockfile root carries the same engines.node, and the floor is vite's lowest supported version in that major)
+- test: `tests/guards/adr-workflow-guards.test.ts` (exactly one ci.yml job runs `tests/guards`, it has no strategy, its name holds no expression, and its one setup-node step names the major `LATEST_LTS_MAJOR` holds; the lockfile root carries the same engines.node, and the floor is vite's lowest supported version in that major)
 - test: `tests/guards/package-metadata.test.ts` (engines.node is exactly >=22.12.0)
-- ci: `.github/workflows/ci.yml` (the tooling job type-checks and runs the guard tests on Node 26 for every pull request and every push to main)
+- ci: `.github/workflows/ci.yml` (the tooling job type-checks and runs the guard tests on the pinned latest LTS major for every pull request and every push to main)
 - reviewer: The Node floor applies to the dev tooling only (the guard tests, the integration suites and the scripts). The server is the Rust binary, which has no Node floor. No test knows which Node major is the latest LTS, so a pull request that moves the pin, or a reviewer who sees a newer LTS, is what keeps it current.
