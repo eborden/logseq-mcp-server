@@ -90,11 +90,22 @@ impl TipsOverride {
 
 impl Env {
     /// Read the process environment. The one place in the crate that does.
+    ///
+    /// A config path that is not valid UTF-8 is refused: read lossily, it would name another file (#806). The
+    /// other variables are read lossily.
     pub fn from_process() -> Result<Env, ConfigError> {
-        let vars: HashMap<String, String> = [CONFIG_PATH_ENV, TIPS_ENV, NOW_ENV, FILE_DIRS_ENV]
-            .into_iter()
-            .filter_map(|key| std::env::var_os(key).map(|value| (key.to_owned(), value.to_string_lossy().into_owned())))
-            .collect();
+        let mut vars = HashMap::new();
+        for key in [CONFIG_PATH_ENV, TIPS_ENV, NOW_ENV, FILE_DIRS_ENV] {
+            let Some(value) = std::env::var_os(key) else { continue };
+            if key == CONFIG_PATH_ENV && value.to_str().is_none() {
+                // {value:?} shows the bad bytes as escapes
+                return Err(ConfigError::Validation {
+                    field: CONFIG_PATH_ENV.to_owned(),
+                    problem: format!("must be valid UTF-8 (got {value:?})"),
+                });
+            }
+            vars.insert(key.to_owned(), value.to_string_lossy().into_owned());
+        }
         // home_dir falls back to the passwd entry when HOME is unset.
         Env::from_vars(&vars, std::env::home_dir().as_deref())
     }
