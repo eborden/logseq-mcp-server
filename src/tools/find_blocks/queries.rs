@@ -33,13 +33,13 @@ pub struct Match<'a> {
 ///   group is one row. Without a page or a period nothing else makes `?b` a block, so `[?b :block/page]` does.
 /// - `property`: `(keyword ?key)` turns the key into the keyword `:block/properties` is indexed by (a string key, or a
 ///   string input read as EDN, matches nothing, constraint 1). `?v` is a scalar or a set, and LogSeq has no `string?`
-///   or `coll?`, so one `or-join` covers both: `(str ?v)` equals the value, or the set contains it. `[?b :block/page]`
-///   keeps blocks only, since a page carries its own `:block/properties` too.
+///   or `coll?`, so one `or-join` covers both: `(str ?v)` equals the value, or the set contains it
+///   ([`ELEMENT_BRANCHES`]). `(= ?s ?v)` is true for a text and false for a set, which is how the two are told apart:
+///   `contains?` runs on non-text values only, since on a text it answers true for a string that reads as a number
+///   (#837). `[?b :block/page]` keeps blocks only, since a page carries its own `:block/properties` too.
 /// - `property` with `any_of` (#836): the strings are one collection input, so a block matches when one of them does,
-///   and is one row however many do. `(= ?s ?v)` is true for a text and false for a set, which is how the two are
-///   told apart without `string?`: `contains?` runs on non-text values only (on a text it answers true for a string
-///   that reads as a number), and the comma-item pattern ([`item_pattern`]) on text only (on the `#{...}` text of a set
-///   it could match inside one page name). The `value` clause above is as it was recorded.
+///   and is one row however many do. It adds the comma-item pattern ([`item_pattern`]), on text only (on the `#{...}`
+///   text of a set it could match inside one page name).
 /// - `period`: the blocks on the journal pages whose `:block/journal-day` falls in the span, both ends included, the
 ///   bounds bound as typed [`DayBound`]s. `[?page :block/name]` is required, or the blocks LogSeq creates in the app
 ///   on a journal page (which carry `:block/journal-day` too) match as pages (#140).
@@ -79,10 +79,7 @@ pub fn find_blocks(wanted: &Match<'_>) -> Query {
             Wanted::Value(value) => {
                 declared.push_str(" ?value");
                 inputs.push(DatalogInput::Str(value.clone()));
-                "(or-join [?v ?value] \
-                 (and [(str ?v) ?s] [(= ?s ?value)]) \
-                 [(contains? ?v ?value)])"
-                    .to_owned()
+                format!("(or-join [?v ?value] {ELEMENT_BRANCHES})")
             }
             Wanted::AnyOf(elements) => {
                 declared.push_str(" [?value ...]");
@@ -95,11 +92,7 @@ pub fn find_blocks(wanted: &Match<'_>) -> Query {
                     }
                     None => ("?v ?value", ""),
                 };
-                format!(
-                    "(or-join [{join}] \
-                     (and [(str ?v) ?s] [(= ?s ?value)]) \
-                     (and [(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)]){items})"
-                )
+                format!("(or-join [{join}] {ELEMENT_BRANCHES}{items})")
             }
         };
         clauses.push(format!(
@@ -120,6 +113,10 @@ pub fn find_blocks(wanted: &Match<'_>) -> Query {
         inputs,
     }
 }
+
+/// The two branches that say one element matches a stored value `?v`: its text is `?value`, or it is not a text and
+/// contains `?value`. A `value` filter and `any_of` share them.
+const ELEMENT_BRANCHES: &str = "(and [(str ?v) ?s] [(= ?s ?value)]) (and [(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)])";
 
 /// The pattern that finds one of `elements` as an item of comma-separated text, each escaped so it is literal: the
 /// item sits at the start of the text or after a comma, and ends at a comma or at the end, with white space (`\s`)
@@ -174,7 +171,8 @@ mod tests {
         assert_eq!(query.inputs, [DatalogInput::Str("created-at".into()), DatalogInput::Str("a \"b\"".into())]);
         assert!(!query.text.contains("created") && !query.text.contains('"'));
         assert!(query.text.contains(":in $ ?key ?value :where [?b :block/properties ?props] [?b :block/page] [(keyword ?key) ?kw] [(get ?props ?kw) ?v]"));
-        assert!(query.text.ends_with("(or-join [?v ?value] (and [(str ?v) ?s] [(= ?s ?value)]) [(contains? ?v ?value)])]"));
+        // `contains?` sits behind the non-text test: on a text it answers true for a value that reads as a number (#837)
+        assert!(query.text.ends_with("(or-join [?v ?value] (and [(str ?v) ?s] [(= ?s ?value)]) (and [(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)]))]"));
     }
 
     fn any_of(elements: &[&str]) -> PropertyFilter {
