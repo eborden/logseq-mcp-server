@@ -296,12 +296,42 @@ pub struct PageRenderOptions<'a> {
     /// Whether the blocks were asked for. A page fetched without them gets a title and properties
     /// only; a fetched page with no blocks says so instead of looking empty.
     pub blocks_fetched: bool,
-    /// Cut the outline here and append `cut_notice`. Unlimited when `None`.
+    /// Cut the page here and append `cut_notice`: the property lines count first, then the outline.
+    /// Unlimited when `None`.
     pub max_chars: Option<usize>,
-    /// Text appended on its own paragraph when the outline was cut
+    /// Text appended on its own paragraph when the page was cut
     pub cut_notice: Option<&'a str>,
     /// Title when the page entity has no name
     pub fallback_title: Option<&'a str>,
+}
+
+/// The property lines that fit a budget, and what they leave of it.
+struct FittedProperties {
+    lines: Vec<String>,
+    /// Characters left for the outline
+    left: usize,
+    /// True when a line was left out or cut short
+    cut: bool,
+}
+
+/// The property lines within `max_chars`, each costing its length and a newline as a bullet does (#805). As with a
+/// first block over the cap, a first line over it keeps its start and a marker.
+fn fit_properties(lines: Vec<String>, max_chars: usize) -> FittedProperties {
+    let mut fitted = FittedProperties { lines: Vec::new(), left: max_chars, cut: false };
+    for line in lines {
+        let size = length(&line) + 1;
+        if size > fitted.left {
+            fitted.cut = true;
+            if fitted.lines.is_empty() {
+                let keep = fitted.left.saturating_sub(length(TRUNCATED_BLOCK_MARKER) + 1);
+                fitted.lines.push(format!("{}{TRUNCATED_BLOCK_MARKER}", first_chars(&line, keep)));
+            }
+            break;
+        }
+        fitted.left -= size;
+        fitted.lines.push(line);
+    }
+    fitted
 }
 
 /// The `(resolved from "x", matched by alias)` note for a page reached through
@@ -328,23 +358,37 @@ pub fn render_page(page: &Value, options: PageRenderOptions<'_>) -> String {
 
     let blocks: &[Value] = page.get("children").and_then(Value::as_array).map_or(&[], Vec::as_slice);
     let props = property_lines(page.get("properties"), options.blocks_fetched.then_some(blocks));
-    if !props.lines.is_empty() {
-        lines.extend(props.lines.iter().cloned());
+    let max_chars = options.max_chars.unwrap_or(usize::MAX);
+    // The properties come first in the budget, then the outline
+    let properties = fit_properties(props.lines, max_chars);
+    if !properties.lines.is_empty() {
+        lines.extend(properties.lines.iter().cloned());
         lines.push(String::new());
     }
 
-    if !options.blocks_fetched {
-        return format!("{}\n", js::trim_end(&lines.join("\n")));
+    // Properties that were cut leave nothing for the blocks: the page is cut from the tail
+    let mut outline = Outline { lines: Vec::new(), cut: false };
+    if options.blocks_fetched && !properties.cut {
+        // The pre-block is the page properties, which are rendered above from its own text
+        outline = render_outline(blocks, OutlineOptions { max_chars: Some(properties.left), skip_pre_blocks: props.from_pre_block, ..Default::default() });
+        // A bare marker after properties means no character of the first block fit: the notice alone says so
+        if properties.left < max_chars && outline.lines == [TRUNCATED_BLOCK_MARKER] {
+            outline.lines.clear();
+        }
     }
+    let cut = properties.cut || outline.cut;
 
-    // The pre-block is the page properties, which are rendered above from its own text
-    let outline = render_outline(blocks, OutlineOptions { max_chars: options.max_chars, skip_pre_blocks: props.from_pre_block, ..Default::default() });
-    let body = if !outline.lines.is_empty() || outline.cut { outline.lines.join("\n") } else { "(this page has no blocks)".to_owned() };
+    let head = lines.join("\n");
     let notice = match options.cut_notice {
-        Some(notice) if outline.cut => format!("\n\n{notice}"),
+        Some(notice) if cut => format!("\n\n{notice}"),
         _ => String::new(),
     };
-    format!("{}\n{body}{notice}\n", lines.join("\n"))
+    let body = match (outline.lines.is_empty(), options.blocks_fetched && !cut) {
+        (false, _) => outline.lines.join("\n"),
+        (true, true) => "(this page has no blocks)".to_owned(),
+        (true, false) => return format!("{}{notice}\n", js::trim_end(&head)),
+    };
+    format!("{head}\n{body}{notice}\n")
 }
 
 /// One block with its children (as many as were fetched), under a `Block ((uuid))`
@@ -683,6 +727,33 @@ mod tests {
         assert!(text.ends_with("\n\n[Cut here.]\n"), "{text}");
         let uncut = render_page(&json!({"originalName": "A", "children": [{"content": "x"}]}), PageRenderOptions { blocks_fetched: true, max_chars: Some(200), cut_notice: Some("[Cut here.]"), ..Default::default() });
         assert_eq!(uncut, "# A\n\n- x\n");
+    }
+
+    #[test]
+    fn the_properties_count_against_the_cap_and_are_cut_in_whole_lines_805() {
+        let cut_at = |page: &Value, max_chars: usize| {
+            render_page(page, PageRenderOptions { blocks_fetched: true, max_chars: Some(max_chars), cut_notice: Some("[Cut here.]"), ..Default::default() })
+        };
+        // `aa:: 1` and `bb:: 2` cost 7 each with their newline, `- x` costs 4
+        let pre = json!({"originalName": "A", "children": [{"content": "aa:: 1\nbb:: 2", "pre-block?": true}, {"content": "x"}]});
+        assert_eq!(cut_at(&pre, 18), "# A\n\naa:: 1\nbb:: 2\n\n- x\n", "exactly at the cap is not cut");
+        // properties that fit and leave no room for any of the first block: the notice alone says so
+        assert_eq!(cut_at(&pre, 14), "# A\n\naa:: 1\nbb:: 2\n\n[Cut here.]\n");
+        // a line that doesn't fit is left out whole, and the blocks after it too
+        assert_eq!(cut_at(&pre, 13), "# A\n\naa:: 1\n\n[Cut here.]\n");
+        // the map is the fallback without a pre-block, and counts the same way
+        let map = json!({"originalName": "A", "properties": {"aa": "1", "bb": "2"}, "children": []});
+        assert_eq!(cut_at(&map, 13), "# A\n\naa:: 1\n\n[Cut here.]\n");
+        assert_eq!(cut_at(&map, 14), "# A\n\naa:: 1\nbb:: 2\n\n(this page has no blocks)\n");
+    }
+
+    #[test]
+    fn a_first_property_line_over_the_cap_keeps_its_start_and_a_marker_805() {
+        let long = json!({"originalName": "A", "properties": {"note": "y".repeat(500)}, "children": [{"content": "x"}]});
+        let text = render_page(&long, PageRenderOptions { blocks_fetched: true, max_chars: Some(100), cut_notice: Some("[Cut here.]"), ..Default::default() });
+        let line = format!("note:: {}", "y".repeat(500));
+        let kept = first_chars(&line, 100 - length(TRUNCATED_BLOCK_MARKER) - 1);
+        assert_eq!(text, format!("# A\n\n{kept}{TRUNCATED_BLOCK_MARKER}\n\n[Cut here.]\n"));
     }
 
     #[test]
