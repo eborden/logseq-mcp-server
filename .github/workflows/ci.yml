@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # One Node major, the latest LTS (ADR-0043). Move the number here and LATEST_LTS_MAJOR in
+  # CI runs one Node major, the latest LTS (ADR-0044). Move the number in every setup-node step and LATEST_LTS_MAJOR in
   # tests/guards/adr-workflow-guards.test.ts together. engines.node in package.json stays 22.12, the floor of the dev
   # toolchain (vite 7), which this job does not run. These checks need no Rust build.
   tooling:
@@ -259,10 +259,11 @@ jobs:
       - name: Unit tests
         run: cargo test --locked
 
-      # Node is for the guard tests that start the binary, and for nothing else here.
+      # Node is for the guard tests that start the binary, and for nothing else here. The same major as the tooling job
+      # (ADR-0044).
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: package-lock.json
 

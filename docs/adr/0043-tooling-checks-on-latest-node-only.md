@@ -26,7 +26,7 @@ This covers the `tooling` job only. The Rust job still sets up Node 24 to run `t
 
 ## Status
 
-accepted
+superseded by 0044-ci-runs-one-node-major-the-latest-lts
 
 Date: 2026-12-24
 
