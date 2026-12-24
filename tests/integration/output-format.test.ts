@@ -169,6 +169,15 @@ describe('page outline and markdown output against the fixture graph (#43)', () 
       expect(() => JSON.parse(text)).toThrow();
     });
 
+    it('explore_context of an alias group shows the page\'s own properties, and another page\'s property block as a block (#804)', async () => {
+      // `project borealis` and `project cascade` both declare `alias:: roadmap`, so they are one group
+      const text = (await call('logseq_explore_context', { page: 'project borealis', format: 'markdown' })).content[0].text;
+
+      expect(text.startsWith('# project borealis\n\nalias:: roadmap\ntype:: project\nstatus:: planning\n\n## Blocks (')).toBe(true);
+      expect(text).toContain('\n- alias:: roadmap\n  type:: project\n  status:: active\n  tags:: planning\n');
+      expect(text).not.toContain('\n- alias:: roadmap\n  type:: project\n  status:: planning');
+    });
+
     it('explore_network renders too', async () => {
       const network = (await call('logseq_explore_network', { page: hub, max_depth: 1, format: 'markdown' })).content[0].text;
       expect(network.startsWith('# Concept network: [[')).toBe(true);

@@ -119,8 +119,11 @@ pub fn render_topic_context(context: &Value, options: ContextRenderOptions) -> S
     let blocks = array(context, "directBlocks");
     let page_id = id_of(Some(&main)).unwrap_or(0);
     let tree = if blocks.is_empty() { Vec::new() } else { block_tree(blocks, page_id) };
-    // The pre-block's own text when it was fetched, so keys and values are shown as stored
-    let props = property_lines(main.get("properties"), Some(&tree));
+    // The page's own trees come first, then those of the other pages of its alias group
+    let (own, aliased): (Vec<Value>, Vec<Value>) = tree.into_iter().partition(|block| id_of(block.get("page")) == Some(page_id));
+    // The pre-block's own text when it was fetched, so keys and values are shown as stored. Only the page's own: an
+    // alias page's pre-block is not this page's properties, and stays among the blocks (#804)
+    let props = property_lines(main.get("properties"), Some(&own));
     if !props.lines.is_empty() {
         lines.extend(props.lines.iter().cloned());
         lines.push(String::new());
@@ -134,10 +137,11 @@ pub fn render_topic_context(context: &Value, options: ContextRenderOptions) -> S
         lines.push(String::new());
     } else {
         // Properties are rendered above, so the block that holds them is not repeated
-        let outline = render_outline(&tree, OutlineOptions { compact, skip_pre_blocks: props.from_pre_block, ..Default::default() });
+        let outline = render_outline(&own, OutlineOptions { compact, skip_pre_blocks: props.from_pre_block, ..Default::default() });
         lines.push(heading(section, &format!("Blocks ({})", count(blocks.len(), total_of(context, "blocks")))));
         lines.push(String::new());
         lines.extend(outline.lines);
+        lines.extend(render_outline(&aliased, OutlineOptions { compact, ..Default::default() }).lines);
         lines.push(String::new());
     }
 
@@ -404,19 +408,40 @@ mod tests {
         assert_eq!(text, "# atlas\n\ntype:: project\nstatus:: active\n\n## Blocks (2)\n\n- body\n");
     }
 
-    // Current behaviour, not endorsed (#804): the first pre-block of the whole alias group is taken for the page's
-    // properties, so an alias page's shows as the main page's, and its other pre-blocks are dropped
+    /// The pre-block of the page with id `page`.
+    fn pre_block(id: i64, page: i64, content: &str) -> Value {
+        let mut block = block(id, page, page, page, content);
+        block["pre-block?"] = json!(true);
+        block
+    }
+
     #[test]
-    fn an_alias_page_s_pre_block_is_shown_as_the_main_page_s_properties_804() {
-        let mut aliased = block(5, 11, 11, 11, "status:: retired");
-        aliased["pre-block?"] = json!(true);
+    fn an_alias_page_s_pre_block_is_a_block_and_not_the_main_page_s_properties_804() {
         let context = json!({
             "page": "atlas",
             "mainPage": {"id": 10, "name": "atlas", "properties": {"type": "project"}},
-            "directBlocks": [block(2, 10, 10, 10, "body"), aliased],
+            "directBlocks": [block(2, 10, 10, 10, "body"), pre_block(5, 11, "status:: retired")],
         });
         let text = render_topic_context(&context, ContextRenderOptions::default());
-        assert_eq!(text, "# atlas\n\nstatus:: retired\n\n## Blocks (2)\n\n- body\n");
+        assert_eq!(text, "# atlas\n\ntype:: project\n\n## Blocks (2)\n\n- body\n- status:: retired\n");
+    }
+
+    #[test]
+    fn with_a_pre_block_on_each_page_of_a_group_only_the_main_page_s_is_left_out_of_the_blocks_804() {
+        let context = json!({
+            "page": "atlas",
+            "mainPage": {"id": 10, "name": "atlas", "properties": {"type": "project"}},
+            "directBlocks": [pre_block(1, 10, "type:: project"), block(2, 10, 10, 1, "body"), pre_block(5, 11, "status:: retired")],
+        });
+        let text = render_topic_context(&context, ContextRenderOptions::default());
+        assert_eq!(text, "# atlas\n\ntype:: project\n\n## Blocks (3)\n\n- body\n- status:: retired\n");
+    }
+
+    #[test]
+    fn a_main_page_with_no_properties_takes_none_from_an_alias_page_804() {
+        let context = json!({"page": "atlas", "mainPage": {"id": 10, "name": "atlas"}, "directBlocks": [pre_block(5, 11, "status:: retired")]});
+        let text = render_topic_context(&context, ContextRenderOptions::default());
+        assert_eq!(text, "# atlas\n\n## Blocks (1)\n\n- status:: retired\n");
     }
 
     #[test]
