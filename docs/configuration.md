@@ -104,7 +104,7 @@ A LogSeq that is down is still an error, as for every tool. The embedder and the
 
 ## Environment variables
 
-- `LOGSEQ_MCP_CONFIG`: an absolute path to load the config from instead of `~/.logseq-mcp/config.json`. A relative path stops the server at startup with a configuration error. The integration tests use it to run against a per-worktree LogSeq instance (`tests/integration/setup.md`).
+- `LOGSEQ_MCP_CONFIG`: an absolute path to load the config from instead of `~/.logseq-mcp/config.json`. A relative path, or one that is not valid UTF-8, stops the server at startup with a configuration error. The integration tests use it to run against a per-worktree LogSeq instance (`tests/integration/setup.md`).
 - `LOGSEQ_MCP_TIPS`: `on`, `true`, `1`, `yes` or `off`, `false`, `0`, `no` (case-insensitive). It wins over `tips` in the file, in both directions. Any other value stops the server at startup with a configuration error.
 
 ## Parameter aliases
