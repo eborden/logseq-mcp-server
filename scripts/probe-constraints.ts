@@ -164,7 +164,7 @@ async function probeAnyOf(
     ['Gail'],
     items('Gail')
   );
-  await count('4. value query as is: "1" (only `x, 1` holds item 1)', q('?value', `(or-join [?v ?value] (and ${eq}) [(contains? ?v ?value)])`), '1');
+  await count('4. value query as built now: "1" (0 on the fixture)', q('?value', `(or-join [?v ?value] (and ${eq}) (and [(str ?v) ?s] [(not= ?s ?v)] [(contains? ?v ?value)]))`), '1');
   await count('4. (contains? ?v "1") on text values', q('?value', '[(str ?v) ?s] [(= ?s ?v)] [(contains? ?v ?value)]'), '1');
 }
 

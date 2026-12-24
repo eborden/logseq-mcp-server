@@ -165,10 +165,12 @@ describe('find_blocks by property: Datalog vs Editor API crawl', () => {
     expect(result.length).toBeGreaterThan(oldMatches.length);
   });
 
-  // Known bug #837, pinned at its current wrong answer: `contains?` in the `value` query also runs on text, and answers
-  // true for a numeric-looking value. The summary holds no "1", so the fix makes this an empty list.
-  it('finds a text value that does not equal a numeric-looking value (#837)', async () => {
-    expect(await queryByProperty(client, 'summary', '1')).toHaveLength(1);
+  // #837: `contains?` answers true for any long enough text and a numeric-looking value, so the query runs it on
+  // non-text values only. The summary holds no "1", and no `nicknames` text equals "1" (`x, 1` only holds it as an
+  // item, which `any_of` finds).
+  it('does not match a text value that does not equal a numeric-looking value (#837)', async () => {
+    expect(await queryByProperty(client, 'summary', '1')).toEqual([]);
+    expect(await queryByProperty(client, 'nicknames', '1')).toEqual([]);
   });
 
   it('returns the newest block first', async () => {

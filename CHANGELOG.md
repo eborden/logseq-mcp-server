@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note.
 
+## [Unreleased]
+
+### Fixed
+
+- `logseq_find_blocks` with `property` and a `value` that reads as a number (such as `"1"`), is empty or is blank no longer returns blocks whose text value does not equal it (#837). Text values now match `value` only by equality, as in `logseq_find_pages`; numbers, booleans and multi-value properties match as before.
+
 ## [2.5.0] - 2026-12-23
 
 Adds an optional parameter and an optional result field. `tools/list` changes (the new `any_of`, and the descriptions of `logseq_find_blocks` and `logseq_find_pages`); a call that succeeded in 2.4.0 matches what it matched then.
