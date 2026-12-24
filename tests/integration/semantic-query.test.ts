@@ -367,13 +367,23 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       await expectFallback(changed, otherModel);
       expect(stub.documentsEmbedded).toBe(FIXTURE_CHUNKS);
 
-      // It takes over once the old one stops: the SDK's close kills the process, so the lease has to run out (30 s) before the next try
-      await old.close();
-      await waitUntilReady(changed, ROOM_NAMES);
-      await changed.waitForStderr(/^semantic index: the index was built for another model, model digest, so it is built again$/);
-      expect(stub.documentsEmbedded).toBe(2 * FIXTURE_CHUNKS);
+      // The old server is suspended and not stopped: its lease runs out (30 s), the new one takes it over and rebuilds, and the old one lives to see it
+      const oldPid = old.pid;
+      process.kill(oldPid, 'SIGSTOP');
+      try {
+        await waitUntilReady(changed, ROOM_NAMES);
+        await changed.waitForStderr(/^semantic index: the index was built for another model, model digest, so it is built again$/);
+        expect(stub.documentsEmbedded).toBe(2 * FIXTURE_CHUNKS);
+      } finally {
+        // Also on a failure: a stopped process can't act on the SIGTERM the cleanup sends
+        process.kill(oldPid, 'SIGCONT');
+      }
 
-      // A server that still has the old model finds the index is the new one's, and leaves it
+      // The server that ran all along finds the index is the new one's, and that its lease is gone (#826)
+      await expectFallback(old, otherModel);
+      await old.waitForStderr(/^semantic index: another server process has the index now, so this one stops writing it/);
+
+      // A server started on the old model waits too, and leaves the index alone
       await dir.writeConfig(fixture, stub);
       const stale = await startServer(dir);
       await stale.waitForStderr(leaseHeld);

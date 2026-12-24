@@ -279,6 +279,14 @@ export class SemanticServer {
     return new SemanticServer(mcp, transport, dir);
   }
 
+  /** The server's process id, for a test that suspends it with a signal. */
+  get pid(): number {
+    const pid = this.transport.pid;
+    // Never 0 or null to `process.kill`: 0 would signal the whole process group
+    if (!pid) throw new Error('The semantic server has no process id.');
+    return pid;
+  }
+
   /** What the server wrote to stderr so far, one entry per line. */
   get stderrLines(): string[] {
     return this.stderrChunks.join('').split('\n').filter(line => line.length > 0);
