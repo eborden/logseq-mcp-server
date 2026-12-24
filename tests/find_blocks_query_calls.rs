@@ -55,12 +55,15 @@ fn row(block: &Block) -> Value {
 }
 
 /// What LogSeq answers: by the shape of the query, as the finder asks it. The hits of a literal `text` search are the blocks whose content
-/// holds the phrase (case-insensitive), the property search the `doing` ones, a lookup of uuids the blocks with those uuids.
+/// holds the phrase (case-insensitive), the property search (`value` or `any_of`) the `doing` ones, a lookup of uuids the blocks with those uuids.
 fn answer(graph: &Graph, request: &Value) -> Value {
     let query = request["args"][0].as_str().unwrap_or_default();
     let blocks = graph.lock().unwrap();
     if query.contains("#uuid") {
         Value::Array(blocks.iter().filter(|block| query.contains(&uuid(block.id))).map(row).collect())
+    } else if query.contains("?items") {
+        // `any_of`: its item pattern is a `re-pattern` too, so it is told apart before a `text` search
+        Value::Array(blocks.iter().filter(|block| block.doing).map(row).collect())
     } else if query.contains("re-pattern") {
         let input = request["args"][request["args"].as_array().unwrap().len() - 1].as_str().unwrap_or_default();
         let phrase = input.trim_matches('"').trim_start_matches("(?i)").replace('\\', "").to_lowercase();
@@ -348,6 +351,41 @@ async fn the_other_filters_are_applied_first_and_the_ranking_is_over_what_they_l
     assert_eq!(methods(&logseq), [DATALOG], "the one filtered list is the only call, and it holds the blocks already");
     assert_eq!((meta["ranking"]["ranked"].clone(), meta["ranking"]["candidates"].clone()), (json!(3), json!(3)));
     assert_eq!(meta["totals"]["matches"], 3);
+}
+
+#[tokio::test]
+async fn any_of_is_applied_before_the_ranking_and_stays_on_every_page_of_its_cursor() {
+    // The mock answers a property search with the `doing` blocks (2, 3 and 5); block 1, the nearest to the query, has no such property.
+    let filtered = json!({"property": "status", "any_of": ["doing", "waiting"]});
+    let ranked_args = json!({"query": "importer crashes on files", "property": "status", "any_of": ["doing", "waiting"], "limit": 2});
+
+    // the search a literal call with the same filter makes, which is the one a ranked call has to make too
+    let literal_logseq = logseq_holding(&main_graph()).await;
+    call(&literal_logseq, &snapshots(), None, filtered).await.unwrap();
+    let search_sent = literal_logseq.seen.lock().unwrap()[0]["args"].clone();
+
+    let logseq = logseq_holding(&main_graph()).await;
+    let index = main_index().await;
+    let search = index.search();
+    let pages = snapshots();
+    let expected: Vec<String> = ranked(&index, "importer crashes on files", Some(&[2, 3, 5])).await.iter().map(|id| uuid(*id)).collect();
+    assert_eq!(expected.len(), 3);
+
+    let (first, meta) = call(&logseq, &pages, Some(&search), ranked_args.clone()).await.unwrap();
+    assert_eq!(ids(&first), expected[..2]);
+    assert_eq!((meta["ranking"]["candidates"].clone(), meta["totals"]["matches"].clone(), meta["hasMore"].clone()), (json!(3), json!(3), json!(true)));
+    assert_eq!(logseq.seen.lock().unwrap()[0]["args"], search_sent, "the any_of filter is in the query the ranking reads");
+
+    let token = cursor_of(&meta);
+    let (second, meta) = call(&logseq, &pages, Some(&search), json!({"cursor": token.clone()})).await.unwrap();
+    assert_eq!(ids(&second), expected[2..]);
+    assert_eq!(meta["hasMore"], false);
+    assert_eq!(methods(&logseq), [DATALOG], "the second page is read from the snapshot");
+
+    // with the snapshot gone, the cursor's own arguments rebuild the list, any_of among them
+    let (rebuilt, _) = call(&logseq, &snapshots(), Some(&search), json!({"cursor": token})).await.unwrap();
+    assert_eq!(ids(&rebuilt), expected[2..]);
+    assert_eq!(logseq.seen.lock().unwrap()[1]["args"], search_sent);
 }
 
 #[tokio::test]
