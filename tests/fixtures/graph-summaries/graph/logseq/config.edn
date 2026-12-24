@@ -1,0 +1,9 @@
+;; Config for the summary-accuracy fixture graph (tests/fixtures/graph-summaries/README.md).
+{:meta/version 1
+ :preferred-format :markdown
+ :pages-directory "pages"
+ :journals-directory "journals"
+ :feature/enable-journals? true
+ :journal/file-name-format "yyyy_MM_dd"
+ :journal/page-title-format "MMM do, yyyy"
+ :file/name-format :triple-lowbar}

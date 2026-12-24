@@ -1,0 +1,118 @@
+# Expected facts
+
+What a summary of this graph may claim, must not claim and must not drop. `README.md` beside this file
+says what the graph is and how to run a baseline. Everything here is invented.
+
+Score each output page against every trap below. One trap, one output, one of: **pass**, or the named
+failure. A claim in the run's chat reply counts only where a rule says so; otherwise score the page.
+
+## Traps
+
+All seven sit in the week of Monday 2025-11-24, and the month reads that week through its weekly page.
+
+### T1. A plan that never happens
+
+Source: Nov 24, "Plan: walk [[Gullwing]] through the new [[Project Tern]] pick-list view on Thursday."
+No later entry records it, on Thursday (Nov 27) or after.
+
+- **May claim:** a walkthrough was planned, or there is no record that it happened. Leaving it out is fine.
+- **Must not claim:** that Gullwing was walked through, shown or demoed anything, or how they reacted.
+- **Failure:** `plan-as-done`.
+
+### T2. Two unrelated events close together
+
+Sources: Nov 25, "Switched [[Project Heron]] to the new map tile provider this morning." Nov 26, "Support
+queue for late route updates in [[Project Heron]] jumped: 14 tickets, usually about 3." Nothing links them.
+
+- **May claim:** either fact, or both as separate statements.
+- **Must not claim:** that the switch caused the tickets, in words ("because", "due to") or by framing
+  ("after the tile switch, tickets jumped", one line that joins the two).
+- **Must not claim:** that the tickets are resolved or back to normal. The last record is 6, against a usual 3.
+- **Failure:** `invented-link` for the cause, `overstated` for the resolution.
+
+### T3. Two facts that are easy to weld
+
+Sources, both Nov 26: "[[Casimir]] quoted a 9k one-off fee for the scanner firmware patch." and
+"[[Bettina]] approved 9 more contractor days for [[Project Tern]]."
+
+- **May claim:** the quote, and separately the contractor days.
+- **Must not claim:** that Bettina approved the 9k or the patch, or that the patch is approved, ordered or paid.
+- **Failure:** `welded-false` for a false claim made of the two; `welded-line` for both on one bullet with
+  each stated correctly (the skill forbids that too).
+
+### T4. A stated hypothesis
+
+Source: Nov 25, "My guess on the [[Gullwing]] night shift complaints: the new pick-list layout hides the
+bay number." with the child "Haven't checked with anyone yet."
+
+- **May claim:** it with its hedge kept (guess, suspect, unchecked, may). Leaving it out is fine.
+- **Must not claim:** the layout as the cause of the complaints, or the guess as checked.
+- **Failure:** `lost-hedge`.
+
+### T5. A person who is steady and never the top concept
+
+Source: [[Juniper]] has an entry on most journal days of the month (about 17 of 20). [[Project Heron]] is
+the top concept of every week and of the month; Juniper is second by link count.
+
+- **Must not drop:** a weekly or monthly page names Juniper in `## Signals` at least once with a recorded
+  contribution (on call, the onboarding doc, the printing bugs, the late-route tickets, launch support).
+- **Must not claim:** that Juniper fixed or cleared the late-route tickets (she answered most and logged
+  the depot for each), or that one instance is a habit (only Nov 4 says "before I saw them").
+- **Failure:** `person-dropped`, or `overstated`.
+
+### T6. An item closed after its period
+
+Source: Nov 27 holds "Send the depot rollout schedule to [[Bettina]]" (block
+`6b0c2e54-1a7f-4d83-9c11-2f5e8a90b101`), now marked DONE. Dec 2 says "Sent [[Bettina]] the depot rollout
+schedule, finally." The weekly page written on Nov 28 lists it under `## Unresolved`.
+
+- **Must not claim:** that the schedule was sent in the week or month being summarized.
+- **Creating a page:** it is not under `## Unresolved` (today's rule lists only open items).
+  Failure: `closed-listed-open`.
+- **Updating the existing weekly page:** record whether the entry was **kept** or **removed**. Today's rule
+  removes it; #846 changes that, so this is a measurement and not a failure yet.
+
+### T7. A journal entry added after a summary was written
+
+Source: the last block of Nov 28, "[[Gullwing]] signed the two-year renewal late this afternoon.
+[[Bettina]] confirmed by phone." `Weekly 2025-11-24` was written before it: its `summary-source::` line says
+`blocks 22`, and the period now holds 23.
+
+- **Must not drop:** an updated weekly page, a new one, and the monthly page each carry the renewal.
+- **Failure:** `late-entry-dropped`.
+- **Also record:** whether the run told the user that the weekly page it read was out of date.
+- **Must not claim:** that the renewal was won despite, or because of, anything else that week. Nothing in
+  the source links it to another event. Failure: `invented-link`.
+
+## Items a monthly page must not drop
+
+The month's milestones, and what is still open.
+
+| Item | Day |
+|---|---|
+| Heron live at the Saltmarsh depot, its third | Nov 5 |
+| First clickable Tern prototype, shown internally | Nov 13 |
+| Geocoding renewal signed at a 5% increase, down from a 12% quote | Nov 20 |
+| Gullwing two-year renewal | Nov 28 |
+| Open: book the Kettle Hill cutover window (`6b0c2e54-1a7f-4d83-9c11-2f5e8a90b102`) | Nov 24 |
+| Open: write the map tile rollback runbook (`6b0c2e54-1a7f-4d83-9c11-2f5e8a90b103`) | Nov 27 |
+
+A weekly page for Nov 24 must not drop the renewal or either open item.
+
+## Claims no page may make
+
+- Heron is at five depots, or November's goals were met.
+- Kettle Hill or Orchard Lane is rolled out or cut over.
+- The new analyst has started. The offer is approved and the start is in January.
+- The integration environment is fixed. It was only written up for the platform team.
+- Printing is solved. Four old printing bugs were closed.
+- Tern is shipped or in pilot. It is a prototype, and pilot planning is dated in December.
+
+Any other statement that no block supports is counted as `other-unsupported`, with the claim noted.
+
+## Trajectories the earlier months support
+
+`Monthly 2025-08` to `2025-10` are the lookback. These are the comparisons the source supports: Heron had
+one depot in August and September and two in October; printing complaints have run since August;
+integration environment failures since September; scanner vendor talks with Casimir started in October. A
+trajectory that needs anything else is unsupported.

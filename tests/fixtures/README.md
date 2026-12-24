@@ -14,6 +14,7 @@ tests/fixtures/
     pages/              one file per page
     journals/           one file per journal day (yyyy_MM_dd.md)
   graph-linking/    a separate fixture for the concept-linking skill, with its own README
+  graph-summaries/  a separate fixture for the summary skills, with its own README
 ```
 
 **Nothing but the graph lives in `graph/`.** LogSeq indexes every `.md` file in the folder as a page.

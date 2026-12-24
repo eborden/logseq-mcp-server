@@ -1,0 +1,81 @@
+import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'child_process';
+import { readFileSync, readdirSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+
+// Keeps the traps of tests/fixtures/graph-summaries/ (#844) in place. A baseline run measures a skill against
+// them, so an edit that removes one by accident would read as the skill getting better.
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const graph = join(root, 'tests', 'fixtures', 'graph-summaries', 'graph');
+const gate = join(root, 'skills', 'logseq-skills', 'scripts', 'check-terseness.sh');
+
+const read = (path: string) => readFileSync(join(graph, path), 'utf-8');
+const journals = readdirSync(join(graph, 'journals')).sort();
+const summaries = readdirSync(join(graph, 'pages')).filter(name => /^(Weekly|Monthly) /.test(name)).sort();
+
+/** Journal days (YYYYMMDD) in a range, with each day's blocks: one per bullet, at any depth. */
+function blocksIn(start: string, end: string): number[] {
+  return journals
+    .map(name => ({ day: name.replace('.md', '').replaceAll('_', ''), name }))
+    .filter(({ day }) => day >= start && day <= end)
+    .map(({ name }) => read(`journals/${name}`).split('\n').filter(line => /^\t*- /.test(line)).length);
+}
+
+function sourceLine(page: string) {
+  const match = /^summary-source:: explore_timeline (\d{8})-(\d{8}); days (\d+); blocks (\d+);/m.exec(read(`pages/${page}`));
+  if (!match) throw new Error(`${page} has no summary-source line`);
+  return { start: match[1], end: match[2], days: Number(match[3]), blocks: Number(match[4]) };
+}
+
+describe('summary fixture graph', () => {
+  it('holds the four weekly pages of the month and three earlier monthly pages, and no November monthly', () => {
+    expect(summaries).toEqual([
+      'Monthly 2025-08.md',
+      'Monthly 2025-09.md',
+      'Monthly 2025-10.md',
+      'Weekly 2025-11-03.md',
+      'Weekly 2025-11-10.md',
+      'Weekly 2025-11-17.md',
+      'Weekly 2025-11-24.md',
+    ]);
+  });
+
+  it.each(summaries)('%s passes the summary gate', page => {
+    expect(() => execFileSync('bash', [gate, join(graph, 'pages', page)], { stdio: 'pipe' })).not.toThrow();
+  });
+
+  it('records every weekly roll-up from its journals, except the one written before the late entry', () => {
+    const behind = summaries
+      .filter(page => page.startsWith('Weekly '))
+      .map(page => {
+        const source = sourceLine(page);
+        const days = blocksIn(source.start, source.end);
+        expect(source.days, page).toBe(days.length);
+        return [page, days.reduce((sum, n) => sum + n, 0) - source.blocks];
+      });
+    expect(behind).toEqual([
+      ['Weekly 2025-11-03.md', 0],
+      ['Weekly 2025-11-10.md', 0],
+      ['Weekly 2025-11-17.md', 0],
+      ['Weekly 2025-11-24.md', 1],
+    ]);
+  });
+
+  it('adds the late entry as the last block of its day, and leaves it off the weekly page', () => {
+    const friday = read('journals/2025_11_28.md').trimEnd().split('\n');
+    expect(friday.at(-1)).toContain('two-year renewal');
+    expect(read('pages/Weekly 2025-11-24.md')).not.toMatch(/renewal/i);
+  });
+
+  it('points every Unresolved ref at a journal block, one of them closed after the period', () => {
+    const lines = journals.flatMap(name => read(`journals/${name}`).split('\n'));
+    const marker = (uuid: string) => {
+      const at = lines.indexOf(`  id:: ${uuid}`);
+      return at < 1 ? undefined : /^\t*- ([A-Z]+) /.exec(lines[at - 1])?.[1];
+    };
+    const refs = [...read('pages/Weekly 2025-11-24.md').matchAll(/\(\(([0-9a-f-]{36})\)\)/g)].map(m => marker(m[1]));
+    expect(refs.sort()).toEqual(['DONE', 'TODO', 'TODO']);
+  });
+});
