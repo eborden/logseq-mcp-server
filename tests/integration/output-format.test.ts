@@ -140,8 +140,9 @@ describe('page outline and markdown output against the fixture graph (#43)', () 
         `[:find ?n ?c :where [?b :block/pre-block? true] [?b :block/page ?p] [?p :block/name ?n] [?b :block/content ?c]]`,
       ]);
       const sample = rows.filter(([, content]) => typeof content === 'string' && content.trim() !== '');
+      const nicknameCases = Array.from({ length: 13 }, (_, at) => `nickname case ${String(at + 1).padStart(2, '0')}`);
       expect(sample.map(([name]) => name).sort()).toEqual([
-        'alice', 'bob', 'logseq-mcp-fixture-sentinel', 'project atlas', 'project borealis', 'project cascade',
+        'alice', 'bob', 'logseq-mcp-fixture-sentinel', ...nicknameCases, 'project atlas', 'project borealis', 'project cascade',
         'property types',
       ]);
 

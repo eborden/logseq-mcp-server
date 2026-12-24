@@ -118,6 +118,7 @@ export interface BlockFilters {
   linksTo?: string[];
   property?: string;
   value?: string;
+  anyOf?: string[];
   startDate?: number;
   endDate?: number;
   lastN?: number;
@@ -144,6 +145,7 @@ export async function findBlocksWithMeta(
     links_to: filters.linksTo,
     property: filters.property,
     value: filters.value,
+    any_of: filters.anyOf,
     start_date: filters.startDate,
     end_date: filters.endDate,
     last_n: filters.lastN,
@@ -283,6 +285,7 @@ export async function findPages(
     names?: string[];
     property?: string;
     value?: string | number | boolean;
+    anyOf?: string[];
     limit?: number;
   }
 ): Promise<Json> {
@@ -292,6 +295,7 @@ export async function findPages(
       names: options?.names,
       property: options?.property,
       value: options?.value,
+      any_of: options?.anyOf,
       limit: options?.limit,
     })
   ).value;
