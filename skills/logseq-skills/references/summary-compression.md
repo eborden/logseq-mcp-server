@@ -184,30 +184,32 @@ Where there is a delta, state it in the signal text: "vendor estimate tripled si
 		- Delivered architecture presentation for [[Project Name]]
 		- Shipped feature X to production
 - ## Risks & Watch Items
-	- [[Person A]] reporting friction - [[Person B]] wants [[Project X]] to work differently
-	- Still need to check in with [[Manager]] to unblock [[Team Name]]
+	- [[Project X]] friction, third week: [[Person A]] in engineering wants approach A, the PM, [[Person B]], wants B
+	- Still need to check in with [[Manager]] to unblock [[Team Name]]; [[Manager]] normally handles this alone
+- ## Personal
+	- [[Team Member]] shared personal news
 ```
 
-11 items, ~85 words, 3 theme headers.
+9 items under 3 theme headers, ~85 words.
 
 **AFTER**, compressed with salience. The day links show LogSeq's default title format (`MMM do, yyyy`) only; write them in the graph's own format ("Journal Day Links"):
 
 ```markdown
 tags:: [[Weekly Summary]], [[Dec 1st, 2026]], [[Dec 2nd, 2026]], [[Dec 3rd, 2026]]
 
-- **Week**: Platform migration sprint. Mostly execution with persistent alignment friction.
+- **Week**: Mostly execution. [[Project X]] alignment friction persists.
 - ## Signals
-	- **Win:** [[Alice]] promotion package submitted.
+	- **Win:** [[Alice]] promotion package completed.
 	- **Frustration:** [[Project X]] stuck third week; engineering wants A, PM wants B.
 	- Completed [[Team Name]] budget and vendor paperwork.
 	- Shipped feature X to production.
-	- **Unusual:** [[Manager]] needed unblocking on [[Team Name]], normally autonomous.
+	- **Unusual:** Check-in still owed to unblock [[Team Name]]; [[Manager]] normally handles this alone.
 - ## Unresolved
 	- ((abc123de-f456-7890-abcd-ef1234567890))
 - ## Personal
 	- [[Team Member]] shared personal news
 ```
 
-5 signals (54% fewer), 39 words (within the 150 weekly budget), no scaffolding.
+5 signals (from 8 work items), 42 words (within the 150 weekly budget), no scaffolding.
 
-**What the compression did**: removed theme headers; added emotional markers; abstracted "budget form + vendor form" into "budget and vendor paperwork"; added a gist; kept the reconstruction cue ("engineering wants A, PM wants B") while dropping the "no clear path forward" commentary; reduced links to only the significant names.
+**What the compression did**: removed theme headers; added emotional markers; abstracted "budget form + vendor form" into "budget and vendor paperwork"; added a gist; kept the reconstruction cue ("engineering wants A, PM wants B") while dropping the two names; reduced links to only the significant ones. Every claim in AFTER is one BEFORE already holds, "third week" and "normally handles this alone" included, and the check-in that hasn't happened is still owed.
