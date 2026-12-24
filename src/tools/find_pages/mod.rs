@@ -76,8 +76,8 @@ const WHAT: &str = "pages";
 const NARROWER: &str = "Narrow text, names or property to see the rest.";
 
 /// The tool's description, as `tools/list` carries it (recorded in the `tool-list` golden, ADR-0034).
-const DESCRIPTION: &str = "Find non-journal pages as { name, aliases? }. Filters AND: text (substring of name or alias); names (up to 50, exact name or alias; each gets its page, or null + closest names); property + value (page property). limit max 1000; hasMore: send only cursor=nextCursor.\n\n\
-**Can't find:** journals (logseq_explore_timeline) or block text (logseq_find_blocks). pages_unavailable: list unknown, not empty.";
+const DESCRIPTION: &str = "Find non-journal pages: { name, aliases?, matched? }. Filters AND: text (in name/alias); names (≤50, exact name/alias; each: page or null + closest); property + one of value/any_of (any_of: any string, comma items too). limit ≤1000; hasMore: send only cursor=nextCursor.\n\n\
+**Can't find:** journals (logseq_explore_timeline), block text (logseq_find_blocks). pages_unavailable: list unknown, not empty.";
 
 fn default_limit() -> u64 {
     DEFAULT_FIND_PAGES_LIMIT
@@ -93,11 +93,11 @@ pub struct Args {
     pub names: Option<Vec<String>>,
     /// Page property to match (letters, digits, "-" and "_"; createdAt and created-at are equivalent). Needs value or any_of
     pub property: Option<String>,
-    /// Exact value of the property. A multi-value property matches if any one value equals it. Needs property
+    /// Must equal the whole stored text (comma-separated text is one string; for one item use any_of), or any one value of a multi-value property. Needs property
     #[serde(default)]
     #[schemars(with = "Scalar")]
     pub value: Option<Scalar>,
-    /// Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value. Each page lists those as matched
+    /// Match if any string equals the property value, an element of a multi-value one, or one item of unquoted comma-separated text. Needs property; not with value. Each page's matched lists the strings that hit it
     #[schemars(length(min = 1, max = 50), inner(length(min = 1)))]
     pub any_of: Option<Vec<String>>,
     /// Page size: most pages per call (default: 200, max: 1000)
@@ -1274,8 +1274,8 @@ mod tests {
                 "text": {"type": "string", "description": "Filter pages whose name or alias contains this text (case-insensitive)"},
                 "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50, "description": "Page names or aliases to look up exactly, ignoring case (1 to 50)"},
                 "property": {"type": "string", "description": "Page property to match (letters, digits, \"-\" and \"_\"; createdAt and created-at are equivalent). Needs value or any_of"},
-                "value": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}], "description": "Exact value of the property. A multi-value property matches if any one value equals it. Needs property"},
-                "any_of": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 50, "description": "Match if any string equals the property value, an element of a multi-value one, or one item of comma-separated text. Needs property; not with value. Each page lists those as matched"},
+                "value": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}], "description": "Must equal the whole stored text (comma-separated text is one string; for one item use any_of), or any one value of a multi-value property. Needs property"},
+                "any_of": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 50, "description": "Match if any string equals the property value, an element of a multi-value one, or one item of unquoted comma-separated text. Needs property; not with value. Each page's matched lists the strings that hit it"},
                 "limit": {"type": "integer", "minimum": 0, "default": 200, "description": "Page size: most pages per call (default: 200, max: 1000)"},
                 "format": {"type": "string", "enum": ["json", "toon"], "description": "json (default), or toon text: a list's keys once, not on every row"},
                 "cursor": {"type": "string", "description": crate::tool::CURSOR_DESCRIPTION},
