@@ -120,3 +120,33 @@ Only `weekly-create` has to word the week from its journals. In `weekly-update` 
 already words T1 to T4 correctly and names Juniper (T5), so its zeros there mostly show that a run did not
 break a correct page. `monthly` reads that week through the same page, with spot-checks of the journals. Do
 not read the zeros of those two columns as independent tries at the traps.
+
+## After #845
+
+The skills after the compression rules changed (hedges, cause, merging, an optional trajectory), on the same
+model and harness, 5 runs per scenario, run on 2026-12-24. All 15 passed `check-terseness.sh`. Each cell is
+baseline then after, in runs out of 5 that failed. Rows not listed were 0 in every scenario both times.
+
+| Trap or item | `monthly` | `weekly-create` | `weekly-update` |
+|---|---|---|---|
+| T2 `invented-link`, map tiles and tickets | 0, 0 | 1, 0 | 0, 0 |
+| T5 `overstated` | 2, 0 | 0, 0 | 0, 0 |
+| T6 claimed sent | 0, 0 | 0, 1 | 0, 0 |
+| T7 `invented-link`, renewal "despite" the complaints | 2, 0 | 5, 0 | 3, 0 |
+| Milestone dropped | 1, 0 | n/a | n/a |
+| `other-unsupported`: printing "despite" the later fixes | 2, 0 | 0, 0 | 0, 0 |
+| `other-unsupported`: "analyst onboarding doc" | 0, 0 | 2, 0 | 0, 0 |
+
+A count the baseline table lacks: across the 5 monthly pages, 26 signals before and 0 after labelled something
+"new", "newly" or "first" that no journal block or earlier monthly page says is new. `Project Tern`, kicked off
+that month, is not counted.
+
+The T6 failure led to 5 more `weekly-create` runs of each version. The old text claimed the schedule was sent
+in 1 of its 5 and the new in 2 of 5, so it is not new with this change (1 of 10 before, 3 of 10 after, too few
+runs to tell apart). Those runs also repeated the "despite" result (5 before, 0 after), and the old text had
+one more run each of the T2 `invented-link` and of Juniper "clearing" the late-route tickets.
+
+What did not change: all 5 monthly pages, before and after, hold the printing complaint and the closed printing
+bugs in one signal, and `weekly-update` keeps the existing page's line that joins three of Juniper's facts. So
+the narrower merge rule has no measured effect.
+
