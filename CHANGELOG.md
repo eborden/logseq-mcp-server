@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- The `property`-without-a-value error names `value` or `any_of`, and the tip for a property search with no hit says `any_of` also matches comma items (#836).
+- The `property`-without-a-value error names `value` or `any_of`, and the tip for a property search with no hit says `any_of` also matches comma items (#836). Both tools' descriptions and their `value` parameter descriptions in `tools/list` changed, and so did the text of the `logseq://guide` resource, which carries the descriptions (#836).
 
 ## [2.4.0] - 2026-12-14
 
