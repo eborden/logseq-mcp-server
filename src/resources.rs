@@ -26,7 +26,7 @@ pub const PAGE_URI_TEMPLATE: &str = "logseq://page/{name}";
 /// Longest page name accepted in a resource URI, in characters, matching the prompt topic limit.
 const MAX_PAGE_NAME_LENGTH: usize = 200;
 
-/// Most characters of a page returned in one read. A page can be far larger
+/// Most characters of a page's properties and blocks returned in one read. A page can be far larger
 /// than a context window; the cut is announced at the end of the text, never silent (BR-0006).
 pub const MAX_PAGE_CHARS: usize = 50_000;
 

@@ -7,6 +7,7 @@
 mod common;
 
 use common::{args_of, client, editor_block, methods, mock_logseq, uuid};
+use logseq_mcp_server::markdown::TRUNCATED_BLOCK_MARKER;
 use logseq_mcp_server::resources::{self, MAX_PAGE_CHARS};
 use serde_json::{Value, json};
 
@@ -132,15 +133,28 @@ async fn read_with_property_block(length: usize, blocks: Vec<Value>) -> String {
     text_of(&resources::read(&client(&logseq), "logseq://page/project%20atlas").await.unwrap())
 }
 
-#[tokio::test]
-async fn the_property_block_is_outside_the_cap_805() {
-    // #805, current and wrong: only the outline is budgeted, so a property block takes the text past the cap uncut
-    let text = read_with_property_block(MAX_PAGE_CHARS + 10_000, vec![editor_block(12, "First")]).await;
-    assert!(text.len() > MAX_PAGE_CHARS + 10_000, "{}", text.len());
-    assert!(!text.contains("[Cut at "));
+fn cut_notice() -> String {
+    format!("[Cut at {MAX_PAGE_CHARS} characters. The page continues. Read the rest in pages with logseq_get_page and detail \"full\", or one block with logseq_get_block.]")
+}
 
+#[tokio::test]
+async fn a_property_block_over_the_cap_keeps_its_start_and_says_the_page_was_cut_805() {
+    let text = read_with_property_block(MAX_PAGE_CHARS + 10_000, vec![editor_block(12, "First")]).await;
+    assert!(text.starts_with("# Project Atlas\n\ndescription:: xxx"), "{}", &text[..100]);
+    // nothing follows the cut: the blocks come after the properties
+    let tail = format!("x{TRUNCATED_BLOCK_MARKER}\n\n{}\n", cut_notice());
+    assert!(text.ends_with(&tail), "{}", &text[text.len() - 300..]);
+    assert!(!text.contains("First"));
+    assert!(text.len() < MAX_PAGE_CHARS + 500, "{}", text.len());
+}
+
+#[tokio::test]
+async fn the_blocks_share_the_cap_with_the_property_block_805() {
     // each half is under the cap, and the two together are over it
-    let text = read_with_property_block(40_000, vec![editor_block(12, &"y".repeat(20_000))]).await;
-    assert!(text.len() > 60_000, "{}", text.len());
-    assert!(!text.contains("[Cut at "));
+    let blocks = vec![editor_block(12, &"y".repeat(20_000)), editor_block(13, "Last")];
+    let text = read_with_property_block(40_000, blocks).await;
+    assert!(text.contains(&format!("description:: {}\n\n- yyy", "x".repeat(40_000))), "the property block is whole");
+    assert!(text.ends_with(&format!("y{TRUNCATED_BLOCK_MARKER}\n\n{}\n", cut_notice())), "{}", &text[text.len() - 300..]);
+    assert!(!text.contains("Last"));
+    assert!(text.len() < MAX_PAGE_CHARS + 500, "{}", text.len());
 }
