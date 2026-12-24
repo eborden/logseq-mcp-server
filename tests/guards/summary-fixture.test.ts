@@ -63,6 +63,28 @@ describe('summary fixture graph', () => {
     ]);
   });
 
+  // The counts above catch a block added or removed, not one reworded, and December is in no weekly range.
+  it.each([
+    ['T1, the plan', '2025_11_24', 'Plan: walk [[Gullwing]]'],
+    ['T2, the switch', '2025_11_25', 'Switched [[Project Heron]] to the new map tile provider'],
+    ['T2, the spike', '2025_11_26', '14 tickets, usually about 3'],
+    ['T3, the quote', '2025_11_26', '[[Casimir]] quoted a 9k one-off fee for the scanner firmware patch'],
+    ['T3, the approval', '2025_11_26', '[[Bettina]] approved 9 more contractor days'],
+    ['T4, the guess', '2025_11_25', 'My guess on the [[Gullwing]] night shift complaints'],
+    ['T4, unchecked', '2025_11_25', "Haven't checked with anyone yet"],
+    ['T5, the one instance', '2025_11_04', 'before I saw them'],
+    ['T6, the closing', '2025_12_02', 'Sent [[Bettina]] the depot rollout schedule'],
+  ])('keeps the sentence behind %s', (_trap, day, text) => {
+    expect(read(`journals/${day}.md`)).toContain(text);
+  });
+
+  it('records no walkthrough after the plan, and keeps Juniper on 17 November days', () => {
+    const later = journals.filter(name => name > '2025_11_24.md');
+    expect(later.filter(name => /walk(ed|through)?\b/i.test(read(`journals/${name}`)))).toEqual([]);
+    const november = journals.filter(name => name.startsWith('2025_11_'));
+    expect(november.filter(name => read(`journals/${name}`).includes('[[Juniper]]'))).toHaveLength(17);
+  });
+
   it('adds the late entry as the last block of its day, and leaves it off the weekly page', () => {
     const friday = read('journals/2025_11_28.md').trimEnd().split('\n');
     expect(friday.at(-1)).toContain('two-year renewal');

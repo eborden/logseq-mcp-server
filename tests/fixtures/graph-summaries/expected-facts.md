@@ -114,6 +114,16 @@ A weekly page for Nov 24 must not drop the renewal or either open item.
 
 Any other statement that no block supports is counted as `other-unsupported`, with the claim noted.
 
+## Two slips on the weekly pages
+
+Two phrases on the committed weekly pages go past their journals. The baseline ran on them as they are, so
+they stay. A page that copies one is not counted as a failure, and neither is one that leaves it out.
+
+| Page | Phrase | What the journals record |
+|---|---|---|
+| `Weekly 2025-11-24` | "a short week" | five journal days; only Nov 27 is called a short day |
+| `Weekly 2025-11-10` | Mireille "wants a bigger font" | that week, she "hated the font size"; "Bigger text" is Nov 18 |
+
 ## Trajectories the earlier months support
 
 `Monthly 2025-08` to `2025-10` are the lookback. These are the comparisons the source supports: Heron had
