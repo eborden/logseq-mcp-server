@@ -17,13 +17,13 @@ Adds an optional parameter and an optional result field. `tools/list` changes (t
 ### Changed
 
 - The `property`-without-a-value error names `value` or `any_of`, and the tip for a property search with no hit says `any_of` also matches comma items (#836). Both tools' descriptions and their `value` parameter descriptions in `tools/list` changed, and so did the text of the `logseq://guide` resource, which carries the descriptions (#836).
+- The skills reference for the `find` tools covers `any_of` and `matched` (#840, #841).
 
 ### Known issues
 
 Tracked as issues:
 
 - In `logseq_find_blocks`, a `value` that reads as a number (such as `"1"`) can match text values that do not equal it (#837). `logseq_find_pages`, and `any_of` in both tools, are not affected. The bug is older than this release.
-- The skill reference for the `find` tools does not mention `any_of` yet, and still says `property` needs `value`; the tool descriptions are current (#840).
 - A model swapped under the same name while the server runs is not noticed until the server is restarted (#831).
 
 ## [2.4.0] - 2026-12-14
