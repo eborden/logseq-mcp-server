@@ -5,11 +5,11 @@ import { fileURLToPath } from 'url';
 import { LogSeqAuthError, LogSeqNotRunningError } from '../../scripts/lib/logseq-api.js';
 import { FixtureGraphError } from '../integration/helpers/fixture-graph.js';
 import {
-  DEFAULT_APP_BUNDLE,
   GRAPH_COPY_EXCLUDES,
   InstanceDeps,
   InstanceError,
   InstanceProbe,
+  LOGSEQ_APPS,
   LaunchSpec,
   PORT_FIRST,
   PRIVATE_FILE_MODE,
@@ -44,7 +44,8 @@ const SENTINEL = 'pages/logseq-mcp-fixture-sentinel.md';
 const PATHS = instancePaths(WORKTREE);
 /** The copy of GRAPH that start makes and LogSeq opens (#151). */
 const COPY = PATHS.graph;
-const APP = `${DEFAULT_APP_BUNDLE}/Contents/MacOS/Logseq`;
+const APP = '/Applications/Logseq.app/Contents/MacOS/Logseq';
+const OG_APP = '/Applications/Logseq-OG.app/Contents/MacOS/Logseq-OG';
 const TOKEN = 'made-up_Token-123';
 
 type Step = () => Promise<void>;
@@ -492,10 +493,47 @@ describe('startInstance', () => {
     });
   });
 
-  it('honours LOGSEQ_APP', async () => {
-    world.files.set('/Apps/Logseq.app/Contents/MacOS/Logseq', '');
-    await start(world, world.deps({ env: { LOGSEQ_APP: '/Apps/Logseq.app' } }));
-    expect(world.spawned[0].command).toBe('/Apps/Logseq.app/Contents/MacOS/Logseq');
+  it('looks for LogSeq first, then Logseq-OG, each under its own executable name', () => {
+    expect(LOGSEQ_APPS.map(app => `${app.bundle}/Contents/MacOS/${app.executable}`)).toEqual([APP, OG_APP]);
+  });
+
+  it('launches Logseq-OG when it is the only one installed', async () => {
+    world.files.delete(APP);
+    world.files.set(OG_APP, '');
+
+    await start(world);
+
+    expect(world.spawned[0].command).toBe(OG_APP);
+    expect(world.spawned[0].args).toEqual([`--user-data-dir=${PATHS.profile}`]);
+    expect(world.spawned[0].env.HOME).toBe(PATHS.home);
+  });
+
+  it('launches LogSeq when both are installed', async () => {
+    world.files.set(OG_APP, '');
+    await start(world);
+    expect(world.spawned[0].command).toBe(APP);
+  });
+
+  it.each([
+    ['a LogSeq bundle', '/Apps/Logseq.app', 'Logseq'],
+    ['a Logseq-OG bundle', '/Apps/Logseq-OG.app', 'Logseq-OG'],
+    ['a renamed bundle', '/Apps/Notes.app', 'Logseq-OG'],
+  ])('honours LOGSEQ_APP naming %s, whatever else is installed', async (_, bundle, executable) => {
+    world.files.set(OG_APP, '');
+    world.files.set(`${bundle}/Contents/MacOS/${executable}`, '');
+
+    await start(world, world.deps({ env: { LOGSEQ_APP: bundle } }));
+
+    expect(world.spawned[0].command).toBe(`${bundle}/Contents/MacOS/${executable}`);
+  });
+
+  it('does not fall back to an installed app when LOGSEQ_APP holds no LogSeq executable', async () => {
+    world.files.set(OG_APP, '');
+
+    await expect(start(world, world.deps({ env: { LOGSEQ_APP: '/Apps/Other.app' } }))).rejects.toThrow(
+      'LogSeq not found: none of /Apps/Other.app/Contents/MacOS/Logseq, /Apps/Other.app/Contents/MacOS/Logseq-OG exists',
+    );
+    expect(world.spawned).toHaveLength(0);
   });
 
   it('falls back to the next free port when the derived one is taken', async () => {
@@ -816,9 +854,10 @@ describe('startInstance', () => {
     await expect(start(world, world.deps({ platform: 'linux' }))).rejects.toThrow(/macOS only/);
   });
 
-  it('says where to point LOGSEQ_APP when LogSeq is not installed', async () => {
+  it('names both apps and LOGSEQ_APP when neither is installed', async () => {
     world.files.delete(APP);
-    await expect(start(world)).rejects.toThrow(/Set LOGSEQ_APP/);
+    await expect(start(world)).rejects.toThrow(`none of ${APP}, ${OG_APP} exists. Set LOGSEQ_APP`);
+    expect(world.spawned).toHaveLength(0);
   });
 });
 
@@ -839,6 +878,17 @@ describe('stopInstance', () => {
     expect(world.processes.has(9001)).toBe(true);
     expect(world.files.has(PATHS.record)).toBe(false);
     expect(world.files.has(PATHS.config)).toBe(false);
+  });
+
+  it('stops a Logseq-OG instance and leaves the daily Logseq-OG and LogSeq running', async () => {
+    const pid = runningInstance(world, `${OG_APP} --user-data-dir=${PATHS.profile}`);
+    world.processes.set(9001, { commandLine: APP });
+    world.processes.set(9002, { commandLine: OG_APP });
+
+    await expect(stopInstance(WORKTREE, world.deps())).resolves.toEqual({ state: 'stopped', pid });
+
+    expect(world.signals).toEqual([[pid, 'SIGTERM']]);
+    expect([...world.processes.keys()]).toEqual([9001, 9002]);
   });
 
   it('escalates to SIGKILL when the process ignores SIGTERM', async () => {
