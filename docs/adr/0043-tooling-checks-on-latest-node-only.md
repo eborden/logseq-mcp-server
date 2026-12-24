@@ -26,7 +26,7 @@ This covers the `tooling` job only. The Rust job still sets up Node 24 to run `t
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-24
 

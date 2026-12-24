@@ -59,7 +59,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0040-derived-semantic-index-outside-the-graph](0040-derived-semantic-index-outside-the-graph.md) | Keep an opt-in, rebuildable semantic index on local disk, outside the graph and the repo | accepted |
 | [0041-one-c-dependency-in-the-release-build](0041-one-c-dependency-in-the-release-build.md) | Allow one C dependency in the release build, and install musl-tools on the musl leg | accepted |
 | [0042-any-of-property-filter](0042-any-of-property-filter.md) | Add `any_of` to the property filter of both finders | accepted |
-| [0043-tooling-checks-on-latest-node-only](0043-tooling-checks-on-latest-node-only.md) | Run the tooling checks on the latest Node major only | proposed |
+| [0043-tooling-checks-on-latest-node-only](0043-tooling-checks-on-latest-node-only.md) | Run the tooling checks on the latest Node major only | accepted |
 
 ## File naming rule
 
