@@ -1,6 +1,6 @@
 # LogSeq Monthly Summary
 
-Generate a monthly summary by compressing the month's weekly summaries into month-altitude signals, with a trajectory against prior months where the source shows one.
+Generate a monthly summary by compressing the month's weekly summaries into month-altitude signals, stating the trajectory against prior months wherever they or the source show one.
 
 **Routing:** this is for a whole month, built from the `Weekly *` pages. For a single week, use `skills/weekly-summary.md` (and write the weeklies first if they are missing).
 
@@ -99,13 +99,13 @@ Keep three things from the month-shape call's first readable page `summary` for 
 
 ### Step 4: Diff Against Prior Months
 
-For each candidate signal, look for a trajectory, and state the delta in the signal text where there is one:
+Check each candidate signal against the prior months read in Step 3, thread by thread:
 
-- Did it appear in a prior month? → escalating, improving, or unchanged
+- Does a prior month hold the same thread? → the signal states the delta from it: escalating, improving, unchanged, or a count or stage then against now. This is required, since it is what the monthly page adds over the weeklies
 - Has it resolved? → say so explicitly, or drop it
 - Does the source call it new or first? → flag it as a first occurrence. Not finding it in the prior months doesn't make it new
 
-A trajectory is optional. Where none of these applies, state the fact alone, and judge whether to keep it by salience.
+Where neither a prior month nor the source shows a trajectory, state the fact alone, and judge whether to keep it by salience. When choosing what to drop, keep a thread a prior month also holds over a one-off routine detail.
 
 Good: "The [[Vendor]] engagement went from scoping in April to a 3x estimate by Jun 28, with the audit still unfinished." (21 words, carries a trajectory)
 
@@ -139,4 +139,4 @@ The range is the first and last day you queried, inside the month (the whole mon
 
 It detects the monthly granularity from the filename and applies the monthly budget (12-18 words per signal, 200 words total, 10 items target / 12 max, zero em-dashes). A non-zero exit means rewrite and re-run. The gate also fails a page with no `summary-source::` line: it was not built from the month-shape query. Don't write the line without having run the query, and don't invent the numbers. If a tool call failed, say so in the gist, write `summary-source:: files; <the error>` and pass `--allow-files` to the gate.
 
-The gate cannot check two things, so check them by eye: all three sections present with tab indentation, and **every trajectory, cause and "new" or "first" traces to the source**, with each hedge the source holds still there. A signal with no trajectory is fine.
+The gate cannot check two things, so check them by eye: all three sections present with tab indentation, and **every thread a prior month holds states its delta, and every trajectory, cause and "new" or "first" traces to the source or a prior month**, with each hedge the source holds still there. A signal with no earlier thread needs no trajectory.

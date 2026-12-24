@@ -168,14 +168,14 @@ The granularity is detected from the filename (`Weekly *` or `Monthly *`) and th
 
 ## Trend Contextualization
 
-Raw signals become narrative when placed against prior periods. Read the previous 2-3 summaries at the same granularity. A signal gets a trajectory only where the period's source or a prior summary shows one:
+Raw signals become narrative when placed against prior periods. Read the previous 2-3 summaries at the same granularity. Where one of them holds the same thread, or the period's source shows how it moved, the signal states that trajectory:
 
 - **Escalating** — a minor concern is now critical: "Technical debt now blocking delivery" against a prior "considering a refactor"
 - **Trend change** — direction shifted: "Velocity improving after the tooling change" against a prior "multiple sprint misses"
 - **First occurrence** — the source says it is the first, or that it just started: "**Unusual:** First customer escalation in six months". Something missing from the few summaries you read is not thereby new
 - **Continuing** — persistent across periods: "Hiring still stalled - third period waiting on approvals"
 
-Where there is a delta, state it in the signal text: "vendor estimate tripled since scoping last month" carries information that "vendor estimate is high" does not. Where the source shows none, state the fact alone. No trajectory is better than a supplied one.
+State the delta in the signal text: "vendor estimate tripled since scoping last month" carries information that "vendor estimate is high" does not. Where neither a prior summary nor the source shows one, state the fact alone. No trajectory is better than an invented one.
 
 ## Example: Before and After
 

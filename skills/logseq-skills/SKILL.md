@@ -35,7 +35,7 @@ Use this skill when:
 **`skills/monthly-summary.md`** - Create structured monthly summaries from the month's weekly pages
 - Trigger: "summarize my month", "monthly summary", "update the month", "update last month's summary"
 - Source: the month's `Weekly *` pages → `Monthly YYYY-MM.md`
-- Distinct from weekly: weekly compresses, monthly *diffs* against prior months to surface the trajectories the source shows
+- Distinct from weekly: weekly compresses, monthly *diffs* against prior months to surface the trajectories they and the source show
 - Read this when user explicitly requests monthly summaries
 - **Also read `references/summary-compression.md`**
 
