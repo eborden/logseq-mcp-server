@@ -29,6 +29,10 @@ use crate::snippet::{Snippet, first_chars};
 /// Shown after the start of a first block that alone exceeds the limit.
 pub const TRUNCATED_BLOCK_MARKER: &str = "\n[This block is longer than the limit and was truncated here.]";
 
+/// The same, for a first block after property lines: it is over what they left of the limit, which it may be
+/// well under on its own (#805).
+pub const PARTIAL_BLOCK_MARKER: &str = "\n[This block was truncated here.]";
+
 /// A string that isn't blank, as it is.
 fn non_empty(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).filter(|text| !js::trim(text).is_empty())
@@ -65,6 +69,9 @@ pub struct OutlineOptions {
     /// Append `(in [[Page]])` to each block whose page name is known (`context.page`, or a `page`
     /// entity with a name)
     pub show_page: bool,
+    /// Property lines have used part of `max_chars`, so a first block cut short is marked with
+    /// [`PARTIAL_BLOCK_MARKER`]
+    pub after_properties: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,8 +191,9 @@ impl Walk {
                 // A first block over the cap would otherwise render as an empty page.
                 // Keep its start, with a marker, so the reader sees real content.
                 if self.out.is_empty() {
-                    let keep = self.left.saturating_sub(length(TRUNCATED_BLOCK_MARKER) + 1);
-                    self.out.push(format!("{}{TRUNCATED_BLOCK_MARKER}", first_chars(&text, keep)));
+                    let marker = if self.options.after_properties { PARTIAL_BLOCK_MARKER } else { TRUNCATED_BLOCK_MARKER };
+                    let keep = self.left.saturating_sub(length(marker) + 1);
+                    self.out.push(format!("{}{marker}", first_chars(&text, keep)));
                 }
                 return;
             }
@@ -370,9 +378,13 @@ pub fn render_page(page: &Value, options: PageRenderOptions<'_>) -> String {
     let mut outline = Outline { lines: Vec::new(), cut: false };
     if options.blocks_fetched && !properties.cut {
         // The pre-block is the page properties, which are rendered above from its own text
-        outline = render_outline(blocks, OutlineOptions { max_chars: Some(properties.left), skip_pre_blocks: props.from_pre_block, ..Default::default() });
+        let after_properties = properties.left < max_chars;
+        outline = render_outline(
+            blocks,
+            OutlineOptions { max_chars: Some(properties.left), skip_pre_blocks: props.from_pre_block, after_properties, ..Default::default() },
+        );
         // A bare marker after properties means no character of the first block fit: the notice alone says so
-        if properties.left < max_chars && outline.lines == [TRUNCATED_BLOCK_MARKER] {
+        if after_properties && outline.lines == [PARTIAL_BLOCK_MARKER] {
             outline.lines.clear();
         }
     }
@@ -739,6 +751,10 @@ mod tests {
         assert_eq!(cut_at(&pre, 18), "# A\n\naa:: 1\nbb:: 2\n\n- x\n", "exactly at the cap is not cut");
         // properties that fit and leave no room for any of the first block: the notice alone says so
         assert_eq!(cut_at(&pre, 14), "# A\n\naa:: 1\nbb:: 2\n\n[Cut here.]\n");
+        // a first block over what the properties left is kept in part, and its marker doesn't call it over the limit
+        let long = json!({"originalName": "A", "properties": {"aa": "1"}, "children": [{"content": "y".repeat(100)}]});
+        let room = 7 + length(PARTIAL_BLOCK_MARKER) + 1 + 3;
+        assert_eq!(cut_at(&long, room), format!("# A\n\naa:: 1\n\n- y{PARTIAL_BLOCK_MARKER}\n\n[Cut here.]\n"));
         // a line that doesn't fit is left out whole, and the blocks after it too
         assert_eq!(cut_at(&pre, 13), "# A\n\naa:: 1\n\n[Cut here.]\n");
         // the map is the fallback without a pre-block, and counts the same way
