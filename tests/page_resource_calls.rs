@@ -122,3 +122,25 @@ async fn a_failure_that_is_not_the_page_s_is_an_internal_error_with_its_own_mess
     assert_eq!(error.code.0, -32603);
     assert!(!error.message.starts_with("MCP error"), "{}", error.message);
 }
+
+/// The text the resource answers for a page whose property block is one property of `length` characters, followed by `blocks`.
+async fn read_with_property_block(length: usize, blocks: Vec<Value>) -> String {
+    let content = format!("description:: {}", "x".repeat(length));
+    let pre = json!({"id": 11, "uuid": uuid(11), "content": content, "pre-block?": true});
+    let tree: Vec<Value> = std::iter::once(pre).chain(blocks).collect();
+    let logseq = mock_logseq(vec![editor_page(10, "project atlas", "Project Atlas"), Value::Array(tree)]).await;
+    text_of(&resources::read(&client(&logseq), "logseq://page/project%20atlas").await.unwrap())
+}
+
+#[tokio::test]
+async fn the_property_block_is_outside_the_cap_805() {
+    // #805, current and wrong: only the outline is budgeted, so a property block takes the text past the cap uncut
+    let text = read_with_property_block(MAX_PAGE_CHARS + 10_000, vec![editor_block(12, "First")]).await;
+    assert!(text.len() > MAX_PAGE_CHARS + 10_000, "{}", text.len());
+    assert!(!text.contains("[Cut at "));
+
+    // each half is under the cap, and the two together are over it
+    let text = read_with_property_block(40_000, vec![editor_block(12, &"y".repeat(20_000))]).await;
+    assert!(text.len() > 60_000, "{}", text.len());
+    assert!(!text.contains("[Cut at "));
+}
