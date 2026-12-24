@@ -52,7 +52,7 @@ use crate::meta::{ResultMeta, ResultWarning};
 use crate::pages_by_ids::pages_by_ids;
 use crate::paging::{Cut, PagedCut, STALE_CODE, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::period::{Period, Selection, resolve_period};
-use crate::property::{PropertyFilter, Wanted, property_filter};
+use crate::property::{PropertyFilter, property_filter};
 use crate::resolve::RETRY_ADVICE;
 use crate::semantic::search::SemanticSearch;
 use crate::slim::{DEFAULT_SLIM_RESULTS, extract_page_refs, extract_tags, to_slim_block, to_slim_page};
@@ -61,7 +61,7 @@ use crate::tool::{CursorSchema, input_schema, read_only_annotations, success_res
 
 use self::queries::Match;
 use self::scope::{Notes, Scope, check_names, resolve_scope};
-use self::tips::{Others, find_tips};
+use self::tips::{Asked, Others, find_tips};
 
 pub const NAME: &str = "logseq_find_blocks";
 
@@ -207,8 +207,7 @@ impl Filters {
     /// The filters besides `text`, as the tip for a miss names them.
     fn others(&self) -> Others {
         Others {
-            property: self.property.is_some(),
-            any_of: self.property.as_ref().is_some_and(|filter| matches!(filter.wanted, Wanted::AnyOf(_))),
+            property: self.property.as_ref().map(Asked::from),
             period: self.period.is_some(),
             page: self.scope.page.is_some(),
             links_to: !self.scope.links_to.is_empty(),
@@ -482,7 +481,7 @@ pub async fn call_with(
         include_context: args.include_context,
         slim_results: args.slim_results,
         context_missing,
-        others: Others { property: filters.property.is_some(), any_of: args.any_of.is_some(), period: filters.period.is_some(), page: args.page.is_some(), links_to: args.links_to.is_some() },
+        others: Others { property: filters.property.as_ref().map(Asked::from), period: filters.period.is_some(), page: args.page.is_some(), links_to: args.links_to.is_some() },
         text: listing.searched_text.clone(),
         ranking: listing.ranking.clone(),
         tips_enabled,
@@ -913,6 +912,7 @@ async fn find(client: &LogseqClient, filters: &Filters) -> Result<Option<Vec<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::property::Wanted;
     use crate::budget::BUDGET_CHARS;
     use crate::cursor::decode;
     use crate::paging::{NEXT_PAGE, Page};
@@ -1482,7 +1482,7 @@ mod tests {
         let filters = Filters::parse(Some("x"), None, None).unwrap().scoped(scope);
         assert_eq!(filters.describe(), r#"contain "x" and sit on the page "Atlas" and link to "alice" and link to "Bob \"b\"""#);
         let others = filters.others();
-        assert!(others.page && others.links_to && !others.property && !others.period);
+        assert!(others.page && others.links_to && others.property.is_none() && !others.period);
         // what the query is matched against is the ids of the groups, in the order asked
         let wanted = filters.matching();
         assert_eq!(wanted.page.map(|ids| ids.len()), Some(1));
