@@ -366,10 +366,12 @@ describe('ADR-0043: the tooling checks run on the latest Node major only', () =>
 
   it('fails on a matrix, another major, a moving alias, a second setup step or a second guard-test job', () => {
     const ci = readWorkflow('ci.yml');
-    /** ci.yml with one piece of its text replaced, which must be there exactly once. */
+    // The tooling job's own text, up to the next job, so another job on the same Node major changes nothing here.
+    const tooling = /^  tooling:\n(?:(?!  [\w-]+:\n).*\n)*/m.exec(ci)?.[0] ?? '';
+    /** ci.yml with one piece of the tooling job's text replaced, which must be there exactly once in that job. */
     const changed = (from: string, to: string): string => {
-      expect(ci.split(from), `"${from}" in ci.yml`).toHaveLength(2);
-      return ci.replace(from, () => to);
+      expect(tooling.split(from), `"${from}" in the tooling job`).toHaveLength(2);
+      return ci.replace(tooling, () => tooling.replace(from, () => to));
     };
     const version = `node-version: ${LATEST_MAJOR}\n`;
     const name = '    name: Type-check and guard tests\n';
