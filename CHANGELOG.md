@@ -6,7 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note.
 
-## [Unreleased]
+## [2.5.0] - 2026-12-23
+
+Adds an optional parameter and an optional result field. `tools/list` changes (the new `any_of`, and the descriptions of `logseq_find_blocks` and `logseq_find_pages`); a call that succeeded in 2.4.0 matches what it matched then.
 
 ### Added
 
@@ -15,6 +17,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - The `property`-without-a-value error names `value` or `any_of`, and the tip for a property search with no hit says `any_of` also matches comma items (#836). Both tools' descriptions and their `value` parameter descriptions in `tools/list` changed, and so did the text of the `logseq://guide` resource, which carries the descriptions (#836).
+
+### Known issues
+
+Tracked as issues:
+
+- In `logseq_find_blocks`, a `value` that reads as a number (such as `"1"`) can match text values that do not equal it (#837). `logseq_find_pages`, and `any_of` in both tools, are not affected. The bug is older than this release.
+- The skill reference for the `find` tools does not mention `any_of` yet, and still says `property` needs `value`; the tool descriptions are current (#840).
+- A model swapped under the same name while the server runs is not noticed until the server is restarted (#831).
 
 ## [2.4.0] - 2026-12-14
 
@@ -341,6 +351,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[2.5.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.2.0...v2.3.0
