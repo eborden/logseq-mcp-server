@@ -26,7 +26,7 @@ We keep the rest of [ADR-0022 (minimum-node-22-12)](0022-minimum-node-22-12.md),
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-24
 
