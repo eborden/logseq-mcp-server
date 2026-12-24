@@ -404,6 +404,21 @@ mod tests {
         assert_eq!(text, "# atlas\n\ntype:: project\nstatus:: active\n\n## Blocks (2)\n\n- body\n");
     }
 
+    // Current behaviour, not endorsed (#804): the first pre-block of the whole alias group is taken for the page's
+    // properties, so an alias page's shows as the main page's, and its other pre-blocks are dropped
+    #[test]
+    fn an_alias_page_s_pre_block_is_shown_as_the_main_page_s_properties_804() {
+        let mut aliased = block(5, 11, 11, 11, "status:: retired");
+        aliased["pre-block?"] = json!(true);
+        let context = json!({
+            "page": "atlas",
+            "mainPage": {"id": 10, "name": "atlas", "properties": {"type": "project"}},
+            "directBlocks": [block(2, 10, 10, 10, "body"), aliased],
+        });
+        let text = render_topic_context(&context, ContextRenderOptions::default());
+        assert_eq!(text, "# atlas\n\nstatus:: retired\n\n## Blocks (2)\n\n- body\n");
+    }
+
     #[test]
     fn compact_shows_a_snippet_and_the_uuid_and_a_heading_level_moves_the_sections() {
         let text = render_topic_context(&context(), ContextRenderOptions { compact: true, heading_level: 2 });
