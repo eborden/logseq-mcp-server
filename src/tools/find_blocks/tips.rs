@@ -6,14 +6,29 @@
 use serde_json::{Value, json};
 
 use crate::js;
+use crate::property::{PropertyFilter, Wanted};
 use crate::tips::{Kind, MAX_TIPS, suggest_call, suggest_topic};
+
+/// What a property filter asked the property to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Value,
+    AnyOf,
+}
+
+impl From<&PropertyFilter> for Asked {
+    fn from(filter: &PropertyFilter) -> Asked {
+        match filter.wanted {
+            Wanted::Value(_) => Asked::Value,
+            Wanted::AnyOf(_) => Asked::AnyOf,
+        }
+    }
+}
 
 /// The filters other than `text` a search had, which the tip for a miss names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Others {
-    pub property: bool,
-    /// The property was asked for with `any_of`, not `value`
-    pub any_of: bool,
+    pub property: Option<Asked>,
     pub period: bool,
     /// The search was limited to the blocks on a page
     pub page: bool,
@@ -68,10 +83,10 @@ pub fn find_tips(text: Option<&str>, others: Others, results: &[Value], matches:
 /// are listed in that order, with "and" before the last.
 fn how_the_filters_match(others: Others) -> String {
     let mut notes = Vec::new();
-    if others.any_of {
-        notes.push("An any_of string must equal a property value or one comma item of it");
-    } else if others.property {
-        notes.push("A property value must equal the stored text (any_of also matches comma items)");
+    match others.property {
+        Some(Asked::Value) => notes.push("A property value must equal the stored text (any_of also matches comma items)"),
+        Some(Asked::AnyOf) => notes.push("An any_of string must equal a property value or one comma item of it"),
+        None => {}
     }
     if others.period {
         notes.push("A period covers journal blocks only");
@@ -130,22 +145,22 @@ mod tests {
 
     #[test]
     fn a_miss_with_no_text_says_how_the_other_filters_match_and_has_no_word_to_suggest() {
-        let said = |property: bool, period: bool| find_tips(None, Others { property, period, ..Others::default() }, &[], Some(0));
-        assert_eq!(said(true, true), ["No match. A property value must equal the stored text (any_of also matches comma items), and a period covers journal blocks only: loosen a filter."]);
-        assert_eq!(said(true, false), ["No match. A property value must equal the stored text (any_of also matches comma items): loosen a filter."]);
-        assert_eq!(said(false, true), ["No match. A period covers journal blocks only: loosen a filter."]);
+        let said = |property: Option<Asked>, period: bool| find_tips(None, Others { property, period, ..Others::default() }, &[], Some(0));
+        assert_eq!(said(Some(Asked::Value), true), ["No match. A property value must equal the stored text (any_of also matches comma items), and a period covers journal blocks only: loosen a filter."]);
+        assert_eq!(said(Some(Asked::Value), false), ["No match. A property value must equal the stored text (any_of also matches comma items): loosen a filter."]);
+        assert_eq!(said(None, true), ["No match. A period covers journal blocks only: loosen a filter."]);
         // a page and links to pages say how they match, after the others, and three notes read as a list
         let pages = Others { page: true, links_to: true, ..Others::default() };
         assert_eq!(
             find_tips(None, pages, &[], Some(0)),
             ["No match. A page covers the blocks written on it and on its aliases, and a link is a [[link]] or a #tag, not plain words, and every links_to page is needed: loosen a filter."]
         );
-        let three = Others { property: true, period: true, links_to: true, page: false, any_of: false };
+        let three = Others { property: Some(Asked::Value), period: true, links_to: true, page: false };
         assert_eq!(
             find_tips(None, three, &[], Some(0)),
             ["No match. A property value must equal the stored text (any_of also matches comma items), a period covers journal blocks only, and a link is a [[link]] or a #tag, not plain words, and every links_to page is needed: loosen a filter."]
         );
-        let any = Others { property: true, any_of: true, ..Others::default() };
+        let any = Others { property: Some(Asked::AnyOf), ..Others::default() };
         assert_eq!(
             find_tips(None, any, &[], Some(0)),
             ["No match. An any_of string must equal a property value or one comma item of it: loosen a filter."]
