@@ -587,6 +587,23 @@ describe('startInstance', () => {
     expect(world.activated).toEqual([]);
   });
 
+  // The instance may run one app while the maintainer's LogSeq is the other, with another bundle id.
+  it.each(['com.electron.logseq', 'com.logseq.logseq-og'])(
+    'never activates %s, whichever app the instance runs',
+    async bundleId => {
+      world.front = { pid: 1111, bundleId };
+      world.readiness = [
+        async () => {
+          world.front = { pid: 4242, bundleId: 'org.logseq.instance' };
+        },
+        async () => {},
+      ];
+      await start(world);
+
+      expect(world.activated).toEqual([]);
+    },
+  );
+
   it('leaves focus alone when the instance never takes it, or the user has moved on', async () => {
     await start(world);
     expect(world.activated).toEqual([]);

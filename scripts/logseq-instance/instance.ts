@@ -58,8 +58,8 @@ export const PRIVATE_FILE_MODE = 0o600;
  * `--user-data-dir` and `~/.logseq`, so the isolation in `launchSpec` covers either.
  */
 export const LOGSEQ_APPS = [
-  { bundle: '/Applications/Logseq.app', executable: 'Logseq' },
-  { bundle: '/Applications/Logseq-OG.app', executable: 'Logseq-OG' },
+  { bundle: '/Applications/Logseq.app', executable: 'Logseq', bundleId: 'com.electron.logseq' },
+  { bundle: '/Applications/Logseq-OG.app', executable: 'Logseq-OG', bundleId: 'com.logseq.logseq-og' },
 ] as const;
 
 /** How long `start` waits for the API and the graph, and how often it asks. */
@@ -321,15 +321,17 @@ export function parseFrontApp(info: string): FrontApp | undefined {
  * instance's own process is the frontmost one: if the maintainer has moved on to something else,
  * it leaves them there. Best effort, so a failure here never fails `start`.
  *
- * It does nothing when the app in front at launch has the instance's own bundle id, which is the
- * maintainer's own LogSeq. `open -b` resolves a bundle id through LaunchServices, which could
- * pick the instance again or that real LogSeq, and it sends a running app a reopen event that
- * Electron answers by showing or creating a window. The guard never sends their LogSeq anything.
+ * It does nothing when the app in front at launch is a LogSeq: it has the instance's own bundle id
+ * or one of LOGSEQ_APPS', which makes it the maintainer's own, of the same kind as the instance or
+ * the other one. `open -b` resolves a bundle id through LaunchServices, which could pick the
+ * instance again or that real LogSeq, and it sends a running app a reopen event that Electron
+ * answers by showing or creating a window. The guard never sends their LogSeq anything.
  */
 export function focusGuard(previous: FrontApp | undefined, instancePid: number, deps: InstanceDeps) {
   return {
     async tick(): Promise<void> {
       if (previous === undefined || previous.pid === instancePid) return;
+      if (LOGSEQ_APPS.some(app => app.bundleId === previous.bundleId)) return;
       try {
         const front = await deps.frontmostApp();
         // Only an app that is still running: `open -b` would launch one that quit during startup.
