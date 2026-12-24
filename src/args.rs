@@ -853,6 +853,27 @@ mod tests {
         assert_eq!(narrow(json!({"small": 255, "medium": 65535, "wide": 4294967295u64})).unwrap(), Narrow { small: 255, medium: Some(65535), wide: Some(4_294_967_295) });
     }
 
+    /// The signed types narrower than `i64`. No tool takes one today (the one signed argument is an `i64` date).
+    #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+    #[allow(dead_code)]
+    struct NarrowSigned {
+        small: i8,
+        medium: Option<i16>,
+        wide: Option<i32>,
+    }
+
+    fn narrow_signed(sent: Value) -> Result<NarrowSigned, String> {
+        parse_args::<NarrowSigned>(arguments(sent).as_ref()).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_value_outside_a_narrow_signed_type_is_refused_as_a_mismatch_780() {
+        // A known bug (#780), pinned as it is: the refusal says a number is not a number
+        assert_eq!(narrow_signed(json!({"small": 128})).unwrap_err(), message("small", "128", "a number, not a number", Some("5")));
+        assert_eq!(narrow_signed(json!({"small": 1, "medium": -32769})).unwrap_err(), message("medium", "-32769", "a number, not a number", Some("5")));
+        assert_eq!(narrow_signed(json!({"small": 1, "wide": 2147483648u64})).unwrap_err(), message("wide", "2147483648", "a number, not a number", Some("5")));
+    }
+
     #[test]
     fn what_was_sent_is_parsed_into_the_struct_and_defaults_fill_in() {
         let parsed = sample(json!({})).unwrap();
