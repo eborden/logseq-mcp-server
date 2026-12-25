@@ -232,7 +232,7 @@ Verify against the graph with `logseq_find_blocks`: `text` is the marker (`"TODO
 
 This call reads marker state only. It doesn't replace the period query and can't tell you what the period held.
 
-**Check past the end of the period before calling anything unresolved.** An item raised on the last Thursday of the period may have been closed the following Monday. The open-items call above ends today, so it already shows what is still open; drop anything it no longer lists. For a DONE you need to see, `logseq_find_blocks` with `text` `"DONE "` over the same dates finds it. A summary that lists closed work as open is worse than one that omits it.
+**Check past the end of the period before calling anything unresolved.** An item raised on the last Thursday of the period may have been closed the following Monday. The open-items call above ends today, so it already shows what is still open; drop anything it no longer lists. On an existing page, for a DONE you need to see, `logseq_find_blocks` with `text` `"DONE "` over the same dates finds it. A new page needs no such search. A summary that lists closed work as open is worse than one that omits it.
 
 Block UUIDs come from the `logseq_find_blocks` hits above, or from the blocks the period query returned.
 
