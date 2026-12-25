@@ -62,11 +62,11 @@ base64 = "0.22"
 # ADR-0023; maintained by gwenn and thomcc; 15 million downloads of this version). `bundled` compiles SQLite's C source into
 # the binary (libsqlite3-sys, MIT; SQLite itself is public domain), with FTS5 on, so no system library is needed and the
 # musl build stays static. It is the one dependency in the tree that compiles C: the release legs need a C compiler (the
-# macOS runners and ubuntu-latest have one), which ADR-0035 did not need before (ADR-0041: the musl leg installs `musl-tools`). `default-features = false` drops its
+# macOS runner and ubuntu-latest have one), which ADR-0035 did not need before (ADR-0041: the musl leg installs `musl-tools`). `default-features = false` drops its
 # `cache` feature (hashlink), `modern_sqlite` stays on only through `bundled`, and nothing else is on. It adds
 # libsqlite3-sys, fallible-iterator and fallible-streaming-iterator (MIT OR Apache-2.0) and, as build tools,
 # pkg-config and vcpkg (not in the binary, so not in the notices). bitflags and smallvec were already in the tree. cc (with
-# shlex and find-msvc-tools) was locked before only for a platform the release doesn't build, and is now built on all three.
+# shlex and find-msvc-tools) was locked before only for a platform the release doesn't build, and is now built on every release target.
 # Pinned with `=` to 0.40.2, the newest version that builds on rust-toolchain.toml's 1.88: from 0.41 rusqlite declares Rust
 # 1.89. 0.40.2 bundles SQLite 3.53.2, which RUSTSEC-2026-0459 lists as affected (fixed in 0.41 with SQLite 3.54): see the PR for #786.
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
