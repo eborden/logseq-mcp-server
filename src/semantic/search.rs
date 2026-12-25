@@ -332,6 +332,8 @@ impl Fallback {
             Cause::Embedder(EmbedError::Permanent(_)) => "The user checks that `semantic.model` names an embedding model the endpoint has.",
             Cause::Embedder(_) => "The user starts the embedder; no restart is needed. Try `query` again after that.",
             Cause::EmbedTimeout(_) => "Try `query` again in a moment.",
+            // A pass has found the model replaced (#831): the server does not build the index again until a restart.
+            Cause::IndexMismatch(_) if self.status.last_pass == Some(PassEnd::Stopped(Unavailable::OtherModel)) => "The user restarts the server, which builds the index again with the model the endpoint has now.",
             Cause::IndexAbsent => "The server builds it in the background from its first start with `semantic` configured; try again later.",
             Cause::IndexMismatch(_) => "The server builds it again for the current setup; try again after that.",
             Cause::IndexEmpty => "The server is building it in the background; try again later.",
