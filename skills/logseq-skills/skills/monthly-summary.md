@@ -65,7 +65,7 @@ Calendar months do not align to work weeks. Handle the boundaries explicitly:
 ls <graph>/pages/ | grep "Monthly YYYY-MM"
 ```
 
-Update in place when one exists, the same as the weekly workflow.
+Update in place when one exists, the same as the weekly workflow: its lines stay word for word, and a change is proposed (reference, "Updating a Page").
 
 ### Step 3: Read the Constituent Weeklies and Prior Months
 

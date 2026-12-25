@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- When `logseq-skills` updates a summary page, lines already on the page stay word for word (#876). It may still add new lines, and it proposes a change to an existing line in its reply instead of making it. `## Unresolved`, the `summary-source::` line, tags-line links and the partial-period caveat change as before. The weekly skill's own check now allows 14 signals, as the budget table does, instead of 10.
 - The `weekly_summary` and `monthly_summary` prompts follow more of the summary rules of `logseq-skills` (#865), for clients that don't have the skill. They merge only what the source connects, never cut a hedge, don't word sequence as cause and don't state an open item in both Signals and Unresolved. They search `LATER` blocks as well as `TODO`, `DOING` and `NOW`, and check for the period's own page first. `monthly_summary` asks for a trajectory only where an earlier month or the month's notes show one, instead of merging or dropping a signal without one. On an existing page for a period that has ended, an `## Unresolved` entry is dropped only when something shows it closed inside the period. The description of `monthly_summary` changed, in `prompts/list` and in the `logseq://guide` resource. Tool definitions and results are unchanged.
 
 ### Removed

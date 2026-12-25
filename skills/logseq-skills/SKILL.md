@@ -73,6 +73,7 @@ Use this skill when:
 - Output structure, LogSeq formatting (tabs, `[[refs]]`, `((uuids))`), open-item verification
 - Reading the period: the query first, journal files only after a tool call has failed
 - Changed journals: a page's `summary-source::` line is compared with its period before the page is updated, checked or used for a month
+- Updating a page: lines already on it stay word for word, new ones are added, and a change to an old one is proposed, not applied
 - Journal day links: written in the graph's `:journal/page-title-format` (read from `<graph>/logseq/config.edn`), never a hardcoded format
 - Trend contextualization and a before/after compression example
 - **ALWAYS read this alongside any `skills/*-summary.md` sub-skill**
