@@ -39,6 +39,7 @@ The skeleton (#87) and its content:
 - #89: a hub page with 100+ neighbours (done, see "The hub" below)
 - #61: a topic with a page of 12 linking blocks, for the ranking of the references of `explore_context` (see "The crowded topic" below)
 - #498: roll-up pages for the leaf rule and the snippets of `explore_network`, at, under and over the threshold (see "Roll-up pages" below)
+- #756: a page that mentions itself from nested blocks, for the timeline of a page (see "A page that mentions itself" below)
 - #90: `npm run test:integration` runs against this graph only, with exact assertions (done; see `tests/integration/setup.md`)
 
 | Page | Exists to test |
@@ -287,8 +288,8 @@ written `Row N on [[popular topic]]`, and the target has no file.
 `light source`.
 
 The blocks avoid the letter `e` on purpose: `tests/integration/result-caps.test.ts` searches for `e` and expects fewer than
-`find_blocks`' maximum of 500 matches. The fixture holds 1,145 blocks, 478 of them with an `e` (667 without: 2 older ones, these 14,
-the 10 of the roll-up pages below, the 101 of `quartz log` and the 540 of `quartz outline`). With an `e` in these 24 it would be 502. Keep new fixture blocks
+`find_blocks`' maximum of 500 matches. The fixture holds 1,164 blocks, 489 of them with an `e` (675 without: these 14,
+the 10 of the roll-up pages below, the 101 of `quartz log`, the 540 of `quartz outline`, the 6 of `mirror hall` and 4 others, today's journal's empty block among them). With an `e` in these 24 it would be 513. Keep new fixture blocks
 without the letter, or change that test.
 
 ## Roll-up pages (#498)
@@ -356,6 +357,28 @@ second starts at `Row 201` and is cut by the budget (`result_size_truncated`, ab
 The tests (`tests/integration/outline-cursor.test.ts`) take the expected blocks from the bullets of this file, in order, and the
 text of each names the block, so nothing is read from the instance to know what to expect.
 
+## A page that mentions itself (#756)
+
+`mirror hall` (`pages/mirror hall.md`) has `alias:: looking glass` and two nested blocks that mention it: one links
+`[[mirror hall]]` (its own page) and one, a level deeper, links `[[looking glass]]` (the alias). In the page mode of
+`explore_timeline` each of the two is in the page's block tree and is returned by the mentions query too, and has to be
+listed once (#653). No other page links either name, it links nothing else, and it has no tags, tasks or dates. Its
+blocks avoid the letter `e` (see "The crowded topic" above).
+
+| Block, indented by depth | Mentions |
+|---|---|
+| `alias:: looking glass` (the page properties block) | the alias, from its property |
+| `Row A holds a child` | |
+| &nbsp;&nbsp;`Child A links [[mirror hall]], its own hall` | the page |
+| `Row B holds a child` | |
+| &nbsp;&nbsp;`Child B has a child of its own` | |
+| &nbsp;&nbsp;&nbsp;&nbsp;`Grandchild B links [[looking glass]], an alias of this hall` | the alias |
+
+`explore_timeline` on `mirror hall`: one entry with no date holding those 6 blocks as a tree, `totalDays` 0 and
+`totalBlocks` 6, with `resolvedAliases` `looking glass`, `mirror hall`. With `max_blocks` 2 it makes 3 pages, and
+`totals.blocks` is 6 (`tests/integration/temporal-queries.test.ts`). Before #653 was fixed the two mentioning blocks came
+a second time, for 8 blocks and 4 pages.
+
 ## Files LogSeq writes when it opens the folder
 
 The repo `.gitignore` ignores them, so they never get committed:
@@ -379,17 +402,17 @@ creates **today's journal page** in its database when the graph opens, whether o
 the file, and its date changes every day. Exact assertions on page, journal or `find_pages`
 counts must exclude it, and date-range tests must use fixed windows that end before 2026.
 
-Measured total (#139, re-measured with #553 on LogSeq 0.10.15, a per-worktree instance: `getAllPages`): the graph
-holds **332 pages** in `:block/name`, built-in pages and today's journal included. They are:
+Measured total (#139, re-measured with #756 on a per-worktree instance: a Datalog query of `:block/name`): the graph
+holds **334 pages** in `:block/name`, built-in pages and today's journal included. They are:
 
 | Part | Count |
 |---|---|
-| Pages with a file (`pages/` and `journals/`; 10 of them are journals) | 167 |
+| Pages with a file (`pages/` and `journals/`; 10 of them are journals) | 168 |
 | Built-in pages, none with a file (the 16 listed above) | 16 |
 | Today's journal | 1 |
-| Pages with no file: link targets, property keys, block-embed uuids, alias stubs, namespace parents | 148 |
+| Pages with no file: link targets, property keys, block-embed uuids, alias stubs, namespace parents | 149 |
 
-Without today's journal that is 331, and without the built-ins too, 315. There is no `readme` page and no
-`#NN` tag page, and no README among the 168 indexed files (167 pages plus `config.edn`). The number moves
+Without today's journal that is 333, and without the built-ins too, 317. There is no `readme` page and no
+`#NN` tag page, and no README among the 169 indexed files (168 pages plus `config.edn`). The number moves
 whenever a page, a property key or a block embed is added to the fixture, and nothing in the tests pins it,
 so the tests compute what they need rather than copy it (#90).

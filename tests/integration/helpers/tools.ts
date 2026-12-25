@@ -270,6 +270,11 @@ export async function exploreTimeline(client: LogseqClient, options: TimelineQue
   ).value;
 }
 
+/** The next page of a `logseq_explore_timeline` result: a call with its `nextCursor` and no other argument (ADR-0038). */
+export async function exploreTimelineNext(client: LogseqClient, cursor: string): Promise<Json> {
+  return (await callTool(client, 'logseq_explore_timeline', { cursor })).value;
+}
+
 export async function getGraphInfo(client: LogseqClient): Promise<Json> {
   return (await callTool(client, 'logseq_get_graph', {})).value;
 }
