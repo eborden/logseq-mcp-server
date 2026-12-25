@@ -275,12 +275,12 @@ fn summary_rules(budget: &SummaryBudget) -> String {
         format!("- Signals: {items} items, {words} words each, one sentence, {total} words in total, no em-dashes."),
         "- Each signal is the thing plus the number or the stake, then stop. Cut explanations.".to_owned(),
         "- Keep what cannot be rebuilt from other systems (how a person works, a boundary, a judgment call) before ticket counts or figures.".to_owned(),
-        "- Merge only what the source itself connects: the same thing followed over days, one kind of thing counted, or facts a block names together. A shared person, project or date is not a connection. Over the limits, merge those, then drop the least substantial item. Use a flat list with no theme headers.".to_owned(),
+        "- Merge only what the source itself connects: the same thing followed over days, one kind of thing counted, or facts a block names together. A shared person, project or date is not a connection. Over the limits, merge those, then drop the least substantial item. Never state the same open item in both \"## Signals\" and \"## Unresolved\". Use a flat list with no theme headers.".to_owned(),
         "- Never cut a hedge (proposed, preferred, planned, hypothesis, guess, unchecked, may) to meet the limits: cut other words or the whole signal.".to_owned(),
-        "- Sequence is not cause: word one event as the cause or background of another only when the source does.".to_owned(),
+        "- Sequence is not cause: word one event as the cause or background of another only when the source does, in the gist too.".to_owned(),
         "- Mark sparingly with **Win:**, **Frustration:**, **Unusual:** or **Milestone:**. Leave routine items unmarked.".to_owned(),
         "- [[Link]] only significant people and topics. Open items are ((block-uuid)) refs, never pasted text.".to_owned(),
-        r###"- "## Unresolved" lists only items still open, except on an existing page for a period that has ended. There, drop an entry only if a journal entry of the period says it was done or dropped, or its block is DONE or CANCELED and the latest CLOCK line in its :LOGBOOK: ends inside the period (read the block with logseq_get_block if you don't have it). Keep every other entry, add open items the page misses, and tell me which closed entries you kept because nothing in the period dates them."###.to_owned(),
+        r###"- "## Unresolved" lists only items still open. If you are updating a page whose period has ended, drop an entry only when the period shows it closed (a journal entry in it says done or dropped, or the latest CLOCK line of a DONE or CANCELED block, read with logseq_get_block, ends inside it). Keep the rest, add missed open items and tell me which closed ones you kept."###.to_owned(),
         r###"- Output: a "tags::" line, a 2-sentence gist, then "## Signals", "## Unresolved" and "## Personal" (all three, even if empty), indented with tabs."###.to_owned(),
     ]
     .join("\n")
@@ -290,6 +290,11 @@ fn summary_rules(budget: &SummaryBudget) -> String {
 /// long list cuts the newest. This says how to reach the last `n`: the cursor reads on, page by page (ADR-0038, #551).
 fn newest_last(n: u32) -> String {
     format!("Names come A-Z, oldest first, so the newest are last: while hasMore is true, call again with only its nextCursor as cursor. The last {n} names are the newest.")
+}
+
+/// The period's own page may hold entries a fresh summary would lose.
+fn existing_page_check(name: &str) -> String {
+    format!(r#"First check whether a page named "{name}" already exists (logseq_get_page, detail "full"). If it does, update it."#)
 }
 
 fn skill_note(skill: &str) -> String {
@@ -304,10 +309,12 @@ fn build_weekly_summary(args: &Arguments, today: CalendarDate) -> Result<String,
         format!("Write a weekly summary of my LogSeq journal for the work week starting Monday {monday}, through {end_iso}.{partial_note}"),
         skill_note("weekly-summary"),
         String::new(),
+        existing_page_check(&format!("Weekly {monday}")),
+        String::new(),
         "Steps:".to_owned(),
         format!("1. logseq_explore_timeline with start_date {start}, end_date {end} and max_blocks 200 (a bigger result can be saved to a file and never shown to you). If the first page has summary.topConcepts, use it to pick the threads to read closely. While hasMore is true, call it again with only its nextCursor as cursor. If a result comes back saved to a file, don't open the file or raise max_blocks: lower it (and keep the lower value for the pages after), and say in the gist that part of the week went unread."),
         format!(r#"2. For trend context, logseq_find_pages with text "Weekly", then logseq_get_page (detail "full") on the 2 or 3 most recent. {FULL_PAGE_NOTE} {} Read them for trends only, not for style."#, newest_last(3)),
-        "3. Find what is still open: look for TODO, DOING and NOW blocks in the week (and any closed since) with logseq_find_blocks. Report only items still open, except as the rules below say for an existing page of an ended week.".to_owned(),
+        "3. Find what is still open: look for TODO, DOING, NOW and LATER blocks in the week (and any closed since) with logseq_find_blocks. Report only items still open, except as the rules below say for an existing page of an ended week.".to_owned(),
         "4. Write the summary.".to_owned(),
         String::new(),
         summary_rules(&SummaryBudget { words: "10-15", total: 150, items: "at most 12" }),
@@ -327,12 +334,14 @@ fn build_monthly_summary(args: &Arguments, today: CalendarDate) -> Result<String
         String::new(),
         "A monthly summary diffs weeks against earlier months. Listing what happened is the failure mode.".to_owned(),
         String::new(),
+        existing_page_check(&format!("Monthly {month}")),
+        String::new(),
         "Steps:".to_owned(),
         format!(r#"1. logseq_find_pages with text "Weekly {month}", then logseq_get_page (detail "full") on each. {FULL_PAGE_NOTE} If a week is missing, say so; do not invent it."#),
         format!(r#"2. logseq_find_pages with text "Monthly" (to find the newest pages: {}), then logseq_get_page (detail "outline") on the 1 or 2 most recent, for trajectory context only: its top-level blocks are the section headings with child counts, and an outline that comes back with a nextCursor is read on with only its nextCursor as cursor. Then logseq_get_block with include_children true on the uuid of the Signals heading (and any other section that matters) for the threads under it."#, newest_last(2)),
         format!("3. Spot-check the busiest days in the raw journal: logseq_explore_timeline with start_date {start}, end_date {end}, include_content false, top_concepts_limit 20 and max_blocks 500 for the shape (the first page's summary covers the whole month), then a narrow range with content and max_blocks 200 for any day a weekly flagged. While hasMore is true on either call, call it again with only its nextCursor as cursor, until a result has no nextCursor or you have what the step needs. If a result is saved to a file, don't open the file or raise max_blocks: lower it, and say in the gist that part of the month went unread."),
         "4. Check each candidate signal against the earlier months. Where one holds the same thread, or this month's notes show how it moved, state that change in the signal: escalating, improving, unchanged, resolved, or a count or stage then against now. Where neither shows one, state the fact alone: no trajectory is better than an invented one. Call something new or first only when the notes say so, not because an earlier month lacks it.".to_owned(),
-        "5. Verify open items against the journal, past the end of the month, before listing any as unresolved.".to_owned(),
+        "5. With logseq_find_blocks, find TODO, DOING, NOW and LATER blocks from the start of the month to today, and verify them past the end of the month before listing any as unresolved, except as the rules below say for an existing page of an ended month.".to_owned(),
         String::new(),
         summary_rules(&SummaryBudget { words: "12-18", total: 200, items: "at most 12" }),
         String::new(),
