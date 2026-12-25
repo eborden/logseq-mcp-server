@@ -69,7 +69,7 @@ Update in place when one exists, the same as the weekly workflow.
 
 ### Step 3: Read the Constituent Weeklies and Prior Months
 
-Read every `Weekly *` page in the month, plus the 1-2 most recent `Monthly *` pages for trajectory context.
+Read every `Weekly *` page in the month, plus the 1-2 most recent `Monthly *` pages for trajectory context. Compare the `summary-source::` line of each of those weekly pages, and of this month's page if Step 2 found one, with its period (reference, "Changed Journals"), one call per page.
 
 **Read prior pages for trend CONTENT only, never for style.** Summaries written before the word budget existed run well over it, with multi-sentence bullets and em-dashes. They are not the target. The reference's Compression Rules outrank any precedent in the graph; if a prior summary and the budget disagree on length, the budget wins.
 
