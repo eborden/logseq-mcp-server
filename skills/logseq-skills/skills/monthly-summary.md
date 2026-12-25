@@ -105,7 +105,7 @@ Call `logseq_find_blocks` with `text` set to the marker (`"TODO "`, then `"DOING
 
 This call reads marker state only. It can't tell you what the month held: that comes from the weekly pages.
 
-Carry forward only genuinely open items. On an existing page for a month that has ended, a marker now doesn't decide whether an entry stays: keep it unless something shows it closed within the month, and add the items open at its close, closed since or not (reference, "Unresolved Items"). Apply the expired-text check from the reference with extra care at this altitude — a TODO carrying a deadline in its own words has usually come due within a month.
+Carry forward only genuinely open items. A new page leaves off an item closed since, even for a month that has ended and even one a weekly page still lists. On an existing page for a month that has ended, a marker now doesn't decide whether an entry stays: keep it unless something shows it closed within the month, and add the items open at its close, closed since or not (reference, "Unresolved Items"). Apply the expired-text check from the reference with extra care at this altitude — a TODO carrying a deadline in its own words has usually come due within a month.
 
 ### Step 6: Write and Verify the Page
 
