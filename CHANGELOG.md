@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The server instructions no longer say `Search is literal (no synonyms)` (#889). It read as if no search could match by meaning, but `logseq_find_blocks` `query` ranks by meaning when semantic search is set up. The recorded result of the `logseq://guide` resource, which holds the instructions, changed with it, in text only. Tool definitions are unchanged.
 
+### Fixed
+
+- With semantic search on, a server that stays up no longer keeps indexing after the embedding model is replaced under the same name: its periodic pass stops and asks for a restart (#831).
+
 ## [2.6.0] - 2026-12-25
 
 No tool-contract change: `tools/list` and the recorded tool results are as in 2.5.0. The recorded results of the `weekly_summary` and `monthly_summary` prompts and of the `logseq://guide` resource changed, in text only. Most of the release is the summary workflows of the `logseq-skills` plugin skills: yearly summaries, a truth pass, each level built from the one below, and tighter rules on what a summary may claim and what an update may change. There is also no Intel macOS build any more (see Removed).
