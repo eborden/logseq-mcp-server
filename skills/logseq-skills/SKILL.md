@@ -43,7 +43,7 @@ Use this skill when:
 **`skills/validate-summary.md`** - Check a summary page's claims against the journals
 - Trigger: "is this summary true", "check my monthly summary against my journals", "fact-check last week's summary"
 - Also runs after a summary is written (see Gates)
-- Reports each finding with its source block and a proposed rewrite; edits only what the user approves, and never removes a line
+- Reports each finding with its source block and a proposed rewrite; edits only what the user approves, and never removes a line that was already on the page
 
 **`skills/concept-linking.md`** - Add `[[refs]]` to existing notes for concepts that already have pages
 - Trigger: "add links to this block", "link the concepts in", "tag existing pages in these notes", "auto-link my journal"

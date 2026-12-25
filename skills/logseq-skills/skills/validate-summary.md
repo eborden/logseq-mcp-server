@@ -14,7 +14,7 @@ Check a weekly or monthly page for statements the journals don't support, and re
 
 A reader that did not write the page. If you did not write or update it in this session, check it yourself.
 
-If you did, start a subagent and give it only: the path of this file, the page name, the period, which lines to check, and the signal sources file if there is one. No drafts, reasoning or account of the period from this session. Relay its findings as it gave them. If your host can't start a subagent, make a second pass yourself, and tell the user that it was not independent.
+If you did, start a subagent and give it only: the path of this file, the page name, the period, which lines to check, and the signal sources file if there is one. No drafts, reasoning or account of the period from this session. Relay its findings as it gave them, judgment calls included. If your host can't start a subagent, make a second pass yourself, and tell the user that it was not independent.
 
 ## Steps
 
@@ -25,9 +25,9 @@ If you did, start a subagent and give it only: the path of this file, the page n
 
 | Finding | The line |
 |---|---|
-| `plan-as-done` | says something happened, and the period's journals record a plan, a task or an intention. A `DONE` marker doesn't say when: search from the period's end to today for an entry that does |
+| `plan-as-done` | says something happened, and the period's journals record only a plan, a task or an intention. A `DONE` marker doesn't say when: date it by an entry, searching up to today, or by the block's latest `CLOCK` line (`references/summary-compression.md`, "Unresolved Items"). Undated, call it unchecked, not wrong |
 | `invented-link` | words or frames one event as the cause or background of another (because, after, despite, drove, behind), and no block links them |
-| `merged-items` | (not the gist, which may name several things) holds two things that no block connects. Each being true is no defence: a shared person, project or date is not a connection. One thing followed over days, one kind of thing counted, or facts one block names together are fine |
+| `merged-items` | (not the gist, which may name several things) holds two things that no block connects. Each being true is no defence: a shared person, project or date is not a connection. Fine: one thing followed over days, facts one block names together, or a count of one kind of thing ("three budget conversations"). Separate items side by side are not a count, even when alike (two approvals) |
 | `stated-as-fact` | gives a guess, hypothesis, allegation or unchecked report without its hedge or who said it |
 | `unsupported` | says what no journal block says, after a search: `logseq_find_blocks` with `text` a distinctive name or word |
 
@@ -35,10 +35,12 @@ A comparison with an earlier period is checked in that period's journals. Where 
 
 ## Report
 
-For each finding give the line as it stands, the finding, the source block `((uuid))` with its words, and a proposed rewrite that claims only what the blocks say (for `merged-items`, two lines). An `unsupported` line gets no source and no rewrite. End with how many lines were checked and passed, and anything you could not read.
+For each finding give the line as it stands, the finding, the source block `((uuid))` with its words, and a proposed rewrite that claims only what the blocks say (for `merged-items`, two lines). An `unsupported` line gets no source, and a rewrite only as "Changes" says. End with how many lines were checked and passed, any you passed on a judgment call, and anything you could not read.
 
 ## Changes
 
-Don't edit the page until the user approves. Apply only what they approved, then run `scripts/check-terseness.sh` on the page.
+Don't edit the page until the user approves. Apply only what they approved, then run `scripts/check-terseness.sh` on the page. If it fails, change nothing more, whatever the reference's "Validation" says: report the failure and let the user choose.
 
-**Never remove a line, and don't propose it.** A line no journal supports may be one the user wrote. Report it as `unsupported`, say that it stays unless they know it to be wrong, and leave it as it is.
+**Never remove a line that was on the page before this session wrote it, and don't propose it.** It may be one the user wrote. Report it as `unsupported`, say that it stays unless they know it to be wrong, and leave it as it is.
+
+For an `unsupported` line this session wrote, this session proposes a rewrite to what a block does support, or removal ("Signal Sources"), and waits for approval. A subagent can't tell who wrote a line, so it only reports it.
