@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- `logseq-skills` has a truth pass for summaries (#848): it checks a weekly or monthly page against the journals for a plan stated as done, an invented cause, merged items, a guess or report stated as fact and unsupported lines, and reports them with their source blocks. It runs after every monthly summary and, for lines about people, decisions and departures, after a weekly one. It edits a page only as you approve and never removes a line. A summary run that ends with it costs more.
+- `logseq-skills` has a truth pass for summaries (#848): it checks a weekly or monthly page against the journals for a plan stated as done, an invented cause, merged items, a guess or report stated as fact and unsupported lines, and reports them with their source blocks. It runs after every monthly summary and, for lines about people, decisions and departures, after a weekly one. It edits a page only as you approve and never removes a line that was already on it. A summary run that ends with it costs more.
 
 ### Removed
 
