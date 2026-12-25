@@ -51,7 +51,7 @@ Prompts are ready-made starting points that a host shows as slash commands or a 
 | Prompt | Arguments | What it does |
 |--------|-----------|--------------|
 | `weekly_summary` | `week` (optional): `this` (default), `last`, or a date in the week | Summarize a Monday-to-Friday week of journals into a few short signals |
-| `monthly_summary` | `month` (optional): `this` (default), `last`, or `YYYY-MM` | Summarize a month from its weekly pages, with each thread's trajectory |
+| `monthly_summary` | `month` (optional): `this` (default), `last`, or `YYYY-MM` | Summarize a month from its weekly pages, with a thread's trajectory where the notes or earlier months show one |
 | `continue_on` | `topic` (required) | Pick up where you left off: current state, latest activity, open tasks, next step |
 | `what_do_i_know` | `topic` (required) | Research a topic across the graph, with sources and gaps |
 | `prioritize_tasks` | `focus` (optional) | Find open TODO and DOING tasks, spot stale ones, suggest an order |
