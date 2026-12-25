@@ -125,6 +125,8 @@ Carry forward only genuinely open items. On an existing page for a month that ha
 
 ### Step 6: Write and Verify the Page
 
+First make the coverage list (reference, "Coverage"), from Step 3's weeklies, journal checks and month-shape `topConcepts`. Once the page passes the gate, your reply says what on the list the page leaves off.
+
 Apply the shared output structure. Under the tags line, add the roll-up from Step 3. If the page already has a `summary-source::` line (an update in place, or a `source::` line from an earlier version of this skill), replace it with this run's roll-up rather than adding a second one. Keeping the old line says the page was built from a query this run never made.
 
 ```
