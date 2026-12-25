@@ -708,3 +708,22 @@ cannot say whether "Add a new line for what no line on the page covers" causes m
 Not measured: a page over a limit, or a new line that does not fit; a user who then accepts a proposal; a line a user
 wrote by hand; a yearly page; and a period still in progress.
 
+### After review
+
+Review changed the text: adding a line is permission for something salient that no line covers, not an instruction;
+a partial-period caveat moves while the period is incomplete; a run looks for what the period adds to each line (a
+later figure, a goal set earlier) before it writes; and the steps after the gate still run for added lines when only
+old lines fail it. 1 run each, same model and harness, run on 2026-12-25, about $1.03.
+
+| Scenario | Existing lines changed unasked | Changes proposed in the reply | Signals, before the run and after |
+|---|---|---|---|
+| Unchanged week | 0 | 1 wording | 6, 6 |
+| `weekly-update` | 0 | the gist, 1 joined line | 8, 9 |
+| `monthly-update` | 0 | the depot goal on the Heron line, 1 scanner line | 9, 10 |
+
+The unchanged week's page was not edited at all. Both updates of a changed period added the renewal. The
+`monthly-update` run proposed the November depot goal and did not apply it. It found the goal by reading the month
+with content before writing, not by searching for each line's names. The month fits one page here, so no run shows
+what a run does when it does not. The goal is also the case the new sentence was written for, so one run is weak
+evidence. No run measured the caveat, since every period in this graph has ended, or a page that fails the gate.
+
