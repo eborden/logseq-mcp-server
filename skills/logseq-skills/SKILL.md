@@ -71,7 +71,7 @@ Use this skill when:
 **`references/summary-compression.md`** - Compression philosophy shared by all summary granularities
 - Salience filtering, emotional markers, the hard word budget, merge-vs-drop
 - Output structure, LogSeq formatting (tabs, `[[refs]]`, `((uuids))`), open-item verification
-- Which level reads journals (only weekly), and how a gap in the level below is filled by a subagent (more than six pages: ask first)
+- Which level reads journals (only weekly), and how a gap in the level below is filled by a subagent (a page behind its journals is updated only if the user agrees; more than six pages: ask first)
 - Reading the period: the query first, journal files only after a tool call has failed
 - Changed journals: a page's `summary-source::` line is compared with its period before the page is updated, checked or used for a month
 - Updating a page: lines already on it stay word for word, new ones are added, and a change to an old one is proposed, not applied

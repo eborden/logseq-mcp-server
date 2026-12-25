@@ -74,7 +74,7 @@ Update in place when one exists, the same as the weekly workflow: its lines stay
 ### Step 3: Fill Gaps, Then Read the Weeklies and Prior Months
 
 1. For every week with a journal day in the month, page or not, make a counts call for its Monday to Friday, and one for this month's page if Step 2 found one (reference, "Changed Journals"). One call per week.
-2. Fill the gaps (reference, "Filling Gaps"): a subagent writes or updates each missing, partial or behind weekly page with `skills/weekly-summary.md`, its truth pass included. Don't read the journals to fill one yourself.
+2. Fill the gaps (reference, "Filling Gaps"): a subagent writes or completes each missing or partial weekly page with `skills/weekly-summary.md`, its truth pass included. A weekly page behind its journals is updated the same way only after the user agrees, so ask before filling anything. When the host has subagents, don't read the journals to fill one yourself. A gap left open goes into the gist (reference, "Filling Gaps").
 3. Read every `Weekly *` page of the month, plus the 1-2 most recent `Monthly *` pages for trajectory context, with `logseq_get_page` and `detail` `full`. Their block UUIDs are the signal sources (Step 6).
 
 The weeklies are trusted as they stand: don't spot-check them against journals, and claim no more than they say. An error on a weekly page is caught by that page's truth pass, not here.

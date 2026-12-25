@@ -22,7 +22,7 @@ A **counts** call is `logseq_explore_timeline` with `include_content: false` and
 
 At monthly and yearly level:
 
-- Where a rule in this file speaks of the period's notes, source, entries or journals, or says to search the period, it means the pages one level down. Make no other call on the journals than the table's, and don't have a subagent make one for you, except to fill a gap. The exception is "Unresolved Items" on a monthly page, which is about task state, not facts: read it as written.
+- Where a rule in this file speaks of the period's notes, source, entries or journals, or says to search the period, it means the pages one level down. Make no other call on the journals than the table's, and don't have a subagent make one for you, except to fill a gap. The exception is "Unresolved Items" on a monthly page, which is about task state, not facts: read it as written, except that where its Drop and Add tests ask for an entry of the period, the weekly pages stand for it.
 - Read a page with `logseq_get_page` and `detail` `full`, without `resolve_refs`: a resolved ref is journal text.
 - A page one level down is trusted as it stands. Claim no more than it does, and keep its hedges.
 - If a tool call has failed, the files to fall back on are those pages, not journals.
@@ -35,14 +35,17 @@ A monthly or yearly run needs a page for every week or month below it that has j
 - says it covers only part of the period (a "through ..." caveat, days "still outstanding"), or
 - is behind its journals ("Changed Journals"). When the difference may only be an older count, it is not a gap: report it and use the page.
 
+A missing or partial page is filled. **A page that is only behind its journals is updated only after the user agrees.**
+
 A period has ended when its last day is before today by the `date` command, not by what you assume the year is. One still running is not a gap: name it as outstanding. A page that is there, whole and matching its journals is trusted, and for a month you don't look at its weeks.
 
-1. **List every gap first**, the weeks under a missing or behind month included.
-2. **More than six pages to write or update: ask first.** Say how many weekly and monthly pages, and fill nothing until the user answers. If they say no, build from the pages there are and name the gaps.
-3. **A subagent fills each gap** by running the skill for that level: all weeks first, then months, oldest first, at most four at a time. Give it only the path of `SKILL.md`, the sub-skill (`skills/weekly-summary.md` or `skills/monthly-summary.md`), the period, and whether to create or update the page. Don't write a lower page yourself when the host has subagents. It runs the whole sub-skill: gate, signal sources and truth pass. It reports the page, the truth pass findings as given, and what it couldn't read. If it can't start a subagent for the truth pass, it says so, and you start that pass yourself.
+1. **List every gap first**, the weeks under a missing, partial or behind month included.
+2. **Ask before filling anything** when a page is behind its journals, or there are more than six pages to write or update. In one question, name each behind page with both counts and say how many weekly and monthly pages are missing or partial, then wait for the answer (a request that already answers needs no question). Update a behind page only if the user agrees. Missing and partial pages need no agreement unless there are more than six. What the user turns down stays an open gap: build from the pages there are (rule 7).
+3. **A subagent fills each gap** by running the skill for that level: all weeks first, then months. Oldest first: weeks at most four at a time, months one at a time, since each states its change from the month before. Give it only the path of `SKILL.md`, the sub-skill (`skills/weekly-summary.md` or `skills/monthly-summary.md`), the period, whether to create or update the page, the pages below it the user turned down (it neither writes nor updates them), and these two instructions: report everything the sub-skill says to tell the user; if you can't start a subagent for the truth pass, make no pass of your own and say so (you then start that pass in a subagent). Don't write a lower page yourself when the host has subagents. It runs the whole sub-skill: gate, signal sources and truth pass. Its report holds the page, the truth pass findings as given, each change it proposes to an existing line, what it couldn't read, and the rest the sub-skill says to tell the user, such as entries it kept, days it didn't read, expired TODO text and count differences.
 4. **A host without subagents:** run the lower sub-skill yourself, in this session, in the same order.
-5. **A filled page is saved in the graph** like any summary the user asked for. An existing one is updated by "Updating a Page". List each page written or updated in your reply, with its truth pass findings.
-6. **Don't carry up a line a truth pass flagged** as it stands: claim what the proposed rewrite claims, or leave it out, and say so.
+5. **A filled page is saved in the graph** like any summary the user asked for. An existing one is updated by "Updating a Page". List each page written or updated in your reply, and pass on what its report holds, proposed changes included.
+6. **Don't carry up as it stands** a line a truth pass flagged or one with a proposed change pending: claim what the proposed rewrite or change claims, or leave it out, and say so. A `merged-items` line is not dropped for being merged: weigh each of its two parts on its own, like any other line.
+7. **A gap you leave open goes into the gist** of the page you build, in words the test above reads, such as "(week of Nov 17 still outstanding)": when the user turns down a fill or an update, and when a fill fails. Name it in your reply too. It is a partial-period caveat: a later update adds it without asking, and removes it once the gap is filled.
 
 ## Salience Filtering
 
@@ -190,7 +193,7 @@ If a call did fail:
 A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month or a month's page to build a year, compare its `summary-source::` line with the whole period (the year, the month, or Monday to Friday, or to the line's end date when that is later), not only the line's range: make a counts call: `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 0`, which returns the `summary` and `totals` and no entries. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included. A page with no counts (a `files` line, or no line) can't be compared: say so.
 
 - **Both match:** say nothing about it.
-- **Otherwise:** tell the user the page and both numbers in your reply. When `days` and `top` (the first five `summary.topConcepts`) match and the line's `blocks` equals this call's `totals.blocks`, add that it may just be the older count: a server before 2.2.0 counted top-level blocks only, and a child block added since looks the same. If you are reading the page as input, it is a gap ("Filling Gaps"), except in that older-count case.
+- **Otherwise:** tell the user the page and both numbers in your reply. When `days` and `top` (the first five `summary.topConcepts`) match and the line's `blocks` equals this call's `totals.blocks`, add that it may just be the older count: a server before 2.2.0 counted top-level blocks only, and a child block added since looks the same. If you are reading the page as input, it is a gap ("Filling Gaps"), one you update only after the user agrees, except in that older-count case.
 
 ## Updating a Page
 
@@ -204,20 +207,22 @@ An update adds to a page. It does not rewrite it, and a request to update is not
 
 ## Unresolved Items
 
-How to treat `## Unresolved` depends on the page:
+How to treat `## Unresolved` depends on the page.
+
+**A yearly page** takes its entries from the monthly pages' `## Unresolved`, each once, and keeps the ones it already has. It opens no block, runs no search and drops nothing, and your reply says the entries were not re-checked. **Everything else in this section is for weekly and monthly pages only:**
 
 - **A new page** includes only items that are genuinely still open. Verify current marker state rather than trusting a prior summary's list: items get completed without anyone updating the summary that referenced them, so another page's `## Unresolved` section is a *candidate* list, not an answer.
 - **An existing page for a period that has ended**, whether you are updating it or checking it, including one first written part way through, loses only what closed inside the period. A marker shows what a block is now, not when it changed.
   - **Drop** an entry only when an entry of the period says it was done or dropped, or the block is `DONE` or `CANCELED` and the latest `CLOCK` line in its `:LOGBOOK:` ends inside the period. Read a listed block with `logseq_get_block` if the period query did not return it.
   - **Keep** every other entry. `DONE` by itself, or the journal day the block sits on, dates nothing. Don't remove such an entry, and don't advise removing it.
-  - **Add** an open item the page misses. A weekly or monthly page also gets an item it misses that was open when the period closed and closed since. A yearly page runs no search and opens no block: it keeps its entries and adds those of the monthly pages' `## Unresolved`, and says they were not re-checked.
+  - **Add** an open item the page misses. A weekly or monthly page also gets an item it misses that was open when the period closed and closed since.
     - Search `"DONE "`, then `"CANCELED "`, with `start_date` and `end_date` the period's first and last days. Keep hits by `marker` and follow `nextCursor` while `hasMore` is true. If you stop, say which days weren't checked.
     - Add a hit only when nothing in the period closed it (the Drop test above), and either its latest `CLOCK` line ends after the period or a later entry says it was done or dropped.
     - Read the later entries with one `logseq_explore_timeline` call over the seven days after the period, first page only. Always say in your reply that you looked at only those seven days. When the result has `hasMore: true` or a warning, name the days not read.
   - **Say** in your reply which closed entries you kept because nothing in the period dates them.
 - **An existing page for a period still in progress** treats its own list as candidates too: verify each marker and drop what has closed.
 
-The checks below apply to the list of a period still in progress and to open items you add to a weekly or monthly page. A yearly page takes its list from the monthly pages, as above, and none of these checks apply to it.
+The checks below apply to the list of a period still in progress and to open items you add to a page.
 
 Verify against the graph with `logseq_find_blocks`: `text` is the marker (`"TODO "`, then `"DOING "`, `"NOW "` and `"LATER "`, one call each), `start_date` the first day of the period and `end_date` today. Each hit carries its `marker`, UUID and page. `text` is an unanchored, case-insensitive substring, so a hit can be prose ("know ", "later ", a lowercase "todo ") or a DONE block: keep only hits whose `marker` equals the marker you asked for, and follow `nextCursor` while `hasMore` is true. A journal `grep` is for a failed tool call only (see "Reading the Period").
 
