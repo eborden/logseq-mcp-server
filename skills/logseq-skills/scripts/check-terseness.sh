@@ -9,7 +9,7 @@
 #                       weekly            monthly            yearly
 #   words per signal    10-15, 20 max     12-18, 22 max      12-18, 22 max
 #   total signal words  150               200                250
-#   signal items        12 target, 14 max 10 target, 12 max  12 target, 15 max
+#   signal items        12 target, 14 max 10 target, 12 max  14 target, 15 max
 #   em-dashes           0                 0                  0
 # Two-sentence bullets are flagged for review, not auto-failed.
 #
@@ -66,7 +66,7 @@ if [[ "$GRAN" == monthly ]]; then
   MAX_TOTAL_WORDS=200; TARGET_ITEMS=10; HARD_MAX_ITEMS=12
 elif [[ "$GRAN" == yearly ]]; then
   TARGET_WORDS_PER_SIGNAL=18; MAX_WORDS_PER_SIGNAL=22
-  MAX_TOTAL_WORDS=250; TARGET_ITEMS=12; HARD_MAX_ITEMS=15
+  MAX_TOTAL_WORDS=250; TARGET_ITEMS=14; HARD_MAX_ITEMS=15
 else
   TARGET_WORDS_PER_SIGNAL=15; MAX_WORDS_PER_SIGNAL=20
   MAX_TOTAL_WORDS=150; TARGET_ITEMS=12; HARD_MAX_ITEMS=14
