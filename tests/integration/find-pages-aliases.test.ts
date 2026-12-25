@@ -8,10 +8,11 @@ import { connectFixture, recordCalls } from './helpers/fixture-client.js';
 /**
  * Aliases nested in logseq_find_pages (#171), against the fixture graph.
  *
- * Read-only. The fixture has two alias groups (tests/fixtures/README.md, "Page resolution and
- * aliases"): `project atlas` declares `alias:: atlas`, which no other page declares, and
- * `project borealis` and `project cascade` both declare `alias:: roadmap`, so `roadmap` is an
- * ambiguous alias that resolves to neither. `alice` and `bob` are pages with a file and no alias.
+ * Read-only. The fixture has three alias names (tests/fixtures/README.md, "Page resolution and
+ * aliases" and "A page that mentions itself"): `project atlas` declares `alias:: atlas`, which no
+ * other page declares, `project borealis` and `project cascade` both declare `alias:: roadmap`, so
+ * `roadmap` is an ambiguous alias that resolves to neither, and `mirror hall` declares
+ * `alias:: looking glass`. `alice` and `bob` are pages with a file and no alias.
  * LogSeq makes a stub page, with no file, for each alias name.
  */
 
@@ -51,15 +52,16 @@ describe('logseq_find_pages nests aliases (#171), against the fixture graph', ()
       expect(page).not.toHaveProperty('aliases');
     }
     expect(all.pages.filter(page => page.aliases).map(page => page.name)).toEqual([
+      'mirror hall',
       'project atlas',
       'project borealis',
       'project cascade',
     ]);
   });
 
-  it('counts canonical pages: every non-journal page except the two alias stubs', () => {
+  it('counts canonical pages: every non-journal page except the three alias stubs', () => {
     expect(nonJournalPages, 'the unfiltered list fits under the maximum').toBeLessThanOrEqual(MAX_FIND_PAGES_LIMIT);
-    expect(all.total).toBe(nonJournalPages - 2);
+    expect(all.total).toBe(nonJournalPages - 3);
     expect(all.pages).toHaveLength(all.total);
     expect(all.hasMore).toBeUndefined();
   });

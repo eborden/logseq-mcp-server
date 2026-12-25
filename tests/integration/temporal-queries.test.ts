@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { isDeepStrictEqual } from 'util';
 import { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import type { PageEntity, BlockEntity } from './helpers/types.js';
-import { exploreTimeline } from './helpers/tools.js';
+import { exploreTimeline, exploreTimelineNext } from './helpers/tools.js';
 import { formatLogseqDate } from './helpers/dates.js';
 import { connectFixture, FIXTURE_JOURNAL_DAYS, laterJournalDays } from './helpers/fixture-client.js';
 
@@ -231,6 +231,49 @@ describe('Temporal Queries Integration Tests', () => {
 
       const names = (result.summary.topConcepts as Array<{ name: string }>).map(concept => concept.name.toLowerCase());
       expect(names).not.toContain('carol');
+    });
+
+    // #653, #756: the blocks of `mirror hall` come from its block tree and again from the mentions query, which also
+    // returns the two nested blocks that link the page or its alias. Each is listed once, under its parent.
+    it('lists a nested block that links its own page, or an alias of it, once', async () => {
+      // tests/fixtures/README.md, "A page that mentions itself (#756)": first lines, indented by depth
+      const OUTLINE = [
+        'alias:: looking glass',
+        'Row A holds a child',
+        '  Child A links [[mirror hall]], its own hall',
+        'Row B holds a child',
+        '  Child B has a child of its own',
+        '    Grandchild B links [[looking glass]], an alias of this hall',
+      ];
+      const firstLines = (blocks: BlockEntity[], indent = ''): string[] =>
+        blocks.flatMap(b => [indent + String(b.content).split('\n')[0], ...firstLines((b.children || []) as BlockEntity[], `${indent}  `)]);
+      const uuids = (blocks: BlockEntity[]): string[] =>
+        blocks.flatMap(b => [b.uuid, ...uuids((b.children || []) as BlockEntity[])]);
+
+      const whole = await exploreTimeline(client, { page: 'mirror hall' });
+
+      expect(whole.resolvedAliases).toEqual(['looking glass', 'mirror hall']);
+      expect(whole.entries.map(e => [e.date, firstLines(e.blocks)])).toEqual([[null, OUTLINE]]);
+      expect(whole.summary).toMatchObject({ totalDays: 0, totalBlocks: 6 });
+
+      // `totals` comes only with a cut; the cursor then reads the same list to the end, two blocks at a time
+      const pages = [await exploreTimeline(client, { page: 'mirror hall', maxBlocks: 2 })];
+      while (pages[pages.length - 1].nextCursor && pages.length < 10) {
+        pages.push(await exploreTimelineNext(client, pages[pages.length - 1].nextCursor));
+      }
+      const listed = pages.map(page => (page.entries as Array<{ blocks: BlockEntity[] }>).flatMap(e => e.blocks));
+      const lines = OUTLINE.map(line => line.trimStart());
+
+      expect(pages[0].totals).toEqual({ blocks: 6, days: 0 });
+      expect(pages[0].summary).toMatchObject({ totalBlocks: 6 });
+      expect(listed.map(blocks => firstLines(blocks).map(line => line.trimStart()))).toEqual([
+        lines.slice(0, 2),
+        lines.slice(2, 4),
+        lines.slice(4, 6),
+      ]);
+      // A cursor names the last block sent by its uuid, so no uuid may be in the list twice
+      const sent = listed.flatMap(uuids);
+      expect(new Set(sent).size).toBe(sent.length);
     });
   });
 });

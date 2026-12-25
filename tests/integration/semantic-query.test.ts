@@ -28,8 +28,8 @@ import {
  * made-up vectors, and writes a config for each server into its own temp directory outside the checkout (the index is kept next to the
  * config and refused inside the repository). `tests/integration/setup.md`, "Semantic search suite", says how to run only this file.
  *
- * The fixture graph has 167 files (157 pages and 10 journal days). The index holds 312 chunks of it. LogSeq also makes today's
- * journal with one empty block, which is a page that has no chunk, so the pages counted are 167 plus the journal days LogSeq made.
+ * The fixture graph has 168 files (158 pages and 10 journal days). The index holds 313 chunks of it. LogSeq also makes today's
+ * journal with one empty block, which is a page that has no chunk, so the pages counted are 168 plus the journal days LogSeq made.
  * The ranking is the stub's: texts that share words are near each other (hashed words), and `room names` finds the block that holds
  * both words first because the chunks that hold every word of a query are fused in (docs/configuration.md, #790).
  *
@@ -40,8 +40,8 @@ import {
  * Read-only: the last test checks that the graph the server reads is as it was, and that the committed fixture is.
  */
 
-const FIXTURE_FILES = 167;
-const FIXTURE_CHUNKS = 312;
+const FIXTURE_FILES = 168;
+const FIXTURE_CHUNKS = 313;
 /** A query whose words are in one fixture block, `TODO Review the room names with [[Bob]]`, and in no other. */
 const ROOM_NAMES = 'room names';
 const ROOM_NAMES_TOP = 'TODO Review the room names with [[Bob]]\nDEADLINE: <2025-01-10 Fri>';
