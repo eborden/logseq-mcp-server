@@ -156,6 +156,16 @@ A period can change after its summary is written. Before you update or check a s
 - **Both match:** say nothing about it.
 - **Otherwise:** tell the user the page and both numbers in your reply. When `days` and `top` (the first five `summary.topConcepts`) match and the line's `blocks` equals this call's `totals.blocks`, add that it may just be the older count: a server before 2.2.0 counted top-level blocks only, and a child block added since looks the same. If you are reading the page as input, take that period from its journals, and leave the page as it is unless the user asks you to update it.
 
+## Updating a Page
+
+An update adds to a page. It does not rewrite it, and a request to update is not a request to reword.
+
+- **Keep every line already on the page word for word**: the gist, `## Signals` and `## Personal`, markers and links included. Don't reword, split, merge, move or drop one.
+- **Add** a new line for what no line on the page covers.
+- **Propose, don't apply**, a change to a line that the period's notes make wrong, or add to (a later figure or a comparison, say). In your reply give the line as it stands, what the block says and the new line, and don't add a second line to the page for it. Change a line only when the user asks.
+- **These change without asking:** `## Unresolved` entries, by "Unresolved Items"; the `summary-source::` line; new links on the tags line; and a partial-period caveat once the period is complete (remove the caveat only).
+- **Over a limit:** merge, shorten or drop only lines this run wrote. If the page still fails the gate, or a new line fits only by changing an old one, leave the old lines, report it and let the user choose. This overrides "Validation" and "Merging Versus Dropping".
+
 ## Unresolved Items
 
 How to treat `## Unresolved` depends on the page:
@@ -193,7 +203,7 @@ Do not report a summary complete until the gate passes:
 
 The granularity is detected from the filename (`Weekly *`, `Monthly *` or `Yearly *`) and the matching budget above is applied. The script reports per-signal word counts, the Signals total, item count, em-dashes, and two-sentence bullets, and exits non-zero on a budget violation. It also checks the `summary-source::` line: a page without the roll-up of a period query fails, and so does one whose range isn't the page's week, month or year. `--allow-files` accepts `summary-source:: files; <error>`, for a run where a tool call failed.
 
-**If it fails, rewrite the offending bullets and re-run.** Do not hand over a failing summary and do not explain away a violation. The legitimate fixes are deleting the explanatory clause (almost always right), merging two signals the source connects, and dropping the least substantial signal. Deleting a hedge is not one of them. This applies when UPDATING a summary as much as when creating one: adding late-period signals to an existing page is where the budget usually breaks.
+**If it fails, rewrite the offending bullets and re-run.** Do not hand over a failing summary and do not explain away a violation. The legitimate fixes are deleting the explanatory clause (almost always right), merging two signals the source connects, and dropping the least substantial signal. Deleting a hedge is not one of them. This applies when UPDATING a summary as much as when creating one: adding late-period signals to an existing page is where the budget usually breaks, and there only lines this run wrote are rewritten ("Updating a Page").
 
 ## Signal Sources (MANDATORY)
 

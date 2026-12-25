@@ -34,7 +34,7 @@ Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first fi
 
 ### Step 1: Read the Pages
 
-Read every `Monthly YYYY-*` page of the year, the previous `Yearly *` page, and `Yearly YYYY` if it exists. Update an existing page in place; a signal already on it stays.
+Read every `Monthly YYYY-*` page of the year, the previous `Yearly *` page, and `Yearly YYYY` if it exists. Update an existing page in place: its lines stay word for word, and a change is proposed (reference, "Updating a Page").
 
 ### Step 2: Find What the Monthly Pages Lack
 
