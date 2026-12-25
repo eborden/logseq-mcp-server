@@ -22,9 +22,10 @@
 //!    pass builds the index again from the start.
 //! 7. Keeps going (#828): the writer **holds the lease across the sleep** of [`Start::refresh`] (15 minutes), the heartbeat renewing
 //!    it, and runs the next pass itself ([`Reconciler::refresh`]: the same writer, manifest, embedder and [`Settings`] as the boot pass,
-//!    after the same question about the open graph), then sleeps again, for the life of the process. Servers that wait for the lease do
-//!    not run passes of their own. A pass that stops (LogSeq or the embedder down, a graph switched, an empty listing while the index
-//!    holds pages) is shown in the status and tried again at the next interval; it does not end the loop. A writer that loses its lease
+//!    after the same question about the open graph and a check that the model's digest is still the manifest's, #831), then sleeps again,
+//!    for the life of the process. Servers that wait for the lease do not run passes of their own. A pass that stops (LogSeq or the embedder
+//!    down, a graph switched, a model replaced under its name, an empty listing while the index holds pages) is shown in the status and
+//!    tried again at the next interval; it does not end the loop. A writer that loses its lease
 //!    (it was cut off for longer than the 30 seconds of its term, as a sleeping machine is, and another server process took the lease) does not
 //!    stop for good (#826): it says so, drops its status to that of a server that found the lease held (state [`State::OtherWriter`], nothing of its
 //!    last pass kept, since another process is changing the index now) and goes back to step 5 as a waiting reader, after one [`Start::lease_poll`].
