@@ -1,0 +1,44 @@
+# LogSeq Summary Truth Pass
+
+Check a weekly or monthly page for statements the journals don't support, and report them. The page changes only as the user approves.
+
+**Routing:** for "is this summary true?", and after writing a summary. What a page leaves out is not checked, and neither is `## Unresolved` (`references/summary-compression.md`, "Unresolved Items").
+
+## What to Check
+
+- **Asked for by the user:** the gist, every signal and `## Personal`.
+- **After writing a monthly or yearly page:** the same.
+- **After writing a weekly page:** only the lines about people, decisions and departures (someone leaving or changing role). Skip the pass when there are none.
+
+## Who Checks
+
+A reader that did not write the page. If you did not write or update it in this session, check it yourself.
+
+If you did, start a subagent and give it only: the path of this file, the page name, the period, which lines to check, and the signal sources file if there is one. No drafts, reasoning or account of the period from this session. Relay its findings as it gave them. If your host can't start a subagent, make a second pass yourself, and tell the user that it was not independent.
+
+## Steps
+
+1. Read the page with `logseq_get_page`.
+2. Where there is a sources file, read it first and start each line from the blocks it lists. A listed block is where to start, not proof that the line is right.
+3. Read the period's journals with `logseq_explore_timeline`, following `nextCursor` to the end. **Only journal blocks are evidence.** Another summary page is not, whether it is a weekly page under this month or an earlier month.
+4. Test each claim in each line:
+
+| Finding | The line |
+|---|---|
+| `plan-as-done` | says something happened, and the period's journals record a plan, a task or an intention. A `DONE` marker doesn't say when: search from the period's end to today for an entry that does |
+| `invented-link` | words or frames one event as the cause or background of another (because, after, despite, drove, behind), and no block links them |
+| `merged-items` | (not the gist, which may name several things) holds two things that no block connects. Each being true is no defence: a shared person, project or date is not a connection. One thing followed over days, one kind of thing counted, or facts one block names together are fine |
+| `stated-as-fact` | gives a guess, hypothesis, allegation or unchecked report without its hedge or who said it |
+| `unsupported` | says what no journal block says, after a search: `logseq_find_blocks` with `text` a distinctive name or word |
+
+A comparison with an earlier period is checked in that period's journals. Where it has none, call it unchecked, not wrong. Style, length and wording that changes no fact are not findings.
+
+## Report
+
+For each finding give the line as it stands, the finding, the source block `((uuid))` with its words, and a proposed rewrite that claims only what the blocks say (for `merged-items`, two lines). An `unsupported` line gets no source and no rewrite. End with how many lines were checked and passed, and anything you could not read.
+
+## Changes
+
+Don't edit the page until the user approves. Apply only what they approved, then run `scripts/check-terseness.sh` on the page.
+
+**Never remove a line, and don't propose it.** A line no journal supports may be one the user wrote. Report it as `unsupported`, say that it stays unless they know it to be wrong, and leave it as it is.

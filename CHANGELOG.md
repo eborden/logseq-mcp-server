@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `logseq-skills` has a truth pass for summaries (#848): it checks a weekly or monthly page against the journals for a plan stated as done, an invented cause, merged items, a guess or report stated as fact and unsupported lines, and reports them with their source blocks. It runs after every monthly summary and, for lines about people, decisions and departures, after a weekly one. It edits a page only as you approve and never removes a line. A summary run that ends with it costs more.
+
 ### Removed
 
 - There is no Intel macOS (`x86_64-apple-darwin`) binary or `macosx_10_12_x86_64` wheel after 2.5.0 (#869, ADR-0045). Intel Mac users stay on 2.5.0, the last release that had their build: `uvx` and `pip` keep installing it without saying that a newer version exists. To run a newer version, build from a clone (`cargo build --release --locked`) and set `LOGSEQ_MCP_BINARY` to `target/release/logseq-mcp-server`. The launcher says so on an Intel Mac and downloads nothing. An Apple silicon Mac that reports `x86_64` (a start under Rosetta) now gets the arm64 binary.

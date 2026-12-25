@@ -1,6 +1,6 @@
 ---
 name: logseq-skills
-description: 'Query and organize a LogSeq knowledge graph with the logseq_* MCP tools: build topic context, find tasks, write weekly and monthly journal summaries, and add [[links]] to notes already written. Use when the user says "what do I know about X", "what should I work on", "summarize my week", "summarize my month", "add links to this block", "link the concepts in", or refers to their LogSeq notes, journal or graph. Routing: one week of journals goes to weekly-summary, trends across the weeks of a month go to monthly-summary, brackets on existing notes go to concept-linking. Read-only except for explicit summary and linking requests.'
+description: 'Query and organize a LogSeq knowledge graph with the logseq_* MCP tools: build topic context, find tasks, write and fact-check weekly and monthly journal summaries, and add [[links]] to notes already written. Use when the user says "what do I know about X", "what should I work on", "summarize my week", "summarize my month", "is this summary true", "add links to this block", "link the concepts in", or refers to their LogSeq notes, journal or graph. Routing: one week of journals goes to weekly-summary, trends across the weeks of a month go to monthly-summary, checking a summary's claims goes to validate-summary, brackets on existing notes go to concept-linking. Read-only except for explicit summary and linking requests.'
 ---
 
 # LogSeq Skills
@@ -19,6 +19,7 @@ Use this skill when:
 - User references their LogSeq notes or knowledge graph
 - User wants to explore connections between concepts
 - User asks for a weekly or monthly summary of journal entries
+- User asks whether a summary is true or matches their journals
 - User needs temporal analysis of their notes
 - User asks to add `[[links]]` or tag existing concepts in notes they already wrote
 
@@ -38,6 +39,11 @@ Use this skill when:
 - Distinct from weekly: weekly compresses, monthly *diffs* against prior months to surface the trajectories they and the source show
 - Read this when user explicitly requests monthly summaries
 - **Also read `references/summary-compression.md`**
+
+**`skills/validate-summary.md`** - Check a summary page's claims against the journals
+- Trigger: "is this summary true", "check my monthly summary against my journals", "fact-check last week's summary"
+- Also runs after a summary is written (see Gates)
+- Reports each finding with its source block and a proposed rewrite; edits only what the user approves, and never removes a line
 
 **`skills/concept-linking.md`** - Add `[[refs]]` to existing notes for concepts that already have pages
 - Trigger: "add links to this block", "link the concepts in", "tag existing pages in these notes", "auto-link my journal"
@@ -74,6 +80,11 @@ Use this skill when:
 - Exits non-zero on violation; rewrite and re-run rather than explaining the failure away
 
 ### Gates
+
+**Truth pass** (`skills/validate-summary.md`) - After a summary passes `check-terseness.sh`
+- Every monthly and yearly page; on a weekly page, only the lines about people, decisions and departures
+- Run by a reader that did not write the page: a subagent when this session wrote it. Without subagents, a second pass that says it is not independent
+- Reports only. The page changes as the user approves
 
 **`logseq_check_links`** (each text inline as `before` and `after`, or from a `.md`, `.org` or `.txt` file as `before_path` and `after_path`; exactly one of each pair) - Mandatory validation gate for any linking pass (a server tool, not a script)
 - Checks that stripping all `[[ ]]` from before and after leaves them identical, so the pass only added brackets
@@ -141,6 +152,7 @@ Every tool is read-only. Load `references/tools/<type>.md` for the parameters an
 | A page you can name, or a long one | `logseq_get_page` (`detail` `outline` first for a long one), then `logseq_get_block` | `tools/get.md` |
 | Before writing links into notes | `logseq_check_links` (the gate), after the `skills/concept-linking.md` workflow | `tools/check.md` |
 | Summarize my week or month | `skills/weekly-summary.md` or `skills/monthly-summary.md` with `references/summary-compression.md` | the sub-skills |
+| Check that a summary is true | `skills/validate-summary.md` | the sub-skill |
 
 ## Loading Instructions
 
@@ -152,6 +164,7 @@ Every tool is read-only. Load `references/tools/<type>.md` for the parameters an
 **For summaries (weekly, monthly, or any future granularity):**
 - Read `references/summary-compression.md` for the shared compression philosophy and formatting
 - Read the matching sub-skill for cadence specifics: `skills/weekly-summary.md` or `skills/monthly-summary.md`
+- Read `skills/validate-summary.md` for the truth pass, after writing or when asked to check a summary
 - Optionally read `references/tools/explore.md` for `logseq_explore_timeline`
 - **Query before files.** Step 0 of each sub-skill loads the LogSeq tools (search for them if they're deferred), calls `logseq_get_graph`, and runs the period query before any shell command that reads the graph. The journals are also files on disk, but they are the fallback for a tool call that has failed, never a shortcut past loading the tools
 - The open-items check (`logseq_find_blocks` on the marker text, ending today) reads marker state only. It doesn't replace the period query
