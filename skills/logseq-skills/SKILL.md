@@ -1,6 +1,6 @@
 ---
 name: logseq-skills
-description: 'Query and organize a LogSeq knowledge graph with the logseq_* MCP tools: build topic context, find tasks, write and fact-check weekly and monthly journal summaries, and add [[links]] to notes already written. Use when the user says "what do I know about X", "what should I work on", "summarize my week", "summarize my month", "is this summary true", "add links to this block", "link the concepts in", or refers to their LogSeq notes, journal or graph. Routing: one week of journals goes to weekly-summary, trends across the weeks of a month go to monthly-summary, checking a summary's claims goes to validate-summary, brackets on existing notes go to concept-linking. Read-only except for explicit summary and linking requests.'
+description: 'Query and organize a LogSeq knowledge graph with the logseq_* MCP tools: build topic context, find tasks, write and fact-check weekly, monthly and yearly journal summaries, and add [[links]] to notes already written. Use when the user says "what do I know about X", "what should I work on", "summarize my week", "summarize my month", "summarize my year", "is this summary true", "add links to this block", "link the concepts in", or refers to their LogSeq notes, journal or graph. Routing: one week of journals goes to weekly-summary, trends across the weeks of a month go to monthly-summary, a whole year goes to yearly-summary, checking a summary's claims goes to validate-summary, brackets on existing notes go to concept-linking. Read-only except for explicit summary and linking requests.'
 ---
 
 # LogSeq Skills
@@ -18,7 +18,7 @@ Use this skill when:
 - User asks "what do I know about X?" or needs research context
 - User references their LogSeq notes or knowledge graph
 - User wants to explore connections between concepts
-- User asks for a weekly or monthly summary of journal entries
+- User asks for a weekly, monthly or yearly summary of journal entries
 - User asks whether a summary is true or matches their journals
 - User needs temporal analysis of their notes
 - User asks to add `[[links]]` or tag existing concepts in notes they already wrote
@@ -38,6 +38,12 @@ Use this skill when:
 - Source: the month's `Weekly *` pages → `Monthly YYYY-MM.md`
 - Distinct from weekly: weekly compresses, monthly *diffs* against prior months to surface the trajectories they and the source show
 - Read this when user explicitly requests monthly summaries
+- **Also read `references/summary-compression.md`**
+
+**`skills/yearly-summary.md`** - Create a yearly summary from the year's monthly pages
+- Trigger: "summarize my year", "yearly summary", "year in review", "update last year's summary"
+- Source: the year's `Monthly *` pages, checked against journals → `Yearly YYYY.md`
+- Read this when user explicitly requests yearly summaries
 - **Also read `references/summary-compression.md`**
 
 **`skills/validate-summary.md`** - Check a summary page's claims against the journals
@@ -70,12 +76,12 @@ Use this skill when:
 - Journal day links: written in the graph's `:journal/page-title-format` (read from `<graph>/logseq/config.edn`), never a hardcoded format
 - Trend contextualization and a before/after compression example
 - **ALWAYS read this alongside any `skills/*-summary.md` sub-skill**
-- **Non-negotiable constraint, whether creating or updating:** signals are one line each (weekly 10-15 words / 150 total; monthly 12-18 words / 200 total), zero em-dashes. A bullet whose second sentence explains its first is the defect. A signal with no number is usually the one most worth keeping. Never cut a hedge to fit, never word one event as the cause of another unless the source does, and never invent a trajectory the source or a prior summary doesn't show. Validate with `scripts/check-terseness.sh <file>` before reporting done.
+- **Non-negotiable constraint, whether creating or updating:** signals are one line each (weekly 10-15 words / 150 total; monthly 12-18 words / 200 total; yearly 12-18 words / 250 total), zero em-dashes. A bullet whose second sentence explains its first is the defect. A signal with no number is usually the one most worth keeping. Never cut a hedge to fit, never word one event as the cause of another unless the source does, and never invent a trajectory the source or a prior summary doesn't show. Validate with `scripts/check-terseness.sh <file>` before reporting done.
 
 ### Scripts
 
 **`scripts/check-terseness.sh`** - Mandatory validation gate for any summary
-- Detects weekly vs monthly from the filename and applies that budget
+- Detects weekly, monthly or yearly from the filename and applies that budget
 - Reports per-signal word counts, totals, item count, em-dashes, two-sentence bullets, missing sections
 - Checks the page's `summary-source::` line, the roll-up of the `logseq_explore_timeline` call it was built from. A page with none fails, so a summary built from journal files alone doesn't pass
 - Exits non-zero on violation; rewrite and re-run rather than explaining the failure away
@@ -152,7 +158,7 @@ Every tool is read-only. Load `references/tools/<type>.md` for the parameters an
 | "This page" or "what I'm looking at" | `logseq_get_current`, then `logseq_explore_context` on its page | `tools/get.md` |
 | A page you can name, or a long one | `logseq_get_page` (`detail` `outline` first for a long one), then `logseq_get_block` | `tools/get.md` |
 | Before writing links into notes | `logseq_check_links` (the gate), after the `skills/concept-linking.md` workflow | `tools/check.md` |
-| Summarize my week or month | `skills/weekly-summary.md` or `skills/monthly-summary.md` with `references/summary-compression.md` | the sub-skills |
+| Summarize my week, month or year | `skills/weekly-summary.md`, `skills/monthly-summary.md` or `skills/yearly-summary.md` with `references/summary-compression.md` | the sub-skills |
 | Check that a summary is true | `skills/validate-summary.md` | the sub-skill |
 
 ## Loading Instructions
@@ -164,12 +170,12 @@ Every tool is read-only. Load `references/tools/<type>.md` for the parameters an
 
 **For summaries (weekly, monthly, or any future granularity):**
 - Read `references/summary-compression.md` for the shared compression philosophy and formatting
-- Read the matching sub-skill for cadence specifics: `skills/weekly-summary.md` or `skills/monthly-summary.md`
+- Read the matching sub-skill for cadence specifics: `skills/weekly-summary.md`, `skills/monthly-summary.md` or `skills/yearly-summary.md`
 - Read `skills/validate-summary.md` for the truth pass, after writing or when asked to check a summary
 - Optionally read `references/tools/explore.md` for `logseq_explore_timeline`
 - **Query before files.** Step 0 of each sub-skill loads the LogSeq tools (search for them if they're deferred), calls `logseq_get_graph`, and runs the period query before any shell command that reads the graph. The journals are also files on disk, but they are the fallback for a tool call that has failed, never a shortcut past loading the tools
 - The open-items check (`logseq_find_blocks` on the marker text, ending today) reads marker state only. It doesn't replace the period query
-- Adding a new granularity (quarterly, annual) means adding one sub-skill; the compression rules are inherited from the reference
+- Adding a new granularity (quarterly) means adding one sub-skill; the compression rules are inherited from the reference
 
 **For linking concepts in existing notes:**
 - Read `references/link-resolution.md` for resolution semantics and the link/ask/skip decision table
