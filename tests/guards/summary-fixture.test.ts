@@ -15,6 +15,8 @@ const monthlyToUpdate = join(root, 'tests', 'fixtures', 'graph-summaries', 'upda
 const midweek = join(root, 'tests', 'fixtures', 'graph-summaries', 'midweek');
 // Also outside graph/: the pages with planted errors that the truth pass is measured on (#848).
 const validate = join(root, 'tests', 'fixtures', 'graph-summaries', 'validate');
+// Also outside graph/: a weekly page whose source line has the block count of a server before 2.2.0 (#850).
+const oldCount = join(root, 'tests', 'fixtures', 'graph-summaries', 'old-count');
 const expectedFacts = join(root, 'tests', 'fixtures', 'graph-summaries', 'expected-facts.md');
 const gate = join(root, 'skills', 'logseq-skills', 'scripts', 'check-terseness.sh');
 
@@ -112,6 +114,27 @@ describe('summary fixture graph', () => {
     };
     return [...page.matchAll(/\(\(([0-9a-f-]{36})\)\)/g)].map(m => marker(m[1])).sort();
   };
+
+  // Servers before 2.2.0 counted top-level blocks. The second test keeps the trap in that: the late entry's week
+  // holds as many top-level blocks today as its page recorded nested ones, so the count alone can't tell them apart.
+  it('keeps the old-count page equal to its week but for the top-level block count', () => {
+    const name = 'Weekly 2025-11-03.md';
+    const page = readFileSync(join(oldCount, 'pages', name), 'utf-8');
+    const source = sourceLine(name, page);
+    const topLevel = journals
+      .filter(journal => journal >= '2025_11_03.md' && journal <= '2025_11_07.md')
+      .flatMap(journal => read(`journals/${journal}`).split('\n').filter(line => line.startsWith('- ')));
+    expect(source.blocks).toBe(topLevel.length);
+    expect(page).toBe(read(`pages/${name}`).replace('blocks 24;', `blocks ${source.blocks};`));
+    expect(() => execFileSync('bash', [gate, join(oldCount, 'pages', name)], { stdio: 'pipe' })).not.toThrow();
+  });
+
+  it('holds as many top-level blocks in the last week as its page recorded blocks', () => {
+    const topLevel = journals
+      .filter(journal => journal >= '2025_11_24.md' && journal <= '2025_11_28.md')
+      .flatMap(journal => read(`journals/${journal}`).split('\n').filter(line => line.startsWith('- ')));
+    expect(topLevel.length).toBe(sourceLine('Weekly 2025-11-24.md').blocks);
+  });
 
   it('points every Unresolved ref at a journal block, one of them closed after the period', () => {
     expect(markersReferencedBy(read('pages/Weekly 2025-11-24.md'))).toEqual(['DONE', 'TODO', 'TODO']);
