@@ -18,6 +18,7 @@ You keep notes in LogSeq and want an AI assistant to use them: "what do I know a
 - "How does project atlas connect to Bob's team page?" (the shortest path of links)
 - "How did my thinking on testing change this year?" (a page over time, by month)
 - "What should I work on?" (open TODOs, stale ones, an order)
+- "Summarize my week", "my month" or "my year" (with the [skills](#skills-and-prompts))
 
 ## The tools
 
@@ -30,7 +31,7 @@ You keep notes in LogSeq and want an AI assistant to use them: "what do I know a
 | `explore` | `explore_context`, `explore_network`, `explore_timeline` | Walking outward from a page: context, links, time |
 | `check` | `check_links` | A gate on a `[[link]]` pass before you save it |
 
-Long results are cut with a warning and a `nextCursor` you pass back as `cursor`. Details, parameters, Markdown output, prompts and resources: [docs/tools.md](docs/tools.md).
+Long results are cut with a warning, never silently. Where a call can read on, the result has a `nextCursor` you pass back as `cursor`. Details, parameters, Markdown output, prompts and resources: [docs/tools.md](docs/tools.md).
 
 ## Install
 
@@ -62,7 +63,7 @@ Claude Code with `uvx` (needs [uv](https://docs.astral.sh/uv/); the package is [
 claude mcp add logseq -- uvx logseq-mcp-server
 ```
 
-Claude Desktop, in `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows: `%APPDATA%\Claude\claude_desktop_config.json`), then restart it:
+Claude Desktop, in `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows: `%APPDATA%\Claude\claude_desktop_config.json`), then restart it. On Windows `uvx` has nothing to install, so build from a clone (below) and use that binary as the `command`:
 
 ```json
 {
@@ -75,18 +76,27 @@ Claude Desktop, in `claude_desktop_config.json` (macOS: `~/Library/Application S
 }
 ```
 
-From a clone (needed on Windows, Linux arm64 and Intel Macs, which have no prebuilt binary or wheel): build with `cargo build --release --locked` (see [docs/development.md](docs/development.md)), then use the absolute path of `target/release/logseq-mcp-server` as the command, with no args.
+From a clone (needed on Windows, Linux arm64 and Intel Macs, which have no prebuilt binary or wheel): build with `cargo build --release --locked` (needs [rustup](https://rustup.rs) and a C compiler; see [docs/development.md](docs/development.md)), then use the absolute path of `target/release/logseq-mcp-server` as the command, with no args.
 
 Prebuilt binaries and wheels cover macOS (Apple silicon) and Linux x86_64. Releases after 2.5.0 have nothing for Intel Macs, where `uvx` keeps installing 2.5.0. A desktop app may not find `uvx` on its PATH; if so, set `command` to the full path of `uvx`. There is no npm package: the name `logseq-mcp-server` on npm is not this project, so don't run `npx logseq-mcp-server`. Plugin details (cache, checksums, offline use): [docs/plugin.md](docs/plugin.md).
 
 ## Skills and prompts
 
-The `logseq-skills` workflows (recall a topic, refresh on a person, history of a decision, connect two projects, plan the week, stale work, who owns it, weekly, monthly and yearly summaries, link concepts) ship with the plugin and live in `skills/logseq-skills/`. The server also offers five prompts and two resources; see [docs/tools.md](docs/tools.md).
+The `logseq-skills` workflows ship with the Claude Code plugin and live in `skills/logseq-skills/`:
+
+- **Questions:** recall a topic, refresh on a person, history of a decision, connect two projects, plan the week, stale work, who owns it.
+- **Summaries:** weekly, monthly and yearly. Each level is built from the one below: a week from the journals, a month from its weekly pages, a year from its monthly pages. A missing or partial page below is written first, and you are asked before one that is out of date is updated or before more than six pages are written. Updating a page keeps the signals already on it word for word.
+- **Fact checks:** every summary is checked against the level below it, and you can ask for a check of an older one. It changes a page only as you approve.
+- **Linking:** add `[[links]]` to notes already written, after you confirm the changes.
+
+The server never writes to your graph. When you ask for a summary or for links, your client writes the pages with its own file access.
+
+The server also offers five prompts and two resources; see [docs/tools.md](docs/tools.md).
 
 ## Privacy and read-only
 
 - The server only reads. It has no tool that edits, creates or deletes anything in your graph (BR-0002).
-- It talks to LogSeq on your machine (`apiUrl`, `127.0.0.1` by default). It makes no other network calls while serving, and it logs to stderr only, never graph content.
+- It talks to LogSeq at `apiUrl` (`http://127.0.0.1:12315` by default) and logs to stderr only, never graph content. It makes no other network calls unless you turn on [semantic search](docs/configuration.md#semantic-search-opt-in-used-by-find_blocks-query), which sends your text to an embedding endpoint on your own machine and keeps an index next to the config file.
 - Your token stays in `~/.logseq-mcp/config.json`. Error messages never echo it.
 - What a client does with the results (for example, sending them to a model) is up to that client.
 
