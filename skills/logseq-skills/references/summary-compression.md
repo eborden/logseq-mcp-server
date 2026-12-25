@@ -151,11 +151,10 @@ If a call did fail:
 
 ## Changed Journals
 
-A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month, compare its `summary-source::` line with the whole period (Monday to Friday, or the month), not only the line's range: call `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 1`. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included.
+A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month, compare its `summary-source::` line with the whole period (the month, or Monday to Friday, or to the line's end date when that is later), not only the line's range: call `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 1`. Read only its `summary` and `totals`, and don't follow its `nextCursor`. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included. A page with no counts (a `files` line, or no line) can't be compared: say so.
 
 - **Both match:** say nothing about it.
-- **An older count:** a server before 2.2.0 counted top-level blocks only. When `days` matches, `top` matches the first five `summary.topConcepts`, and the line's `blocks` equals this call's `totals.blocks`, the page isn't behind: say nothing.
-- **Otherwise it differs:** tell the user the page and both numbers in a message before you write any page, and again in your reply. If you are reading the page as input, take that period from its journals, and leave the page as it is unless the user asks you to update it.
+- **Otherwise:** tell the user the page and both numbers in your reply. When `days` and `top` (the first five `summary.topConcepts`) match and the line's `blocks` equals this call's `totals.blocks`, add that it may just be the older count: a server before 2.2.0 counted top-level blocks only, and a child block added since looks the same. If you are reading the page as input, take that period from its journals, and leave the page as it is unless the user asks you to update it.
 
 ## Unresolved Items
 
