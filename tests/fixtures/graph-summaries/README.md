@@ -795,3 +795,27 @@ its own truth pass; a filled page whose truth pass flags a line the run wrote; u
 yearly page over gaps; a check of a monthly or yearly page asked for on its own, including one asked "against my
 journals"; the `validate/` pages; `weekly-update`, `monthly-update` and `midweek-update`, which read the edited
 reference; and any model but `claude-sonnet-5-6` (one truth pass above ran on a smaller model the run chose).
+
+### After the review of the #879 change
+
+The review changed the text in ten places, and the maintainer decided that a page which is only behind its journals is
+updated only if the user agrees ("it should ask", 2026-12-25). Both runs are on the `monthly-gap` graph, 1 run each,
+`claude-sonnet-5-6`, about $1.40 to $1.65 in all.
+
+| `monthly-gap`, user declines the behind page | Head before the review | Review text |
+|---|---|---|
+| Request | says up front not to write or update weekly pages | the plain request, then "no, don't update the page that is behind" at the question |
+| Wrote before the user answered | n/a | nothing; asked about Nov 24, with both block counts and two concept counts |
+| Missing week (Nov 17) | not written | written by a subagent, after the answer |
+| Week behind its journals (Nov 24) | left | left |
+| Gap noted on the monthly page | both, in words the gap test does not read | "week of Nov 24 update still outstanding" in the gist |
+| Cost | $0.50 | $0.24 for the question, about $0.90 after it |
+
+The monthly truth pass of the second run made its counts call with `max_blocks: 1` and saw one journal snippet: it
+had read `validate-summary.md` and not the reference that gives the arguments. The arguments are now in
+`validate-summary.md` too, and no run measured that line.
+
+Not measured on the review text: the user agreeing to update a behind page, with the proposed changes its subagent
+reports; a failed fill; more than six pages; a yearly run over a page with an outstanding caveat; a `merged-items`
+line split between its parts; months filled one at a time; a filling subagent told it cannot start its truth pass; a
+host without subagents; and a check of a monthly or yearly page asked for on its own.
