@@ -15,7 +15,7 @@ Each summary level is built from the one below. Only the weekly level works from
 | Level | Built from, and checked against | Journal calls it makes |
 |---|---|---|
 | Weekly | the week's journal blocks | any this file and the sub-skill ask for |
-| Monthly | the month's `Weekly *` pages | counts, and what "Unresolved Items" asks for (the open-item and closed-item searches, a listed block, the seven days after the month) |
+| Monthly | the month's `Weekly *` pages | counts, and what "Unresolved Items" asks for (the open-item search, and for an existing page the closed-item searches, a listed block and the seven days after the month) |
 | Yearly | the year's `Monthly *` pages | counts only |
 
 A **counts** call is `logseq_explore_timeline` with `include_content: false` and `max_blocks: 0`: it returns the `summary` and `totals` and no journal text, and its `blocks_truncated` warning is expected.
@@ -215,7 +215,7 @@ How to treat `## Unresolved` depends on the page.
 
 **A yearly page** takes its entries from the monthly pages' `## Unresolved`, each once, and keeps the ones it already has. It opens no block, runs no search and drops nothing, and your reply says the entries were not re-checked. **Everything else in this section is for weekly and monthly pages only:**
 
-- **A new page** includes only items that are genuinely still open. Verify current marker state rather than trusting a prior summary's list: items get completed without anyone updating the summary that referenced them, so another page's `## Unresolved` section is a *candidate* list, not an answer.
+- **A new page** includes only items that are genuinely still open. Verify current marker state rather than trusting a prior summary's list: items get completed without anyone updating the summary that referenced them, so another page's `## Unresolved` section is a *candidate* list, not an answer. This holds for a period that has ended too: an item closed since stays off, even one that was open at the close or that a page one level down still lists. Don't search for closed items to add, and don't read the days after the period for them.
 - **An existing page for a period that has ended**, whether you are updating it or checking it, including one first written part way through, loses only what closed inside the period. A marker shows what a block is now, not when it changed.
   - **Drop** an entry only when an entry of the period says it was done or dropped, or the block is `DONE` or `CANCELED` and the latest `CLOCK` line in its `:LOGBOOK:` ends inside the period. Read a listed block with `logseq_get_block` if the period query did not return it.
   - **Keep** every other entry. `DONE` by itself, or the journal day the block sits on, dates nothing. Don't remove such an entry, and don't advise removing it.
