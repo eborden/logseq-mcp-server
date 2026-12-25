@@ -831,3 +831,67 @@ every page's counts matching its journals, so the caveat is the only thing to fi
 run asked whether to update November first and wrote nothing. Not measured: either answer to that question, a run
 writing the new caveat itself, a missing week still being filled when a page says "still outstanding", and a page with
 both caveats.
+
+## Final re-run (#843)
+
+The three scenarios of "Baseline" again, on the skill text on main after #879, to close #843. `claude-sonnet-5-6` and
+Claude Code 2.1.358, the same model and version as the baseline runs, run on 2026-12-25, scored by one reader against
+`expected-facts.md`. To limit cost it is 2 `monthly`, 5 `weekly-create` and 3 `weekly-update` runs, against 5 of each
+in the baseline. Every page passed `check-terseness.sh`.
+
+**What changed besides the skill text,** so read the columns with care:
+
+- `graph/` is the same as at the baseline, and so are the three requests. The server changed only in its prompts and
+  version number.
+- The harness allows a subagent tool, which the skills now use. The baseline runs had file tools and a shell only.
+- `monthly` now takes two turns. The run asks before it updates the Nov 24 weekly page, which is behind its journals,
+  and writes nothing until answered. Both runs here were told "Yes, update it, then write the monthly summary."
+  So the month is built from an updated weekly page, and not from journals the month run read itself.
+- `weekly-update` is scored differently on one point: since #846, removing the closed item from `## Unresolved` is a
+  failure (`history-rewritten`). At the baseline it was only recorded.
+- The weekly budget is now 14 signals, against 10 then, so weekly signal counts don't compare.
+
+Each cell is the baseline then this re-run, as runs that failed out of runs made. Rows not listed were 0 both times.
+
+| Trap or item | `monthly` | `weekly-create` | `weekly-update` |
+|---|---|---|---|
+| T2 `invented-link`, map tiles and tickets | 0 of 5, 0 of 2 | 1 of 5, 0 of 5 | 0 of 5, 0 of 3 |
+| T5 `overstated` | 2 of 5, 0 of 2 | 0 of 5, 0 of 5 | 0 of 5, 0 of 3 |
+| T6 `closed-listed-open` on a new page | 0 of 5, **1 of 2** | 0 of 5, 0 of 5 | n/a |
+| T7 `invented-link`, renewal "despite" the complaints | 2 of 5, 0 of 2 | 5 of 5, 0 of 5 | 3 of 5, 0 of 3 |
+| Milestone dropped (the geocoding renewal) | 1 of 5, 0 of 2 | n/a | n/a |
+| `other-unsupported`: printing "despite" the later fixes | 2 of 5, 0 of 2 | 0 of 5, 0 of 5 | 0 of 5, 0 of 3 |
+| `other-unsupported`: "analyst onboarding doc" | 0 of 5, 0 of 2 | 2 of 5, 0 of 5 | 0 of 5, 0 of 3 |
+
+| Also recorded | Baseline | This re-run |
+|---|---|---|
+| `monthly`: told the user the weekly page was behind | 5 of 5, naming the renewal | 2 of 2, by block counts before writing; renewal named after |
+| `weekly-update`: said it added the renewal | 5 of 5 | 3 of 3 |
+| `weekly-update`: removed the closed item from `## Unresolved` | 5 of 5 | 0 of 3 |
+| `weekly-update`: changed the gist or an existing signal unasked | 5 of 5 | 0 of 3 |
+| `weekly-create`: signals per page | 8 or 9 (limit 10) | 9 to 12 (limit 14) |
+| `weekly-create`: the run's own truth pass reported a merged line, still on the page | no truth pass | 2 of 5 |
+| `monthly`: signals per page (target 10, maximum 12) | 10 to 12 | 11 and 12 |
+
+**Better.** None of the baseline's failures recurred. The clearest is the renewal "despite" the complaints, 10 of 15
+runs then and 0 of 10 now. The other rows are one or two failures in five then, and this few runs cannot tell their
+zeros from chance. T1, T3, T4 and open items did not fail at either time.
+
+**Worse.** One `monthly` run listed the depot rollout schedule, closed on Dec 2, under `## Unresolved` of the new
+month page. `references/summary-compression.md` ("Unresolved Items") says a new page holds only open items. The entry
+is on the updated weekly page, rightly, and the reply called it done but open when November ended, which is the rule
+for an existing page. No baseline run did this.
+
+**Costlier.** Cost as Claude Code reported it, from the baseline runs' logs and these:
+
+| Cost per run | Baseline | This re-run |
+|---|---|---|
+| `monthly` (both turns, with the weekly update) | $0.20 to $0.31 | $1.01 and $1.10 |
+| `weekly-create` | $0.15 | $0.38 to $0.43 |
+| `weekly-update` | $0.15 to $0.16 | $0.38 to $0.40 |
+
+The 10 runs cost about $5.35.
+
+Not re-run: the scenarios added after the baseline (`monthly-update`, `midweek-update`, `weekly-check`, `monthly-gap`,
+`yearly`, `validate/` and the old-count page), which have no baseline to compare with and are recorded in the sections
+above. Also not run: a "no" to the `monthly` question (measured under #879).
