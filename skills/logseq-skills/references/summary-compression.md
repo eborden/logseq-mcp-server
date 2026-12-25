@@ -164,11 +164,11 @@ How to treat `## Unresolved` depends on the page:
 - **An existing page for a period that has ended**, whether you are updating it or checking it, including one first written part way through, loses only what closed inside the period. A marker shows what a block is now, not when it changed.
   - **Drop** an entry only when an entry of the period says it was done or dropped, or the block is `DONE` or `CANCELED` and the latest `CLOCK` line in its `:LOGBOOK:` ends inside the period. Read a listed block with `logseq_get_block` if the period query did not return it.
   - **Keep** every other entry. `DONE` by itself, or the journal day the block sits on, dates nothing. Don't remove such an entry, and don't advise removing it.
-  - **Add** an open item the page misses.
+  - **Add** an item the page misses that was open when the period closed: one still open, or one closed since. For the closed ones, search `"DONE "` and `"CANCELED "` over the period's days, as below. Add a hit the page doesn't list only when its latest `CLOCK` line ends after the period, or an entry after the period says it was done or dropped. To read those entries, make one `logseq_explore_timeline` call over the seven days after the period, first page only, and say in your reply that a later record of a closure wasn't looked for.
   - **Say** in your reply which closed entries you kept because nothing in the period dates them.
 - **An existing page for a period still in progress** treats its own list as candidates too: verify each marker and drop what has closed.
 
-The checks below apply to the list of a period still in progress and to items you add to a page.
+The checks below apply to the list of a period still in progress and to open items you add to a page.
 
 Verify against the graph with `logseq_find_blocks`: `text` is the marker (`"TODO "`, then `"DOING "`, `"NOW "` and `"LATER "`, one call each), `start_date` the first day of the period and `end_date` today. Each hit carries its `marker`, UUID and page. `text` is an unanchored, case-insensitive substring, so a hit can be prose ("know ", "later ", a lowercase "todo ") or a DONE block: keep only hits whose `marker` equals the marker you asked for, and follow `nextCursor` while `hasMore` is true. A journal `grep` is for a failed tool call only (see "Reading the Period").
 
