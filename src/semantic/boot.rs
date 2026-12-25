@@ -506,4 +506,12 @@ mod tests {
         assert_eq!(stretch.finished(), None, "the end is said once");
         assert!(stretch.stopped(&down).is_some(), "a new stretch is said again");
     }
+
+    #[test]
+    fn a_changed_model_is_said_once_and_asks_for_a_restart() {
+        let mut stretch = Stretch::default();
+        let line = stretch.stopped(&Stop::ModelChanged).expect("said");
+        assert!(line.contains("the embedding model changed") && line.contains("restart the server"), "{line}");
+        assert_eq!(stretch.stopped(&Stop::ModelChanged), None);
+    }
 }

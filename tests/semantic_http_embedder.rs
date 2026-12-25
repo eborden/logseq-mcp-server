@@ -310,6 +310,27 @@ async fn a_tagged_model_name_matches_itself_and_an_untagged_one_matches_latest()
 }
 
 #[tokio::test]
+async fn the_current_digest_is_read_again_and_the_identity_keeps_the_one_read_at_connect() {
+    // The model is pulled again after the connect, then removed, then the endpoint fails.
+    let stub = stub(|request, before| match (request.path.as_str(), before) {
+        ("/api/tags", 0) => tags_ok("my-model"),
+        ("/api/tags", 1) => answer(200, &json!({"models": [{"name": "my-model:latest", "digest": "sha256-bbbb"}]}).to_string()),
+        ("/api/tags", 2) => answer(200, &json!({"models": []}).to_string()),
+        ("/api/tags", _) => answer(500, "{}"),
+        _ => answer(200, &vectors_for(&request.body["input"], 4).to_string()),
+    })
+    .await;
+    let embedder = HttpEmbedder::connect_with(&config(&stub.endpoint), quick(2)).await.unwrap();
+    assert_eq!(embedder.current_digest().await.unwrap(), "sha256-bbbb");
+    assert_eq!(embedder.identity().digest, DIGEST);
+    assert_eq!(stub.to("/api/tags").len(), 2, "one request a check");
+    assert!(stub.to("/api/embed").is_empty(), "a check embeds nothing");
+    assert!(permanent(embedder.current_digest().await.unwrap_err()).contains("does not list the configured model"));
+    assert_eq!(embedder.current_digest().await.unwrap_err(), EmbedError::Transient("the endpoint answered 500".to_owned()));
+    assert_eq!(stub.to("/api/tags").len(), 5, "the failed check took the policy's two attempts");
+}
+
+#[tokio::test]
 async fn a_server_with_no_tags_call_has_no_digest() {
     // 404 (no such route) and 405 (the route does not take GET) both mean the server offers no digest.
     for status in [404u16, 405] {
@@ -321,6 +342,7 @@ async fn a_server_with_no_tags_call_has_no_digest() {
         let embedder = HttpEmbedder::connect(&config(&stub.endpoint)).await.unwrap();
         assert_eq!(embedder.identity().digest, "", "{status}");
         assert_eq!(stub.to("/api/tags").len(), 1, "{status}: not retried");
+        assert_eq!(embedder.current_digest().await.unwrap(), "", "{status}: still none, so not a change");
     }
     // Any other client error is not "no digest": it fails the connection.
     let refused = stub(|_, _| answer(403, "{}")).await;

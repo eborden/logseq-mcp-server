@@ -18,7 +18,7 @@ use logseq_mcp_server::dates::Clock;
 use logseq_mcp_server::semantic::boot::{self, Setup, Start};
 use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
 use logseq_mcp_server::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbedder};
-use logseq_mcp_server::semantic::reconcile::{PassReport, Reconciler, Settings};
+use logseq_mcp_server::semantic::reconcile::{PassReport, Reconciler, Settings, Stop};
 use logseq_mcp_server::client::LogseqClient;
 use logseq_mcp_server::config::Config;
 use logseq_mcp_server::semantic::search::SemanticSearch;
@@ -237,6 +237,9 @@ struct Recording {
     /// Requests in flight now, and the most there ever were at once (two passes at the same time would show as two).
     active: AtomicUsize,
     most_active: AtomicUsize,
+    /// How many times the model's digest was asked for (#831), and what that fails with while the endpoint does not answer.
+    digest_checks: AtomicUsize,
+    digest_down: Mutex<Option<EmbedError>>,
 }
 
 impl Recording {
@@ -250,7 +253,13 @@ impl Recording {
             hook: Mutex::new(None),
             active: AtomicUsize::new(0),
             most_active: AtomicUsize::new(0),
+            digest_checks: AtomicUsize::new(0),
+            digest_down: Mutex::new(None),
         })
+    }
+
+    fn digest_checks(&self) -> usize {
+        self.digest_checks.load(Ordering::SeqCst)
     }
 
     fn failing(&self, rule: impl Fn(&[String], usize) -> Option<EmbedError> + Send + Sync + 'static) {
@@ -301,6 +310,15 @@ impl Embedder for Recording {
 
     fn identity(&self) -> EmbedderIdentity {
         self.inner.identity()
+    }
+
+    async fn current_digest(&self) -> Result<String, EmbedError> {
+        self.digest_checks.fetch_add(1, Ordering::SeqCst);
+        let down = self.digest_down.lock().unwrap().clone();
+        match down {
+            Some(error) => Err(error),
+            None => self.inner.current_digest().await,
+        }
     }
 }
 
@@ -2515,6 +2533,86 @@ async fn a_pass_that_stops_because_the_embedder_is_down_is_shown_and_the_next_in
     until("the edit is finished by the next pass", || rested(&world) && world.embedder.texts_asked() == 9).await;
     stop(task).await;
     assert_eq!(world.held().1, 6, "each edited chunk replaced its old one");
+}
+
+// ---- the model is replaced under its name while the server runs (#831) ----
+
+#[tokio::test]
+async fn a_periodic_pass_asks_for_the_digest_once_and_the_boot_pass_not_at_all() {
+    let world = World::new().await;
+    standard(&world);
+    let embedder = Arc::clone(&world.embedder);
+    let status = Arc::new(StatusCell::new());
+    let writer = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap().0;
+    let setup = world.setup();
+    let reconciler = Reconciler::new(writer, Arc::clone(&embedder), Arc::clone(&setup.client), setup.settings, status);
+    reconciler.pass().await.expect("the first pass");
+    assert_eq!(embedder.digest_checks(), 0, "the connect has just read it");
+    for checks in 1..=3 {
+        let calls = world.logseq_calls();
+        let report = reconciler.refresh().await.expect("a refresh with the same model");
+        assert_eq!(embedder.digest_checks(), checks, "one a pass");
+        assert_eq!((world.logseq_calls() - calls, report.logseq_calls, report.embed_requests), (5, 5, 0), "the check is no LogSeq call and embeds nothing");
+    }
+}
+
+#[tokio::test]
+async fn a_model_replaced_under_its_name_stops_every_later_pass_before_it_lists_or_writes_anything() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    world.boot().await.expect("the index is built");
+    let entries = held_entries(&world);
+    let task = keep(&world, refreshing_every(&world, 20));
+    until("the first pass of the server that keeps it", || rested(&world)).await;
+    let before = (world.status.snapshot().pages_indexed, world.status.snapshot().chunks);
+    world.embedder.inner.change_digest("sha256-pulled-again");
+    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::OtherModel))).await;
+    assert!(Unavailable::OtherModel.to_string().contains("model changed"));
+    // Now an edit a pass would index, and a removal it would act on.
+    {
+        let mut graph = world.graph.lock().unwrap();
+        let page = graph.page_mut(a);
+        page.blocks[0].content = paragraph("afterthepull");
+        page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        graph.pages.retain(|page| page.title != "Bob Notes");
+    }
+    let (from, checks) = (world.logseq_calls(), world.embedder.digest_checks());
+    until("more passes", || world.embedder.digest_checks() >= checks + 4).await;
+    let asked: Vec<String> = methods(&world.logseq)[from..].to_vec();
+    assert!(!asked.is_empty() && asked.iter().all(|method| method == "logseq.App.getCurrentGraph"), "{asked:?}");
+    assert!(!task.is_finished());
+    assert_eq!(world.embedder.texts_asked(), 7, "nothing is embedded with the new model");
+    assert_eq!((world.status.snapshot().pages_indexed, world.status.snapshot().chunks), before);
+    stop(task).await;
+    assert_eq!(held_entries(&world), entries, "nothing is written");
+}
+
+#[tokio::test]
+async fn an_endpoint_that_does_not_answer_the_digest_check_stops_the_pass_as_an_embedder_failure_and_not_as_unchanged() {
+    let world = World::new().await;
+    standard(&world);
+    let world = a_stopped_pass_is_shown_and_the_next_one_runs(
+        world,
+        Unavailable::Embedder,
+        |world| *world.embedder.digest_down.lock().unwrap() = Some(EmbedError::Transient("down".to_owned())),
+        |world| *world.embedder.digest_down.lock().unwrap() = None,
+    )
+    .await;
+    assert_eq!(world.held().1, 7);
+}
+
+#[tokio::test]
+async fn a_failed_digest_check_lists_nothing_and_returns_the_embedders_error() {
+    let world = World::new().await;
+    standard(&world);
+    let writer = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap().0;
+    let setup = world.setup();
+    let reconciler = Reconciler::new(writer, Arc::clone(&world.embedder), Arc::clone(&setup.client), setup.settings, Arc::clone(&world.status));
+    let down = EmbedError::Transient("down".to_owned());
+    *world.embedder.digest_down.lock().unwrap() = Some(down.clone());
+    assert_eq!(reconciler.refresh().await, Err(Stop::Embedder(down)));
+    assert_eq!(methods(&world.logseq), ["logseq.App.getCurrentGraph"]);
+    assert_eq!(world.status.snapshot().last_pass, Some(PassEnd::Stopped(Unavailable::Embedder)));
 }
 
 #[tokio::test]

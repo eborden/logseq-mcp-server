@@ -16,10 +16,13 @@
 //!   instead of leaving vectors made with the old prefix under an unchanged identity. A text is checked for
 //!   emptiness before its prefix is added: a prefix does not make an empty text embeddable.
 //! - An error message never contains a text it was asked to embed, since that is graph data (ADR-0004).
+//! - [`Embedder::identity`] is what the model was when the value was made and never changes. [`Embedder::current_digest`] asks what it is
+//!   now, so the reconciler can tell a model replaced under the same name while the server runs (#831).
 
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Why an embedding request failed, by what the caller should do about it.
@@ -76,6 +79,10 @@ pub trait Embedder {
 
     /// The model's name, digest, dimension and prefixes. Cheap, and it makes no request.
     fn identity(&self) -> EmbedderIdentity;
+
+    /// The model's digest as it is now, in the form [`EmbedderIdentity::digest`] takes (empty when none is reported). It asks one thing and
+    /// embeds nothing; an implementation's own bounded retries apply. A failure to ask is an error, never the old digest or an empty one.
+    fn current_digest(&self) -> impl Future<Output = Result<String, EmbedError>> + Send;
 }
 
 /// The name a [`FakeEmbedder`] reports.
@@ -92,12 +99,20 @@ pub struct FakeEmbedder {
     dimension: NonZeroUsize,
     query_prefix: String,
     document_prefix: String,
+    /// What [`Embedder::current_digest`] answers. Shared by clones, so a test can change it under a reconciler that holds one.
+    current_digest: Arc<Mutex<String>>,
 }
 
 impl FakeEmbedder {
     /// A fake with no prefixes.
     pub fn new(dimension: NonZeroUsize) -> Self {
-        FakeEmbedder { dimension, query_prefix: String::new(), document_prefix: String::new() }
+        FakeEmbedder { dimension, query_prefix: String::new(), document_prefix: String::new(), current_digest: Arc::new(Mutex::new(FAKE_DIGEST.to_owned())) }
+    }
+
+    /// The model replaced under the same name, as `ollama pull` does: [`Embedder::current_digest`] answers `digest` from now on, and
+    /// [`Embedder::identity`] stays as it was.
+    pub fn change_digest(&self, digest: &str) {
+        *self.current_digest.lock().unwrap_or_else(PoisonError::into_inner) = digest.to_owned();
     }
 
     /// The same fake with the prefixes it puts before a query and before a document.
@@ -134,6 +149,10 @@ impl Embedder for FakeEmbedder {
             query_prefix: self.query_prefix.clone(),
             document_prefix: self.document_prefix.clone(),
         }
+    }
+
+    async fn current_digest(&self) -> Result<String, EmbedError> {
+        Ok(self.current_digest.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
 }
 

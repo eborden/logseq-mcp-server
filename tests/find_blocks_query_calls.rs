@@ -575,7 +575,24 @@ async fn a_pass_stopped_by_another_open_graph_goes_on_only_when_that_graph_is_op
 }
 
 #[tokio::test]
-async fn only_a_writer_that_ended_still_asks_for_a_restart() {
+async fn a_pass_stopped_by_a_replaced_model_asks_for_a_restart() {
+    let logseq = logseq_holding(&main_graph()).await;
+    let index = main_index().await;
+    let search = index.search_staged(|s| {
+        s.pages_total = Some(9);
+        s.last_pass = Some(PassEnd::Stopped(Unavailable::OtherModel));
+    });
+    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
+    let message = warning(&meta, "index_partial")["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("The last indexing pass stopped: the embedding model changed since the index was built (its digest differs), so the index is left as it is. Edits are not indexed, and a ranking may be worse, until the user restarts the server, which builds the index again."),
+        "{message}"
+    );
+    assert!(!message.contains("no restart is needed"), "{message}");
+}
+
+#[tokio::test]
+async fn a_writer_that_ended_asks_for_a_restart() {
     let logseq = logseq_holding(&main_graph()).await;
     let index = main_index().await;
     let search = index.search_staged(|s| {
@@ -636,6 +653,7 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
         (Unavailable::LogSeq, "LogSeq did not answer in a way this server can use", "opens LogSeq"),
         (Unavailable::GraphUnknown, "LogSeq reports no open graph with a directory, so the index can't be kept out of it", "opens a graph"),
         (Unavailable::OtherGraph, "LogSeq has another graph open than the one the index is for, so the index is left as it is", "no restart is needed"),
+        (Unavailable::OtherModel, "the embedding model changed since the index was built (its digest differs), so the index is left as it is", "restarts the server, which builds the index again"),
         (Unavailable::TooManyPages, "the graph has more pages than the semantic index holds, so it is not indexed", "helps the literal search that ran instead"),
         (Unavailable::Index, "the semantic index file can't be opened", "moves the config file"),
         (Unavailable::WriterStopped, "the index writer stopped (its lease or its file was lost)", "restarts the server"),
@@ -662,7 +680,7 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
             assert!(!message.contains("203.0.113.9") && !message.contains("hunter2") && !message.contains("user:"), "the endpoint is never said: {message}");
         }
     }
-    assert_eq!(methods(&logseq).len(), 16, "one literal search per call and nothing else: no call to the endpoint was made");
+    assert_eq!(methods(&logseq).len(), 18, "one literal search per call and nothing else: no call to the endpoint was made");
 }
 
 #[tokio::test]

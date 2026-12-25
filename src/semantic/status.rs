@@ -25,6 +25,9 @@ pub enum Unavailable {
     /// LogSeq has another graph open than the one the index is for (a pass found it, #828). The index is left as it was; a pass that finds the
     /// first graph open again goes on.
     OtherGraph,
+    /// The embedding model's digest is not the one the index was built with: it was replaced under the same name while the server ran (#831).
+    /// The index is left as it was; a restart builds it again.
+    OtherModel,
     /// The graph has more pages than the index holds, so none is indexed (a pass over a cut list would delete what it did not see).
     TooManyPages,
     /// The index file can't be placed or opened (a path inside the repository or the graph, a file that isn't an index, a full disk).
@@ -43,6 +46,7 @@ impl fmt::Display for Unavailable {
             Unavailable::LogSeq => "LogSeq did not answer in a way this server can use",
             Unavailable::GraphUnknown => "LogSeq reports no open graph with a directory, so the index can't be kept out of it",
             Unavailable::OtherGraph => "LogSeq has another graph open than the one the index is for, so the index is left as it is",
+            Unavailable::OtherModel => "the embedding model changed since the index was built (its digest differs), so the index is left as it is",
             Unavailable::TooManyPages => "the graph has more pages than the semantic index holds, so it is not indexed",
             Unavailable::Index => "the semantic index file can't be opened",
             Unavailable::WriterStopped => "the index writer stopped (its lease or its file was lost)",

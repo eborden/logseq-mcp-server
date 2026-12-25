@@ -40,6 +40,11 @@
 //! ask once more. A graph switched mid-pass stops the pass with nothing of the other graph in the index. What this does not see: a
 //! LogSeq re-index of the same graph, which renumbers the ids under the pass (the next pass finds the pages again by uuid and signal).
 //!
+//! **A periodic pass also checks the model** (#831): [`Reconciler::refresh`] asks the embedder for the model's digest, once, after the graph
+//! check and before it lists anything. A digest other than the manifest's stops the pass with [`Stop::ModelChanged`]: the model was replaced
+//! under the same name, and its vectors can't be mixed with the ones the index holds. The index is not rebuilt in place; a restart does that.
+//! [`Reconciler::pass`] asks nothing, and a model replaced while a pass runs is found by the next one.
+//!
 //! **Every step can fail after the one before it succeeded**, and a second server may be doing the same. So:
 //! - A page is written whole or not at all ([`IndexWriter::replace_page`]), and the same record twice leaves the same state, so a
 //!   pass that is killed anywhere and run again ends where an uninterrupted one would, with no chunk twice.
@@ -214,6 +219,8 @@ pub enum Stop {
     Embedder(EmbedError),
     /// LogSeq has another graph open than the one the index is for: found before a pass lists anything, or in the middle of one.
     GraphChanged,
+    /// The model's digest is not the one the index was built with (#831): found before a periodic pass lists anything.
+    ModelChanged,
 }
 
 impl Stop {
@@ -226,6 +233,7 @@ impl Stop {
             Stop::Store(_) => Unavailable::Index,
             Stop::Embedder(_) => Unavailable::Embedder,
             Stop::GraphChanged => Unavailable::OtherGraph,
+            Stop::ModelChanged => Unavailable::OtherModel,
         }
     }
 }
@@ -242,6 +250,7 @@ impl std::fmt::Display for Stop {
             Stop::Store(error) => write!(f, "{error}"),
             Stop::Embedder(error) => write!(f, "{error}"),
             Stop::GraphChanged => f.write_str("LogSeq has another graph open than the one the index is for, so nothing of it was written"),
+            Stop::ModelChanged => f.write_str("the embedding model changed (its digest is not the one the index was built with), so nothing was written: restart the server to build the index again"),
         }
     }
 }
@@ -389,13 +398,14 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
     }
 
     /// A pass that follows an earlier one on the same writer (#828): the question the boot asks before its pass (is the graph LogSeq has open
-    /// the one the index is for?), then the pass. A graph switched since the last pass stops it here, before a listing of the other graph
-    /// is read. Whatever stops it is recorded in the status as a pass that stopped, and the index is as it was. The report counts this pass's
+    /// the one the index is for?), then whether the model is still the one the index was built with (#831, one request to the embedder, no
+    /// text in it), then the pass. A graph switched or a model replaced since the last pass stops it here, before anything is listed or
+    /// written. Whatever stops it is recorded in the status as a pass that stopped, and the index is as it was. The report counts this pass's
     /// own calls, the question included.
     pub async fn refresh(&self) -> Result<PassReport, Stop> {
         self.begin_counts();
         self.status.update(|s| s.state = State::Indexing);
-        if let Err(stop) = self.same_graph().await {
+        if let Err(stop) = self.ready_to_refresh().await {
             let result = Err(stop);
             self.record_end(&result);
             return result;
@@ -639,6 +649,18 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             Some(id) if id == self.writer.manifest().graph.as_str() => Ok(()),
             _ => Err(Stop::GraphChanged),
         }
+    }
+
+    async fn ready_to_refresh(&self) -> Result<(), Stop> {
+        self.same_graph().await?;
+        self.same_model().await
+    }
+
+    /// Fails when the model's digest is not the manifest's. An embedder that can't be asked is its own failure (BR-0003), never read as
+    /// "unchanged" or "changed".
+    async fn same_model(&self) -> Result<(), Stop> {
+        let digest = self.guard(self.embedder.current_digest()).await?.map_err(Stop::Embedder)?;
+        if digest == self.writer.manifest().embedder.digest { Ok(()) } else { Err(Stop::ModelChanged) }
     }
 
     // ---- one batch of pages ----
