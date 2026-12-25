@@ -592,6 +592,19 @@ async fn a_pass_stopped_by_a_replaced_model_asks_for_a_restart() {
 }
 
 #[tokio::test]
+async fn an_index_mismatch_after_a_replaced_model_does_not_promise_a_rebuild_without_a_restart() {
+    let logseq = logseq_holding(&main_graph()).await;
+    let index = main_index().await;
+    // The embedder's identity is another than the index's, as after a first connect that follows the change (here: by prefix).
+    let status = index.staged_for("graph alpha", |s| s.last_pass = Some(PassEnd::Stopped(Unavailable::OtherModel)));
+    let search = SemanticSearch::with_embedder(status, fake().with_prefixes("search_query: ", ""));
+    let (_, message) = fell_back(&logseq, Some(&search)).await;
+    assert!(message.contains("The semantic index was built for another query prefix"), "{message}");
+    assert!(message.contains("The user restarts the server, which builds the index again with the model the endpoint has now."), "{message}");
+    assert!(!message.contains("The server builds it again for the current setup"), "{message}");
+}
+
+#[tokio::test]
 async fn a_writer_that_ended_asks_for_a_restart() {
     let logseq = logseq_holding(&main_graph()).await;
     let index = main_index().await;
