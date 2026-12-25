@@ -587,11 +587,13 @@ not, and no run shows what happens then. So the two methods a real year depends 
 run after made one `logseq_find_blocks` search besides the open-item ones, checking its claims against the whole-year
 read and not claim by claim as Step 3 says, and no truth pass took the sub-skill's way of checking a yearly page.
 
-**Worse.** The pages after are longer, both over the item target, and the truth pass flagged more joined lines
+**Worse.** The pages after are longer, both over the 12-signal target they ran with, and the truth pass flagged more joined lines
 (4 over the two runs, against 1). Two runs on each text cannot tell that from chance.
 
-The yearly budget was set from the "before" pages (10 and 11 signals under the monthly budget, with four
-milestones each named as left off) and was not tuned after. The word limit did not come close to binding.
+The yearly budget was first set from the "before" pages (10 and 11 signals under the monthly budget, with four
+milestones each named as left off), with a target of 12 signals. All four later runs with the sub-skill wrote 13 or
+14, and the maintainer then set the target to 14 (#851); the maximum of 15 and the 250 words are unchanged. No run
+was made at the new target. The word limit did not come close to binding.
 
 Not measured: updating an existing yearly page, so also keeping a line a user wrote; a previous `Yearly` page to
 compare with; a year still in progress; a year too big to read; a month or day left unread; a check of a yearly
@@ -621,6 +623,6 @@ this text, same model and harness, run on 2026-12-25, about $1.18.
 
 The main session kept the reading rule in both runs. **The truth pass did not.** It kept each call to one month and
 still read all twelve, with no search, so its way of checking a yearly page has not been seen to work. Both runs
-were over the item target again. Neither left a month or day unread, so the line that says to name one was not
+were over the 12-signal target again. Neither left a month or day unread, so the line that says to name one was not
 exercised.
 

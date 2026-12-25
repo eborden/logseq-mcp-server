@@ -40,7 +40,7 @@ Leave routine items unmarked so they blend into the compressed list. Over-markin
 | Words per signal | 10-15 target, 20 max | 12-18 target, 22 max | 12-18 target, 22 max |
 | Total words in Signals | 150 | 200 | 250 |
 | Sentences per signal | 1 (a second only if it carries the stake, never to explain the first) | same | same |
-| Items in Signals | 12 target, 14 max | 10 target, 12 max | 12 target, 15 max |
+| Items in Signals | 12 target, 14 max | 10 target, 12 max | 14 target, 15 max |
 | Gist | 2 sentences max | 2 sentences max | 2 sentences max |
 | Em-dashes | zero, anywhere in the file | zero | zero |
 

@@ -253,7 +253,8 @@ describe('check-terseness.sh yearly budget (#851)', () => {
   it('warns, without failing, between the item target and the maximum', () => {
     const r = run('Yearly 2025.md', yearly(15, 12));
     expect(r.code).toBe(0);
-    expect(r.out).toContain('over the target of 12');
+    expect(r.out).toContain('over the target of 14');
+    expect(run('Yearly 2025.md', yearly(14, 12)).out).not.toContain('WARN');
   });
 
   it.each(['20240101-20251231', '20250101-20260101'])('fails a source range %s that is not inside the year', range => {

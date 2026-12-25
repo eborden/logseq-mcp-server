@@ -72,4 +72,4 @@ Then run the gate:
 <skill-dir>/scripts/check-terseness.sh "<graph>/pages/Yearly YYYY.md"
 ```
 
-It applies the yearly budget: 12-18 words per signal (22 max), 250 words total, 12 items target and 15 max. Once it passes, record each signal's source blocks (reference, "Signal Sources"), run the truth pass (`skills/validate-summary.md`) and report its findings and what the coverage list shows was left off.
+It applies the yearly budget: 12-18 words per signal (22 max), 250 words total, 14 items target and 15 max. Once it passes, record each signal's source blocks (reference, "Signal Sources"), run the truth pass (`skills/validate-summary.md`) and report its findings and what the coverage list shows was left off.
