@@ -161,10 +161,10 @@ A period can change after its summary is written. Before you update or check a s
 An update adds to a page. It does not rewrite it, and a request to update is not a request to reword.
 
 - **Keep every line already on the page word for word**: the gist, `## Signals` and `## Personal`, markers and links included. Don't reword, split, merge, move or drop one.
-- **Add** a new line for what no line on the page covers.
-- **Propose, don't apply**, a change to a line that the period's notes make wrong, or add to (a later figure or a comparison, say). In your reply give the line as it stands, what the block says and the new line, and don't add a second line to the page for it. Change a line only when the user asks.
-- **These change without asking:** `## Unresolved` entries, by "Unresolved Items"; the `summary-source::` line; new links on the tags line; and a partial-period caveat once the period is complete (remove the caveat only).
-- **Over a limit:** merge, shorten or drop only lines this run wrote. If the page still fails the gate, or a new line fits only by changing an old one, leave the old lines, report it and let the user choose. This overrides "Validation" and "Merging Versus Dropping".
+- **You may add a line**, without asking, for something salient enough to earn one that no line on the page covers. You don't have to add any: what an earlier run left out was usually compressed away, not missed.
+- **Propose, don't apply**, a change to a line that the period's notes make wrong, or add to (a later figure or a comparison, say). Look for that before you write: search the period with `logseq_find_blocks` for each line's names, for a later figure or for a goal set earlier in the period. In your reply give the line as it stands, what the block says and the new line, and don't add a second line to the page for it. Change a line only when the user asks.
+- **These change without asking:** `## Unresolved` entries, by "Unresolved Items"; the `summary-source::` line; new links on the tags line; and a partial-period caveat, which moves to the last day now covered while the period is incomplete and is removed once it is complete (change the caveat only).
+- **Over a limit:** merge, shorten or drop only lines this run wrote. If the page still fails the gate, or a new line fits only by changing an old one, leave the old lines, report it and let the user choose. This overrides "Validation" and "Merging Versus Dropping". The steps that wait for the gate ("Coverage", "Signal Sources", the truth pass) then still run for the lines you added.
 
 ## Unresolved Items
 
