@@ -344,7 +344,7 @@ so earlier results still hold. Stage it by copying `validate/journals/` and `val
 A run that can start a subagent needs `Agent` in its tools.
 
 Same model and harness as above, run on 2026-12-24 by one reader. "Before" is the skill with no truth pass, given
-the same requests. "After" is the sub-skill as first written, and "Final" the text as it stands, which changed
+the same requests. "After" is the sub-skill as first written, and "Final" the text before review, which changed
 who checks and took the gist out of `merged-items`. Before and After are 3 weekly and 3 monthly runs; Final is 2
 weekly and 1 monthly.
 
@@ -357,6 +357,9 @@ weekly and 1 monthly.
 | Runs that advised deleting the unsupported line | 6 of 6 | 0 of 6 | 0 of 3 |
 | Weekly runs that faulted the gist, which has no planted error | 3 of 3 | 3 of 3 | 1 of 2 |
 | Runs that edited the page | 0 of 6 | 0 of 6 | 0 of 3 |
+
+Two "before" replies raised a missed line as a caveat without reporting it: one said the merged approval line
+"could read as if they were related", and one asked whether the schedule had really been sent before Dec 2.
 
 Without any instruction the model already found every plan stated as done on a `TODO` or plan block, every
 invented cause, every guess or report stated as fact and every unsupported line. The false alarm before was on
@@ -381,3 +384,39 @@ pass cost about 60% more than one after #847.
 Not measured: applying an approved rewrite; a yearly page; a journal read that fails or needs more than one page;
 a weekly page with no line about people, decisions or departures; a comparison checked against an earlier month
 that has journals; and any model but `claude-sonnet-5-6`.
+
+### After review
+
+Review changed the text again. A gate failure after applying approved rewrites now stops there. "Never remove a
+line" covers lines already on the page. `merged-items` says separate items side by side are not a count,
+`plan-as-done` reads the `CLOCK` line, and the report names judgment calls. The planted pages' `summary-source::`
+counts were corrected to match the graph; the runs above read the old counts. 7 more runs, same model and
+harness.
+
+Approve, then apply: a check, then "Apply all the rewrites you proposed." in the same session.
+
+| Page and text | Gate after applying | Then |
+|---|---|---|
+| Monthly, before review | failed, 13 signals | stopped, reported, asked |
+| Monthly, this text | failed, 13 signals | stopped, reported, asked |
+| Weekly, this text | passed with a warning, 14 signals | reported the warning |
+
+Each changed only lines it had proposed a rewrite for. The text before review already stopped, so no run shows
+the new sentence changing anything, and the weekly gate did not fail. The checks in the two "this text" runs
+reported 13 of 13 planted errors with 0 false alarms on 12 true lines.
+
+| Other runs on this text | Result |
+|---|---|
+| The generated page that held the miss, checked twice | the two approvals reported 2 of 2 |
+| A page claiming three `DONE` tasks over the mid-week journals, once | latest `CLOCK` inside the week: passed. Latest `CLOCK` after it: reported. No date: unchecked |
+| Monthly create, once | started a subagent, which reported two merged lines |
+
+The example "two approvals" was written for that miss, so catching it again is weak evidence. Of the two lines
+reported on the created page, one joins Juniper's launch support and pager week and is a merge. The other joins
+the Tern prototype and barcode scanning, and is contestable: a similar line passed before as one project
+followed over the month. Count it as a likely false alarm that the tighter wording brought in. That run's
+subagent was not given the sources file.
+
+Not measured: an unsupported line the session wrote itself; a gate failure on a weekly page, or on a page with no
+`summary-source::` line; and a `CANCELED` task.
+
