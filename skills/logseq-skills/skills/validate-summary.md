@@ -32,7 +32,7 @@ If you did, start a subagent and give it only: the path of this file, the page n
 2. Where there is a sources file, read it first and start each line from the blocks it lists. A listed block is where to start, not proof that the line is right.
 3. Read the evidence.
    - **Weekly:** read the week's journals with `logseq_explore_timeline`, following `nextCursor` to the end. For a line with no support yet, search with `logseq_find_blocks` for its names.
-   - **Monthly and yearly:** read every page below the period whole, with `logseq_get_page` and `detail` `full`, without `resolve_refs`. Make a counts call (`include_content: false`, `max_blocks: 0`, so no journal text comes back) for each week or month below that has no page: one with journals leaves the lines that rest on it unchecked, not wrong. A check writes no page: report a gap (missing, partial or behind its journals) and offer to fill it.
+   - **Monthly and yearly:** read every page below the period whole, with `logseq_get_page` and `detail` `full`, without `resolve_refs`. Make a counts call (`include_content: false`, `max_blocks: 0`, so no journal text comes back) for each week or month below that has no page: one with journals leaves the lines that rest on it unchecked, not wrong. A check writes no page: report a gap (missing, partial or behind) and offer to fill it.
 4. Test each claim in each line:
 
 | Finding | The line |

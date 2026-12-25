@@ -32,7 +32,7 @@ Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first fi
 
 ### Step 1: Fill Gaps
 
-Make a counts call for **every** month of the year, page or not, and fill the gaps (reference, "Filling Gaps"). For a month that is a gap, also count its weeks: a week with no page or a partial one is filled first, then the month, each by a subagent running its own sub-skill. A week or month page behind its journals is updated only after the user agrees. Ask before starting when there is one, or when there are more than six pages.
+Make a counts call for **every** month of the year, page or not, and fill the gaps (reference, "Filling Gaps"). For a month that is a gap, also count its weeks: a week with no page or a partial one is filled first, then the month, each by a subagent running its own sub-skill. A week or month page that is behind, by its journals or by a "not updated" caveat, is updated only after the user agrees. Ask before starting when there is one, or when there are more than six pages.
 
 A page with no counts (a `files` line, or none) is used as it stands: say it could not be compared.
 
