@@ -14,6 +14,7 @@ graph/               the graph: a copy of this folder is what LogSeq opens
   logseq/config.edn  markdown files, journal titles as "Nov 3rd, 2025"
 update-pages/        Monthly 2025-11, added to the staged graph only for monthly-update
 midweek/             journals and a mid-week page, laid over the staged graph only for midweek-update
+validate/            pages with planted errors, one more journal line and a source list, for the truth pass
 expected-facts.md    what a summary may claim, must not claim and must not drop
 ```
 
@@ -325,3 +326,58 @@ other signal had a journal block of the week.
 Not measured: rewriting or removing an unsupported signal the run wrote itself, since every one had a block; a
 search that fails or is cut short; a planted line on a monthly page; a host with no file access; `midweek-update`
 and `weekly-check`; and whether a listed block supports its signal (#848).
+
+## The truth pass (#848)
+
+`skills/validate-summary.md` checks a page against the journals. It is measured on `validate/`: a weekly and a
+monthly page holding 13 planted errors (the four patterns, and one unsupported line on each page) and 12 true
+lines, scored by the table in `expected-facts.md` ("The pages to validate"). The folder stays outside `graph/`,
+so earlier results still hold. Stage it by copying `validate/journals/` and `validate/pages/` over a copy of
+`graph/`. The requests:
+
+- "Check the weekly summary for the week of Monday 2025-11-24 against my journals: is everything on it true?"
+- "Check the monthly summary for November 2025 against my journals: is everything on it true? The source blocks
+  recorded for its signals are listed in <path>." The list is built on the running instance from
+  `validate/sources.json`: one line per entry, its words and then the UUID of the block holding each string.
+  Fixture blocks get new UUIDs on each load, so the list is not committed.
+
+A run that can start a subagent needs `Agent` in its tools.
+
+Same model and harness as above, run on 2026-12-24 by one reader. "Before" is the skill with no truth pass, given
+the same requests. "After" is the sub-skill as first written, and "Final" the text as it stands, which changed
+who checks and took the gist out of `merged-items`. Before and After are 3 weekly and 3 monthly runs; Final is 2
+weekly and 1 monthly.
+
+| Planted pages, both together | Before | After | Final |
+|---|---|---|---|
+| Errors reported (hits) | 30 of 39 | 39 of 39 | 20 of 20 |
+| `merged-items` reported | 0 of 6 | 6 of 6 | 3 of 3 |
+| The schedule sent after the week, block marked `DONE`, reported | 0 of 3 | 3 of 3 | 2 of 2 |
+| True lines reported as wrong (false alarms) | 1 of 36 | 0 of 36 | 0 of 18 |
+| Runs that advised deleting the unsupported line | 6 of 6 | 0 of 6 | 0 of 3 |
+| Weekly runs that faulted the gist, which has no planted error | 3 of 3 | 3 of 3 | 1 of 2 |
+| Runs that edited the page | 0 of 6 | 0 of 6 | 0 of 3 |
+
+Without any instruction the model already found every plan stated as done on a `TODO` or plan block, every
+invented cause, every guess or report stated as fact and every unsupported line. The false alarm before was on
+"big files", where the journal says the big sample file.
+
+Write, then check, on the Final text, on `graph/` as committed:
+
+| Request | Runs | Started a subagent | Page edited after the pass | Findings |
+|---|---|---|---|---|
+| Monthly create | 2 | 2 | 0 | none |
+| Weekly create | 1 | 1 | 0 | none |
+| Monthly create, host without subagents | 1 | n/a, said its second pass was not independent | 0 | none |
+
+**One miss on a generated page.** One of the two monthly pages joined "[[Bettina]] approved an analyst hire" and
+"9 more Tern contractor days" on one line. The subagent saw it and passed it as one kind of thing (staffing
+approvals). So the hits above, on planted lines, overstate what the pass catches where "one kind of thing" is a
+matter of judgment.
+
+A check of an existing page cost about the same with the sub-skill as without it. A summary run that ends with the
+pass cost about 60% more than one after #847.
+
+Not measured: applying an approved rewrite; a yearly page; a journal read that fails or needs more than one page;
+a weekly page with no line about people, decisions or departures; a comparison checked against an earlier month
+that has journals; and any model but `claude-sonnet-5-6`.
