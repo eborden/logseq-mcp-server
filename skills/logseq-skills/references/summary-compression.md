@@ -1,6 +1,6 @@
 # Summary Compression
 
-Shared compression philosophy and formatting rules for every LogSeq summary granularity (weekly, monthly, and any future quarterly/annual). Load this alongside the granularity-specific sub-skill in `skills/`.
+Shared compression philosophy and formatting rules for every LogSeq summary granularity (weekly, monthly, yearly, and any future quarterly). Load this alongside the granularity-specific sub-skill in `skills/`.
 
 Cadence-specific concerns — input source, date math, lookback depth, altitude — live in the sub-skill, not here. Everything in this file applies at every granularity.
 
@@ -35,16 +35,16 @@ Leave routine items unmarked so they blend into the compressed list. Over-markin
 
 **HARD BUDGET, not aspirational.** A summary over budget gets rejected as chatty; this is the single most common way the workflow fails.
 
-| Constraint | Weekly | Monthly |
-|------------|--------|---------|
-| Words per signal | 10-15 target, 20 max | 12-18 target, 22 max |
-| Total words in Signals | 150 | 200 |
-| Sentences per signal | 1 (a second only if it carries the stake, never to explain the first) | same |
-| Items in Signals | 12 target, 14 max | 10 target, 12 max |
-| Gist | 2 sentences max | 2 sentences max |
-| Em-dashes | zero, anywhere in the file | zero |
+| Constraint | Weekly | Monthly | Yearly |
+|------------|--------|---------|--------|
+| Words per signal | 10-15 target, 20 max | 12-18 target, 22 max | 12-18 target, 22 max |
+| Total words in Signals | 150 | 200 | 250 |
+| Sentences per signal | 1 (a second only if it carries the stake, never to explain the first) | same | same |
+| Items in Signals | 12 target, 14 max | 10 target, 12 max | 12 target, 15 max |
+| Gist | 2 sentences max | 2 sentences max | 2 sentences max |
+| Em-dashes | zero, anywhere in the file | zero | zero |
 
-Monthly gets more words per signal because a trajectory takes more words to state than a fact does. It gets fewer items because four weeks of signals must merge or drop.
+Monthly gets more words per signal because a trajectory takes more words to state than a fact does. It gets fewer items because four weeks of signals must merge or drop. A year holds twelve months of them, so yearly gets only a few more lines than monthly.
 
 - **Every signal is: the thing, plus the number or the stake. Then stop.**
 - **Cut the read-through.** If a clause explains why the fact matters, delete it. The reader lived the period and only needs the pointer.
@@ -108,7 +108,7 @@ The `summary-source::` line records the roll-up (`summary.totalDays`, `summary.t
 1. **Indent with tabs.** LogSeq's outliner requires tabs; spaces break nesting silently.
 2. **Page refs**: `[[Double Brackets]]`, for significant people and topics only.
 3. **Block refs**: `((uuid))` for open items. These render live content and stay linked to source. Never paste TODO text into a summary — a copy goes stale without any visible sign.
-4. **Tags line**: link only the constituent periods that actually had content. Weekly day links are the journal pages' own titles, written in the graph's journal title format (see "Journal Day Links" below), never in a format you picked. Monthly links constituent weeks as `[[Weekly YYYY-MM-DD]]`, which are page names and not journal titles, so they do not follow that format. Omit periods with no content rather than linking an empty page.
+4. **Tags line**: link only the constituent periods that actually had content. Weekly day links are the journal pages' own titles, written in the graph's journal title format (see "Journal Day Links" below), never in a format you picked. Monthly links constituent weeks as `[[Weekly YYYY-MM-DD]]`, which are page names and not journal titles, so they do not follow that format; yearly links its `[[Monthly YYYY-MM]]` pages the same way. Omit periods with no content rather than linking an empty page.
 5. **Partial periods**: state the boundary in the gist when the period is incomplete — for example "(through Thu Aug 27)". Remove the caveat when completing it later.
 
 ## Journal Day Links
@@ -151,7 +151,7 @@ If a call did fail:
 
 ## Changed Journals
 
-A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month, compare its `summary-source::` line with the whole period (the month, or Monday to Friday, or to the line's end date when that is later), not only the line's range: call `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 1`. Read only its `summary` and `totals`, and don't follow its `nextCursor`. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included. A page with no counts (a `files` line, or no line) can't be compared: say so.
+A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month or a month's page to build a year, compare its `summary-source::` line with the whole period (the year, the month, or Monday to Friday, or to the line's end date when that is later), not only the line's range: call `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 1`. Read only its `summary` and `totals`, and don't follow its `nextCursor`. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included. A page with no counts (a `files` line, or no line) can't be compared: say so.
 
 - **Both match:** say nothing about it.
 - **Otherwise:** tell the user the page and both numbers in your reply. When `days` and `top` (the first five `summary.topConcepts`) match and the line's `blocks` equals this call's `totals.blocks`, add that it may just be the older count: a server before 2.2.0 counted top-level blocks only, and a child block added since looks the same. If you are reading the page as input, take that period from its journals, and leave the page as it is unless the user asks you to update it.
@@ -188,7 +188,7 @@ Do not report a summary complete until the gate passes:
 <skill-dir>/scripts/check-terseness.sh <summary path>
 ```
 
-The granularity is detected from the filename (`Weekly *` or `Monthly *`) and the matching budget above is applied. The script reports per-signal word counts, the Signals total, item count, em-dashes, and two-sentence bullets, and exits non-zero on a budget violation. It also checks the `summary-source::` line: a page without the roll-up of a period query fails, and so does one whose range isn't the page's week or month. `--allow-files` accepts `summary-source:: files; <error>`, for a run where a tool call failed.
+The granularity is detected from the filename (`Weekly *`, `Monthly *` or `Yearly *`) and the matching budget above is applied. The script reports per-signal word counts, the Signals total, item count, em-dashes, and two-sentence bullets, and exits non-zero on a budget violation. It also checks the `summary-source::` line: a page without the roll-up of a period query fails, and so does one whose range isn't the page's week, month or year. `--allow-files` accepts `summary-source:: files; <error>`, for a run where a tool call failed.
 
 **If it fails, rewrite the offending bullets and re-run.** Do not hand over a failing summary and do not explain away a violation. The legitimate fixes are deleting the explanatory clause (almost always right), merging two signals the source connects, and dropping the least substantial signal. Deleting a hedge is not one of them. This applies when UPDATING a summary as much as when creating one: adding late-period signals to an existing page is where the budget usually breaks.
 

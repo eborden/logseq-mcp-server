@@ -2,7 +2,7 @@
   "name": "logseq",
   "displayName": "LogSeq",
   "version": "2.5.0",
-  "description": "Query your LogSeq knowledge graph from Claude: context building, graph traversal, journal date ranges, weekly and monthly summaries, and safe concept linking. Needs LogSeq running with its HTTP API enabled.",
+  "description": "Query your LogSeq knowledge graph from Claude: context building, graph traversal, journal date ranges, weekly, monthly and yearly summaries, and safe concept linking. Needs LogSeq running with its HTTP API enabled.",
   "author": {
     "name": "Evan Rutledge Borden",
     "url": "https://github.com/eborden"
