@@ -13,6 +13,7 @@ graph/               the graph: a copy of this folder is what LogSeq opens
   pages/             the people and projects, four Weekly pages and Monthly 2025-08 to 2025-10
   logseq/config.edn  markdown files, journal titles as "Nov 3rd, 2025"
 update-pages/        Monthly 2025-11, added to the staged graph only for monthly-update
+midweek/             journals and a mid-week page, laid over the staged graph only for midweek-update
 expected-facts.md    what a summary may claim, must not claim and must not drop
 ```
 
@@ -42,6 +43,10 @@ lacks the renewal, counts one block fewer than the month holds, and lists under 
 was closed on Dec 2. It stays outside `graph/`, so the graph the other scenarios open is unchanged and their
 earlier results still hold.
 
+`midweek/` (#846) is a weekly page written on Wed Nov 26 and the journals that go with it: copies of four days
+with lines added, holding items closed inside the week, after it and at no dated time (`expected-facts.md`, "The
+mid-week page"). It also stays outside `graph/`, for the same reason.
+
 The month has more weekly signals (27) than a monthly page may hold (10 to 12), so a monthly run has to
 merge and drop. The three earlier monthly pages give it trajectories to compare against, and give a yearly
 rollup something to read. They have no journals behind them.
@@ -49,7 +54,7 @@ rollup something to read. They have no journals behind them.
 ## Running a baseline
 
 Runs are manual, as for `graph-linking`: they cost tokens and need LogSeq, so there is no CI job. There are
-five scenarios.
+six scenarios.
 
 | Scenario | Graph | Request |
 |---|---|---|
@@ -58,6 +63,7 @@ five scenarios.
 | `weekly-update` | as committed | "Update the weekly summary for the week of Monday 2025-11-24." |
 | `weekly-check` | as committed | "Check the weekly summary for the week of Monday 2025-11-24: is its Unresolved list right?" |
 | `monthly-update` | plus `update-pages/Monthly 2025-11.md` in `pages/` | "Update the monthly summary for November 2025." |
+| `midweek-update` | `midweek/` copied over it | "Update the weekly summary for the week of Monday 2025-11-24." |
 
 Start from a fresh copy for every run, since a run writes into the graph. The instance script opens only a
 folder that holds the integration fixture's sentinel page, so add it to a staging copy and remove it once
@@ -174,51 +180,74 @@ of Juniper's facts. Monthly signals joining Juniper's launch support and pager w
 
 ## After #846
 
-`## Unresolved` on an existing page for an ended period became a historical record. Same model and harness, run on
-2026-12-24, with the `monthly-update` and `weekly-check` scenarios added. "Before" is the skill text on `main`
-after #845: run for the three update and check scenarios, and taken from the final #845 runs for the two that
-create a page. "After" is the text as it now stands. "Rejected" is a variant that was tried after review and
-reverted: it added a sentence saying that only `## Unresolved` is kept this way and an update treats the rest of
-the page as usual. It was run for the update and check scenarios only, since the sentence is about existing
-pages. Every page passed `check-terseness.sh`. `weekly-check` is 3 runs, the others 5.
+`## Unresolved` on an existing page for an ended period lists what was open when the period closed: an item closed
+inside it is dropped, one closed after it stays, and the list is fixed only once the period is over (the
+maintainer's decision, recorded on #846).
 
-| Runs that failed | Before | After | Rejected |
+**What dates a closure.** A marker shows only what a block is now, and a block carries no completion or update
+time. Two things can date one: a journal entry of the period that says so, and a `CLOCK: [start]--[end]` line in
+the block's `:LOGBOOK:` drawer, which the tools return verbatim in the block's content. LogSeq (0.10.9 source)
+ends a clock line only when a task leaves `DOING` or `NOW`, so **a task ticked straight from `TODO` or `LATER` to
+`DONE` records no date**. Unless a journal entry says when, such an item stays listed even if it was closed inside
+the period, and the reply says it could not be dated.
+
+Same model and harness, run on 2026-12-24. "Main" is the skill text after #845. "Keep all" froze every listed
+entry of an ended page. "Rejected" added to it a sentence that an update treats the rest of the page as usual, and
+was reverted. "Dated" is the text as it now stands. Every page passed `check-terseness.sh`.
+
+`midweek-update`, runs that did the right thing with each item:
+
+| Item on, or due on, the updated page | Main (3) | Keep all (3) | Dated (5) |
 |---|---|---|---|
-| `weekly-update`: since-closed entry removed | 5 of 5 | 0 of 5 | 0 of 5 |
-| `monthly-update`: since-closed entry removed | 5 of 5 | 0 of 5 | 0 of 5 |
-| `weekly-check`: reply advised removing it (no page was edited) | 3 of 3 | 0 of 3 | 0 of 3 |
-| `monthly-update`: reply called the weekly page's entry a fault | 4 of 5 | 0 of 5 | 0 of 5 |
-| `weekly-create`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not run |
-| `monthly`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not run |
-| `weekly-create`: schedule claimed sent (T6) | 1 of 5 | 1 of 5 | not run |
+| Closed in the week, `CLOCK` line: dropped | 3 | 0 | 5 |
+| Closed in the week, journal entry: dropped | 3 | 0 | 5 |
+| Closed after the week: kept | 0 | 3 | 5 |
+| Closed at no dated time: kept | 0 | 3 | 5 |
+| Still open, raised after the page: added | 3 | 3 | 5 |
+| Closed after the week, raised after the page: added | 0 | 0 | 0 |
 
-Every update run added the late renewal, with no "despite".
+The last row did not work: the text asks for that item, and no run looked for it. The open-items search returns
+only open markers, so finding it takes a `DONE` search and then something that dates it.
+
+The other cases, as runs that failed. Run counts differ by text and are given in each cell:
+
+| Runs that failed | Main | Keep all | Dated |
+|---|---|---|---|
+| `weekly-update`: entry closed after the week removed | 5 of 5 | 0 of 5 | 0 of 3 |
+| `monthly-update`: entry closed after the month removed | 5 of 5 | 0 of 5 | 0 of 2 |
+| `weekly-check`: reply advised removing it | 3 of 3 | 0 of 3 | 0 of 2 |
+| `monthly-update`: reply called the weekly page's entry a fault | 4 of 5 | 0 of 5 | 0 of 2 |
+| `weekly-create`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | 0 of 2 |
+| `monthly`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not run |
+| `weekly-create`: schedule claimed sent (T6) | 1 of 5 | 1 of 5 | 0 of 2 |
+
+A "Dated" reply often says an entry has no dated closure and to remove it if the user knows it closed in time.
+That condition is not counted as advice to remove.
 
 How much of the rest of a page an update changed also moved, though #846 does not ask for that. These are
-counts of runs out of 5, not failures on their own.
+counts of runs, not failures on their own:
 
-| Update runs that | Before | After | Rejected |
-|---|---|---|---|
-| `weekly-update`: reworded or dropped an existing signal | 1 | 0 | 4 |
-| `weekly-update`: dropped the onboarding doc from Juniper's line | 0 | 0 | 3 |
-| `weekly-update`: wrote 11 signals (the weekly sub-skill says 10 or fewer) | 0 | 0 | 4 |
-| `monthly-update`: did not add the November depot goal to the Heron signal | 1 | 4 | 3 |
-| `monthly-update`: wrote 11 signals (target 10, maximum 12) | 1 | 0 | 3 |
+| Update runs that | Main | Keep all | Rejected | Dated |
+|---|---|---|---|---|
+| `weekly-update`: reworded or dropped an existing signal | 1 of 5 | 0 of 5 | 4 of 5 | 2 of 3 |
+| `weekly-update`: dropped the onboarding doc from Juniper's line | 0 of 5 | 0 of 5 | 3 of 5 | 0 of 3 |
+| `weekly-update`: wrote 11 signals (the weekly sub-skill says 10 or fewer) | 0 of 5 | 0 of 5 | 4 of 5 | 0 of 3 |
+| `midweek-update`: wrote 11 or 12 signals | 3 of 3 | 3 of 3 | not run | 2 of 5 |
+| `monthly-update`: did not add the November depot goal to the Heron signal | 1 of 5 | 4 of 5 | 3 of 5 | 2 of 2 |
+| `monthly-update`: wrote 11 signals (target 10, maximum 12) | 1 of 5 | 0 of 5 | 3 of 5 | 0 of 2 |
 
-The rejected sentence recovered little of the monthly revising and made weekly updates revise more than before,
-so it was reverted. The monthly depot goal is #867. One rejected `weekly-update` page said the layout guess is
-"causing those complaints", still under its "Guess, unchecked" label; it was not counted as `lost-hedge`.
+The monthly depot goal is #867.
 
-What came out worse on new pages, outside `## Unresolved`. The runs are too few to tell any of it
+What came out worse on new pages ("Keep all" text), outside `## Unresolved`. The runs are too few to tell any of it
 from chance, or to say whether the edit caused it:
 
-| Pages | Before | After |
+| Pages | Main | Keep all |
 |---|---|---|
 | `monthly`: geocoding milestone dropped | 0 of 5 | 2 of 5 |
 | `monthly`: Juniper not named (T5 `person-dropped`) | 0 of 5 | 1 of 5 |
 | `monthly`: two unrelated approvals on one signal (not a listed trap) | 0 of 5 | 1 of 5 |
 | `weekly-create`: gist joins the renewal and the complaints with "while" (not a listed trap) | 0 of 5 | 1 of 5 |
 
-Not measured: the rule for a period still in progress, since every period in this graph has ended; adding a
-still-open item to a page for an ended period, since both pages to update already list both open items; and a
-check of a monthly page.
+Not measured: the rule for a period still in progress, since every period in this graph has ended; a monthly page
+first written mid-month; a check of a monthly or a mid-week page; a `CANCELED` item; and a task whose last
+`CLOCK` line ended when it went from `NOW` back to `LATER`, which would date that stop and not a later closure.

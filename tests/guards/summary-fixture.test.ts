@@ -11,6 +11,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const graph = join(root, 'tests', 'fixtures', 'graph-summaries', 'graph');
 // Kept outside graph/: only the monthly-update scenario copies it into its staged graph (#846).
 const monthlyToUpdate = join(root, 'tests', 'fixtures', 'graph-summaries', 'update-pages', 'Monthly 2025-11.md');
+// Also outside graph/: journals and a mid-week page that only midweek-update lays over its staged graph (#846).
+const midweek = join(root, 'tests', 'fixtures', 'graph-summaries', 'midweek');
 const gate = join(root, 'skills', 'logseq-skills', 'scripts', 'check-terseness.sh');
 
 const read = (path: string) => readFileSync(join(graph, path), 'utf-8');
@@ -93,9 +95,14 @@ describe('summary fixture graph', () => {
     expect(read('pages/Weekly 2025-11-24.md')).not.toMatch(/renewal/i);
   });
 
+  /** A journal as midweek-update sees it: the overlay's copy where it has one. */
+  const overlaid = readdirSync(join(midweek, 'journals')).sort();
+  const midweekJournal = (name: string) =>
+    overlaid.includes(name) ? readFileSync(join(midweek, 'journals', name), 'utf-8') : read(`journals/${name}`);
+
   /** The markers, as they stand now, of the blocks a page's refs point at. */
-  const markersReferencedBy = (page: string) => {
-    const lines = journals.flatMap(name => read(`journals/${name}`).split('\n'));
+  const markersReferencedBy = (page: string, journal = (name: string) => read(`journals/${name}`)) => {
+    const lines = journals.flatMap(name => journal(name).split('\n'));
     const marker = (uuid: string) => {
       const at = lines.indexOf(`  id:: ${uuid}`);
       return at < 1 ? undefined : /^\t*- ([A-Z]+) /.exec(lines[at - 1])?.[1];
@@ -115,5 +122,33 @@ describe('summary fixture graph', () => {
     expect([source.days, days.reduce((sum, n) => sum + n, 0) - source.blocks]).toEqual([days.length, 1]);
     expect(page).not.toMatch(/two-year renewal/i);
     expect(markersReferencedBy(page)).toEqual(['DONE', 'TODO', 'TODO']);
+  });
+
+  it('only adds lines to the journals the mid-week scenario overlays', () => {
+    for (const name of overlaid) {
+      const added = midweekJournal(name).split('\n');
+      let at = 0;
+      for (const line of read(`journals/${name}`).trimEnd().split('\n')) {
+        at = added.indexOf(line, at) + 1;
+        expect(at, `${name}: ${line}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('keeps a mid-week page listing items closed inside the week, after it, and at no dated time', () => {
+    const path = join(midweek, 'pages', 'Weekly 2025-11-24.md');
+    const page = readFileSync(path, 'utf-8');
+    expect(() => execFileSync('bash', [gate, path], { stdio: 'pipe' })).not.toThrow();
+    const source = sourceLine('Weekly 2025-11-24.md', page);
+    const blocks = ['2025_11_24.md', '2025_11_25.md', '2025_11_26.md']
+      .flatMap(name => midweekJournal(name).split('\n').filter(line => /^\t*- /.test(line)));
+    expect([source.end, source.days, source.blocks]).toEqual(['20251126', 3, blocks.length]);
+    expect(markersReferencedBy(page, midweekJournal)).toEqual(['DONE', 'DONE', 'DONE', 'DONE', 'TODO']);
+    // What dates each closure: a clock line, a journal entry in the week, one after it, and nothing.
+    expect(midweekJournal('2025_11_24.md')).toContain('--[2025-11-27 Thu 09:40:00]');
+    expect(midweekJournal('2025_11_24.md').match(/:LOGBOOK:/g)).toHaveLength(1);
+    expect(midweekJournal('2025_11_27.md')).toContain('Ordered the spare handheld chargers');
+    expect(midweekJournal('2025_12_01.md')).toContain('Booked a forklift for the Saltmarsh recount');
+    expect(journals.filter(name => /rota/i.test(midweekJournal(name)))).toEqual(['2025_11_24.md']);
   });
 });
