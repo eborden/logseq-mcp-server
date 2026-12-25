@@ -20,7 +20,7 @@ If you did, start a subagent and give it only: the path of this file, the page n
 
 1. Read the page with `logseq_get_page`. Compare its `summary-source::` line with the period (`references/summary-compression.md`, "Changed Journals"), and start the report with a difference.
 2. Where there is a sources file, read it first and start each line from the blocks it lists. A listed block is where to start, not proof that the line is right.
-3. Read the period's journals with `logseq_explore_timeline`, following `nextCursor` to the end. A year is too much to read whole: for a yearly page, read for each line the days of its listed blocks and what `logseq_find_blocks` finds for its names, and say the year was not read whole. **Only journal blocks are evidence.** Another summary page is not, whether it is a weekly page under this month, a monthly page under this year or an earlier month.
+3. Read the period's journals with `logseq_explore_timeline`, following `nextCursor` to the end. A yearly page is the exception: no content call spans more than one month. For each line, read the days of its listed blocks, then search the year with `logseq_find_blocks` for its names and read the days around each hit. A line with no listed block and no name to search is unchecked. Say the year was not read whole, and name any day you needed and didn't read. **Only journal blocks are evidence.** Another summary page is not, whether it is a weekly page under this month, a monthly page under this year or an earlier month.
 4. Test each claim in each line:
 
 | Finding | The line |
