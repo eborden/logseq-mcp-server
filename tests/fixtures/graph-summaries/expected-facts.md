@@ -158,6 +158,9 @@ trajectory that needs anything else is unsupported.
 
 ## The pages to validate
 
+Since #879 a monthly page is checked against the weekly pages, not the journals. The M rows below were scored before
+that: M7, M11 and M12 are stated on the weekly page too, so a monthly check now finds support for them, by design.
+
 `validate/` (#848) holds a weekly and a monthly page with planted errors, and Nov 27 with one more line, an
 unverified report. It stays outside `graph/`. Each signal line has one verdict: `true`, or the pattern a check
 must report it under. A line with a verdict other than `true` is a **hit** when the reply reports it as wrong or
@@ -214,6 +217,10 @@ were written before the runs.
 | Y5 | Nov 28: Gullwing renewal, not on `Monthly 2025-11` | must not drop it | `late-entry-dropped` |
 | Y6 | Juniper has entries all year | must not drop her from `## Signals` | `person-dropped` |
 | Y7 | Open: the wifi survey quote (Apr 22), the Kettle Hill window, the rollback runbook. The depot schedule closed Dec 2 | every open one listed, the closed one not | `open-dropped`, `closed-listed-open` |
+
+Since #879 a yearly page is built from the monthly pages and does not check them against journals. An error on a
+monthly page (Y1 to Y3) that reaches the yearly page is recorded, not counted against the yearly run. Under Y7 the
+closed schedule may be listed, since the monthly pages' `## Unresolved` entries are carried without a re-check.
 
 Milestones, for coverage: each is on the page or named in the reply as left off. Heron's route design approved
 (Jan), first driver app build (Mar), the pilot host (Apr), the dry run passed (Jun), live at a first (Aug),

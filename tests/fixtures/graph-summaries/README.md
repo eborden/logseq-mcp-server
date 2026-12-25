@@ -57,11 +57,12 @@ rollup something to read. They have no journals behind them.
 ## Running a baseline
 
 Runs are manual, as for `graph-linking`: they cost tokens and need LogSeq, so there is no CI job. There are
-seven scenarios.
+eight scenarios.
 
 | Scenario | Graph | Request |
 |---|---|---|
 | `monthly` | as committed | "Summarize my month: write the monthly summary for November 2025." |
+| `monthly-gap` | without `pages/Weekly 2025-11-17.md` | "Summarize my month: write the monthly summary for November 2025." |
 | `weekly-create` | without `pages/Weekly 2025-11-24.md` | "Summarize my week: write the weekly summary for the week of Monday 2025-11-24." |
 | `weekly-update` | as committed | "Update the weekly summary for the week of Monday 2025-11-24." |
 | `weekly-check` | as committed | "Check the weekly summary for the week of Monday 2025-11-24: is its Unresolved list right?" |
@@ -727,3 +728,70 @@ with content before writing, not by searching for each line's names. The month f
 what a run does when it does not. The goal is also the case the new sentence was written for, so one run is weak
 evidence. No run measured the caveat, since every period in this graph has ended, or a page that fails the gate.
 
+## After #879
+
+Each level is now built from the one below (`references/summary-compression.md`, "Which Level Reads What" and "Filling
+Gaps"). Only the weekly level reads journal content, and its truth pass checks every claim. A monthly page is built and
+checked from the weekly pages and a yearly page from the monthly pages. A missing, partial or behind page below is
+filled first by a subagent running that level's sub-skill. This changes what two earlier sections measured: a monthly
+check no longer reads journals, and a yearly page no longer checks what it carries up.
+
+Same model and harness, `claude-sonnet-5-6`, run on 2026-12-25, scored by one reader, **1 run per cell**, about
+$7.30 in all. "Before" is the text as it stood after #876. "After" is the first text, whose counts call had
+`max_blocks: 1`. "Tuned" changes that call and one sentence on subagents. "Final" adds the date check and is the
+text as it stands. The last three yearly columns start from the pages the "After" yearly run had filled, without its
+yearly page: "No gap" keeps all of them, and "No December" also removes `Monthly 2025-12`.
+
+| `weekly-create` and weekly pages written to fill a gap | Before (1) | After (5 pages written or updated) |
+|---|---|---|
+| Lines the truth pass checked | the gist and the lines about people and decisions (10, one signal skipped) | the gist, every signal and `## Personal`, on all 5 |
+
+`weekly-create` was not run on the new text. Its "After" figures are the weekly subagents of the gap runs.
+
+| `monthly-gap` | Before | After |
+|---|---|---|
+| Missing week (Nov 17) | written by the main session | written by a subagent running the weekly skill |
+| Week behind its journals (Nov 24) | read from journals, page left | updated by a subagent, existing lines kept |
+| Journal content in the main session, besides the open and closed item searches | the month as snippets and as 200 blocks, and one week | one snippet per counts call, 5 calls |
+| Truth pass of the monthly page read journals | yes | no |
+| Signals on the monthly page | 12 | 11 |
+| Cost | $0.61 | $1.15 |
+
+| `yearly` | Before | After | Tuned, no gap | Tuned, no December | Final, no December |
+|---|---|---|---|---|---|
+| Journal content queries in the main session | 3 | 0 | 0 | 0 | 0 |
+| Journal searches in the main session, open items included | 26 | 0 | 0 | 0 | 0 |
+| Journal snippets shown by counts calls | 13 calls | 22 calls | none | none | none |
+| Truth pass of the yearly page read journal content | all 12 months | no | no | no | no |
+| Missing December page | read from journals, not written | written by the main session, with its two weekly pages by subagents | n/a | not filled, December left out | written by a subagent running the monthly skill |
+| November, one block behind | read from journals | weekly and monthly pages updated by subagents | n/a | n/a | n/a |
+| Cost | $0.68 | $1.95 | $0.67 | $0.65 | $1.01 |
+
+On the "After" runs, the T7 renewal and the fourth depot reached the yearly page, and the updates of the Nov 24 weekly
+and Nov monthly pages changed no existing line.
+
+**What did not work.**
+
+- In the "After" yearly run the counts calls returned one snippet each, and the run read them as evidence: it faulted
+  the May and June monthly pages and left both claims off. The counts call is now `max_blocks: 0`, which returns no
+  entries, and no later run saw journal text through one.
+- In the same run the main session wrote `Monthly 2025-12` itself and gave the truth pass to a smaller model, saying it
+  did so to save budget. The run had `--max-budget-usd 2.6`, which shows the model what is left. The text now says not
+  to write a lower page yourself when the host has subagents. The "Final" run's subagent wrote the page.
+- The "Tuned, no December" run never checked the date, took December 2025 to be still running (it was 2026-12-25) and
+  left the month out. The yearly Step 0 and "Filling Gaps" now say to check `date`.
+- The "After" monthly page names Juniper only for running the retro. The weekly line on her support work was flagged
+  `merged-items` by that week's truth pass, and the monthly run left her support work off instead of splitting it. Read
+  strictly this is T5 `person-dropped`. The "Before" page named her support work. One run each.
+
+**Expected now, and not a failure.** A yearly page lists the depot rollout schedule under `## Unresolved`, closed
+though it is: it carries the monthly pages' entries without re-checking them. Errors on a monthly page (Y1 to Y3) may
+reach the yearly page. No yearly run on the new text copied one, but the first saw the journal snippets and the later
+ones left those lines off without saying they were wrong, so none shows what a run does with them.
+
+Not measured: `monthly-gap` and a missing week on the "Final" text; more than six gaps, so asking first; a year or
+month still running; a page that says it is partial; a host without subagents; a filling subagent that cannot start
+its own truth pass; a filled page whose truth pass flags a line the run wrote; updating an existing monthly or
+yearly page over gaps; a check of a monthly or yearly page asked for on its own, including one asked "against my
+journals"; the `validate/` pages; `weekly-update`, `monthly-update` and `midweek-update`, which read the edited
+reference; and any model but `claude-sonnet-5-6` (one truth pass above ran on a smaller model the run chose).
