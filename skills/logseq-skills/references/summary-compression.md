@@ -176,6 +176,14 @@ The granularity is detected from the filename (`Weekly *` or `Monthly *`) and th
 
 **If it fails, rewrite the offending bullets and re-run.** Do not hand over a failing summary and do not explain away a violation. The legitimate fixes are deleting the explanatory clause (almost always right), merging two signals the source connects, and dropping the least substantial signal. Deleting a hedge is not one of them. This applies when UPDATING a summary as much as when creating one: adding late-period signals to an existing page is where the budget usually breaks.
 
+## Signal Sources (MANDATORY)
+
+Once the page passes the gate, list the blocks behind each bullet under `## Signals`, outside the graph: a new file in `${TMPDIR:-/tmp}`, or the conversation if you can't write files. One line per signal, in page order: its first words, then the block UUIDs. Give the user the file's path.
+
+- Copy each UUID from a journal block a tool returned in this run, dated inside the period. Never compose one. A block on a summary page doesn't count.
+- A signal with no block in the list: search for one first (`logseq_find_blocks` with `text` and the period). If none supports it, rewrite it to what a block does support or remove it, re-run the gate, and say so in your reply if the signal was already on the page.
+- The page itself doesn't change: no block refs in `## Signals`.
+
 ## Trend Contextualization
 
 Raw signals become narrative when placed against prior periods. Read the previous 2-3 summaries at the same granularity. Where one of them holds the same thread, or the period's source shows how it moved, the signal states that trajectory:
