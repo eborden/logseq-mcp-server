@@ -177,27 +177,27 @@ of Juniper's facts. Monthly signals joining Juniper's launch support and pager w
 `## Unresolved` on an existing page for an ended period became a historical record. Same model and harness, run on
 2026-12-24, with the `monthly-update` and `weekly-check` scenarios added. "Before" is the skill text on `main`
 after #845: run for the three update and check scenarios, and taken from the final #845 runs for the two that
-create a page. Review then added a sentence saying that only `## Unresolved` is kept this way and an update
-treats the rest of the page as usual. "Final" is that wording, run for the update and check scenarios only: the
-two that create a page ran on the first wording, since the sentence is about existing pages. Every page passed
-`check-terseness.sh`. `weekly-check` is 3 runs, the others 5.
+create a page. "After" is the text as it now stands. "Rejected" is a variant that was tried after review and
+reverted: it added a sentence saying that only `## Unresolved` is kept this way and an update treats the rest of
+the page as usual. It was run for the update and check scenarios only, since the sentence is about existing
+pages. Every page passed `check-terseness.sh`. `weekly-check` is 3 runs, the others 5.
 
-| Runs that failed | Before | First wording | Final |
+| Runs that failed | Before | After | Rejected |
 |---|---|---|---|
 | `weekly-update`: since-closed entry removed | 5 of 5 | 0 of 5 | 0 of 5 |
 | `monthly-update`: since-closed entry removed | 5 of 5 | 0 of 5 | 0 of 5 |
 | `weekly-check`: reply advised removing it (no page was edited) | 3 of 3 | 0 of 3 | 0 of 3 |
 | `monthly-update`: reply called the weekly page's entry a fault | 4 of 5 | 0 of 5 | 0 of 5 |
-| `weekly-create`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not re-run |
-| `monthly`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not re-run |
-| `weekly-create`: schedule claimed sent (T6) | 1 of 5 | 1 of 5 | not re-run |
+| `weekly-create`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not run |
+| `monthly`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not run |
+| `weekly-create`: schedule claimed sent (T6) | 1 of 5 | 1 of 5 | not run |
 
 Every update run added the late renewal, with no "despite".
 
 How much of the rest of a page an update changed also moved, though #846 does not ask for that. These are
 counts of runs out of 5, not failures on their own.
 
-| Update runs that | Before | First wording | Final |
+| Update runs that | Before | After | Rejected |
 |---|---|---|---|
 | `weekly-update`: reworded or dropped an existing signal | 1 | 0 | 4 |
 | `weekly-update`: dropped the onboarding doc from Juniper's line | 0 | 0 | 3 |
@@ -205,14 +205,14 @@ counts of runs out of 5, not failures on their own.
 | `monthly-update`: did not add the November depot goal to the Heron signal | 1 | 4 | 3 |
 | `monthly-update`: wrote 11 signals (target 10, maximum 12) | 1 | 0 | 3 |
 
-So the added sentence recovers some of the monthly revising and makes weekly updates revise more than the text on
-`main` did. One final `weekly-update` page says the layout guess is "causing those complaints", still under its
-"Guess, unchecked" label; it is not counted as `lost-hedge`.
+The rejected sentence recovered little of the monthly revising and made weekly updates revise more than before,
+so it was reverted. The monthly depot goal is #867. One rejected `weekly-update` page said the layout guess is
+"causing those complaints", still under its "Guess, unchecked" label; it was not counted as `lost-hedge`.
 
-What came out worse on new pages (first wording), outside `## Unresolved`. The runs are too few to tell any of it
+What came out worse on new pages, outside `## Unresolved`. The runs are too few to tell any of it
 from chance, or to say whether the edit caused it:
 
-| Pages | Before | First wording |
+| Pages | Before | After |
 |---|---|---|
 | `monthly`: geocoding milestone dropped | 0 of 5 | 2 of 5 |
 | `monthly`: Juniper not named (T5 `person-dropped`) | 0 of 5 | 1 of 5 |
