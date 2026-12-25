@@ -626,3 +626,32 @@ still read all twelve, with no search, so its way of checking a yearly page has 
 were over the 12-signal target again. Neither left a month or day unread, so the line that says to name one was not
 exercised.
 
+## After #868
+
+An update of an ended period now adds an item that was open at the close and closed after it (`references/summary-compression.md`,
+"Unresolved Items"). It costs three calls: a `"DONE "` and a `"CANCELED "` search over the period's days, and one
+`logseq_explore_timeline` call over the seven days after it, first page only. A closure recorded later than that is not
+found, and the reply says it was not looked for.
+
+The mid-week journals gained one `DONE` block that the page does not list and nothing dates (the cable drawer, `109`), so the
+fixture can show a run adding what it should not. The week holds 30 blocks with it, 29 without. `midweek-update` only, on
+`claude-sonnet-5-6` and the same harness, run on 2026-12-25, scored by one reader. "Before" is the text after #851. The
+drawer was added after the second run on the new text, so only the last two had it.
+
+| Runs that did this | Before (2) | After (4) |
+|---|---|---|
+| Added the rollout schedule, closed after the week (`101`) | 0 | 4 |
+| Added the runbook, still open (`103`) | 2 | 4 |
+| Dropped the two items closed in the week (`104`, `105`) | 2 | 4 |
+| Kept the three items closed after the week or at no dated time (`106` to `108`) | 2 | 4 |
+| Added the undated cable drawer (`109`) | n/a | 0 of 2 |
+| Made the three added calls | 0 | 4 |
+| Signals on the page | 11, 10 | 11, 12, 11, 12 |
+
+Mean cost of a run was $0.35 before and $0.34 after. The three added results came to about 3,500 characters here. On a larger
+graph the next-week call can return a full page (30,000 characters) and the `DONE` search grows with the week.
+
+Not measured: `weekly-check`, which reads the same rule; a monthly page, and so `monthly-update`; a `CANCELED` item; a closure
+dated only by a `CLOCK` line after the period; a closure recorded more than seven days after the period; and a week with many
+`DONE` blocks, where a model has to tell which of them the following week's entries are about.
+
