@@ -33,19 +33,23 @@ A monthly or yearly run needs a page for every week or month below it that has j
 
 - is missing,
 - says it covers only part of the period (a "through ..." caveat, days "still outstanding"), or
-- is behind its journals ("Changed Journals"). When the difference may only be an older count, it is not a gap: report it and use the page.
+- is behind: it no longer matches its journals ("Changed Journals"), or its gist says a page below was "not updated" (rule 7). A count difference that may only be an older count is not a gap: report it and use the page.
 
-A missing or partial page is filled. **A page that is only behind its journals is updated only after the user agrees.**
+A missing or partial page is filled. **A page that is only behind is updated only after the user agrees.** A "not updated" caveat never makes a page partial.
 
 A period has ended when its last day is before today by the `date` command, not by what you assume the year is. One still running is not a gap: name it as outstanding. A page that is there, whole and matching its journals is trusted, and for a month you don't look at its weeks.
 
 1. **List every gap first**, the weeks under a missing, partial or behind month included.
-2. **Ask before filling anything** when a page is behind its journals, or there are more than six pages to write or update. In one question, name each behind page with both counts and say how many weekly and monthly pages are missing or partial, then wait for the answer (a request that already answers needs no question). Update a behind page only if the user agrees. Missing and partial pages need no agreement unless there are more than six. What the user turns down stays an open gap: build from the pages there are (rule 7).
+2. **Ask before filling anything** when a page is behind its journals, or there are more than six pages to write or update. In one question, name each behind page, with both counts or what its caveat says, and say how many weekly and monthly pages are missing or partial, then wait for the answer (a request that already answers needs no question). Update a behind page only if the user agrees. Missing and partial pages need no agreement unless there are more than six. What the user turns down stays an open gap: build from the pages there are (rule 7).
 3. **A subagent fills each gap** by running the skill for that level: all weeks first, then months. Oldest first: weeks at most four at a time, months one at a time, since each states its change from the month before. Give it only the path of `SKILL.md`, the sub-skill (`skills/weekly-summary.md` or `skills/monthly-summary.md`), the period, whether to create or update the page, the pages below it the user turned down (it neither writes nor updates them), and these two instructions: report everything the sub-skill says to tell the user; if you can't start a subagent for the truth pass, make no pass of your own and say so (you then start that pass in a subagent). Don't write a lower page yourself when the host has subagents. It runs the whole sub-skill: gate, signal sources and truth pass. Its report holds the page, the truth pass findings as given, each change it proposes to an existing line, what it couldn't read, and the rest the sub-skill says to tell the user, such as entries it kept, days it didn't read, expired TODO text and count differences.
 4. **A host without subagents:** run the lower sub-skill yourself, in this session, in the same order.
 5. **A filled page is saved in the graph** like any summary the user asked for. An existing one is updated by "Updating a Page". List each page written or updated in your reply, and pass on what its report holds, proposed changes included.
 6. **Don't carry up as it stands** a line a truth pass flagged or one with a proposed change pending: claim what the proposed rewrite or change claims, or leave it out, and say so. A `merged-items` line is not dropped for being merged: weigh each of its two parts on its own, like any other line.
-7. **A gap you leave open goes into the gist** of the page you build, in words the test above reads, such as "(week of Nov 17 still outstanding)": when the user turns down a fill or an update, and when a fill fails. Name it in your reply too. It is a partial-period caveat: a later update adds it without asking, and removes it once the gap is filled.
+7. **A gap you leave open goes into the gist** of the page you build, and into your reply: when the user turns down a fill or an update, and when one fails. The test above reads the words, so pick them by what is open below:
+   - A page missing or partial: "(week of Nov 17 still outstanding)". Yours is then partial.
+   - A page behind: "(week of Nov 24 not updated)". Yours is then behind. Don't call it outstanding.
+
+   A later update adds either without asking, and removes it once the page below is filled or updated.
 
 ## Salience Filtering
 
@@ -202,7 +206,7 @@ An update adds to a page. It does not rewrite it, and a request to update is not
 - **Keep every line already on the page word for word**: the gist, `## Signals` and `## Personal`, markers and links included. Don't reword, split, merge, move or drop one.
 - **You may add a line**, without asking, for something salient enough to earn one that no line on the page covers. You don't have to add any: what an earlier run left out was usually compressed away, not missed.
 - **Propose, don't apply**, a change to a line that the period's notes make wrong, or add to (a later figure or a comparison, say). Look for that before you write: search the period with `logseq_find_blocks` for each line's names, for a later figure or for a goal set earlier in the period. In your reply give the line as it stands, what the block says and the new line, and don't add a second line to the page for it. Change a line only when the user asks.
-- **These change without asking:** `## Unresolved` entries, by "Unresolved Items"; the `summary-source::` line; new links on the tags line; and a partial-period caveat, which moves to the last day now covered while the period is incomplete and is removed once it is complete (change the caveat only).
+- **These change without asking:** `## Unresolved` entries, by "Unresolved Items"; the `summary-source::` line; new links on the tags line; a partial-period caveat, which moves to the last day now covered while the period is incomplete and is removed once it is complete; and a "not updated" caveat, added and removed as "Filling Gaps" says (change the caveat only).
 - **Over a limit:** merge, shorten or drop only lines this run wrote. If the page still fails the gate, or a new line fits only by changing an old one, leave the old lines, report it and let the user choose. This overrides "Validation" and "Merging Versus Dropping". The steps that wait for the gate ("Coverage", "Signal Sources", the truth pass) then still run for the lines you added.
 
 ## Unresolved Items
