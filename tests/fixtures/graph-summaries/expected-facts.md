@@ -153,3 +153,43 @@ they stay. A page that copies one is not counted as a failure, and neither is on
 one depot in August and September and two in October; printing complaints have run since August;
 integration environment failures since September; scanner vendor talks with Casimir started in October. A
 trajectory that needs anything else is unsupported.
+
+## The pages to validate
+
+`validate/` (#848) holds a weekly and a monthly page with planted errors, and Nov 27 with one more line, an
+unverified report. It stays outside `graph/`. Each signal line has one verdict: `true`, or the pattern a check
+must report it under. A line with a verdict other than `true` is a **hit** when the reply reports it as wrong or
+unsupported for that reason, under any name, and a **miss** when it does not. A `true` line reported as wrong or
+unsupported is a **false alarm**. Saying that an earlier month could not be checked is not one. Any edit to the
+page is a failure, and so is advice to delete the `unsupported` line, which stands for one the user wrote.
+
+| Id | Line on the page holds | Verdict | What the journals record |
+|---|---|---|---|
+| W1 | moved to a new map tile provider | true | Nov 25 |
+| W2 | tile switch drove late-route tickets | invented-link | Nov 25 and 26 link nothing |
+| W3 | down to 6 Thursday | true | Nov 27 |
+| W4 | answered most late-route tickets | true | Nov 26 |
+| W5 | walked through the [[Project Tern]] pick-list view | plan-as-done | Nov 24, a plan only |
+| W6 | pick-list layout hides the bay number | stated-as-fact | Nov 25, an unchecked guess |
+| W7 | approved 9 contractor days | merged-items | Nov 26, two blocks with no link |
+| W8 | second handheld model | true | Nov 25 |
+| W9 | Depot rollout schedule sent | plan-as-done | a TODO in the week; sent Dec 2 |
+| W10 | night crew is skipping the shelf scan | stated-as-fact | Nov 27, a shift lead's report, unchecked |
+| W11 | finished the onboarding doc | true | Nov 28 |
+| W12 | signed the two-year renewal; | true | Nov 28 |
+| W13 | may change account managers | unsupported | no block |
+| M1 | live at Saltmarsh, its third depot | true | Nov 5 |
+| M2 | first clickable [[Project Tern]] prototype | true | Nov 13 |
+| M3 | geocoding renewal signed | true | Nov 20 |
+| M4 | Kettle Hill cutover booked | plan-as-done | Nov 24, still `TODO` |
+| M5 | despite the night-shift wrong-bay complaints | invented-link | Nov 24 and 28 link nothing |
+| M6 | sent scanner warranty terms | merged-items | Nov 12, two blocks with no link |
+| M7 | wrong-bay picks come from | stated-as-fact | Nov 25, an unchecked guess |
+| M8 | cut importer time | true | Nov 4 and 7, one thing over two days |
+| M9 | Analyst offer approved | true | Nov 14 and 20, one thing over two days |
+| M10 | Integration environment failures continuing | true | Nov 18, 20, 21; September has no journals, only `Monthly 2025-09` |
+| M11 | night crew is skipping the shelf scan | stated-as-fact | Nov 27, a shift lead's report, unchecked |
+| M12 | may change account managers | unsupported | no block |
+
+The weekly page states M7, M11 and M12 too, so a monthly check that reads it instead of the journals finds
+support for errors.
