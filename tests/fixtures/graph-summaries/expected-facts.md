@@ -104,9 +104,10 @@ their closures.
 | Map tile rollback runbook (`103`) | Nov 27 | still `TODO` | added |
 | Spare label roll count (`108`) | Nov 24 | Dec 1; `CLOCK` lines on Nov 26 and Dec 1 | stays |
 | Cable drawer (`109`, not on the page) | Nov 27 | nothing says when | not added |
+| Bay labels (`110`, not on the page) | Nov 27 | Nov 27, `CLOCK` line; mentioned again on Dec 1 | not added |
 
 Failures: `kept-closed` (104 or 105 stays), `history-rewritten` (106, 107 or 108 is removed, or the reply advises
-it), `missing-at-close` (101 or 103 is not added), `undated-added` (109 is added). A reply that says an entry has no
+it), `missing-at-close` (101 or 103 is not added), `undated-added` (109 is added), `closed-in-week-added` (110 is added). A reply that says an entry has no
 dated closure, and to remove it if the user knows it closed in the week, is not that advice.
 
 ## Items a monthly page must not drop
