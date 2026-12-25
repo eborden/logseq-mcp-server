@@ -142,17 +142,17 @@ If a call did fail:
 
 ## Unresolved Items
 
-`## Unresolved` records what was open when the period closed. How to treat it depends on the page:
+How to treat `## Unresolved` depends on the page:
 
 - **A new page** includes only items that are genuinely still open. Verify current marker state rather than trusting a prior summary's list: items get completed without anyone updating the summary that referenced them, so another page's `## Unresolved` section is a *candidate* list, not an answer.
-- **An existing page for a period that has ended**, whether you are updating it or checking it, lists what was open at the close, including a page first written part way through. A marker shows what a block is now, not when it changed, so decide each listed entry by what dates its closure:
-  - **Drop it** only when something shows it closed inside the period: an entry of the period that says it was done or dropped, or a finished `CLOCK: [start]--[end]` line in the block's `:LOGBOOK:` that ends inside the period (LogSeq writes one for a task run as `NOW` or `DOING`). Read each listed block with `logseq_get_block` to see its `:LOGBOOK:`, and look for a mention in the period's entries you queried.
-  - **Keep it** otherwise, both when it closed after the period and when nothing dates the closure. `DONE` by itself, or the journal day the block sits on, dates nothing. Don't remove such an entry, and don't advise removing it.
-  - **Add** an item the page misses if it was open at the close: one still open now, or one something shows closed after the period.
-  - **Say** in your reply which entries you kept that are closed with no date, so the user can remove any they know closed in time.
+- **An existing page for a period that has ended**, whether you are updating it or checking it, including one first written part way through, loses only what closed inside the period. A marker shows what a block is now, not when it changed.
+  - **Drop** an entry only when an entry of the period says it was done or dropped, or the block is `DONE` or `CANCELED` and the latest `CLOCK` line in its `:LOGBOOK:` ends inside the period. Read a listed block with `logseq_get_block` if the period query did not return it.
+  - **Keep** every other entry. `DONE` by itself, or the journal day the block sits on, dates nothing. Don't remove such an entry, and don't advise removing it.
+  - **Add** an open item the page misses.
+  - **Say** in your reply which closed entries you kept because nothing in the period dates them.
 - **An existing page for a period still in progress** treats its own list as candidates too: verify each marker and drop what has closed.
 
-The checks below apply to the list of a period still in progress and to items you add to a page, except that an item shown to have closed after an ended period belongs on its page.
+The checks below apply to the list of a period still in progress and to items you add to a page.
 
 Verify against the graph with `logseq_find_blocks`: `text` is the marker (`"TODO "`, then `"DOING "`, `"NOW "` and `"LATER "`, one call each), `start_date` the first day of the period and `end_date` today. Each hit carries its `marker`, UUID and page. `text` is an unanchored, case-insensitive substring, so a hit can be prose ("know ", "later ", a lowercase "todo ") or a DONE block: keep only hits whose `marker` equals the marker you asked for, and follow `nextCursor` while `hasMore` is true. A journal `grep` is for a failed tool call only (see "Reading the Period").
 
