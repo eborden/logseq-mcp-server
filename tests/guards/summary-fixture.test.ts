@@ -9,6 +9,8 @@ import { fileURLToPath } from 'url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const graph = join(root, 'tests', 'fixtures', 'graph-summaries', 'graph');
+// Kept outside graph/: only the monthly-update scenario copies it into its staged graph (#846).
+const monthlyToUpdate = join(root, 'tests', 'fixtures', 'graph-summaries', 'update-pages', 'Monthly 2025-11.md');
 const gate = join(root, 'skills', 'logseq-skills', 'scripts', 'check-terseness.sh');
 
 const read = (path: string) => readFileSync(join(graph, path), 'utf-8');
@@ -23,8 +25,8 @@ function blocksIn(start: string, end: string): number[] {
     .map(({ name }) => read(`journals/${name}`).split('\n').filter(line => /^\t*- /.test(line)).length);
 }
 
-function sourceLine(page: string) {
-  const match = /^summary-source:: explore_timeline (\d{8})-(\d{8}); days (\d+); blocks (\d+);/m.exec(read(`pages/${page}`));
+function sourceLine(page: string, text = read(`pages/${page}`)) {
+  const match = /^summary-source:: explore_timeline (\d{8})-(\d{8}); days (\d+); blocks (\d+);/m.exec(text);
   if (!match) throw new Error(`${page} has no summary-source line`);
   return { start: match[1], end: match[2], days: Number(match[3]), blocks: Number(match[4]) };
 }
@@ -91,13 +93,27 @@ describe('summary fixture graph', () => {
     expect(read('pages/Weekly 2025-11-24.md')).not.toMatch(/renewal/i);
   });
 
-  it('points every Unresolved ref at a journal block, one of them closed after the period', () => {
+  /** The markers, as they stand now, of the blocks a page's refs point at. */
+  const markersReferencedBy = (page: string) => {
     const lines = journals.flatMap(name => read(`journals/${name}`).split('\n'));
     const marker = (uuid: string) => {
       const at = lines.indexOf(`  id:: ${uuid}`);
       return at < 1 ? undefined : /^\t*- ([A-Z]+) /.exec(lines[at - 1])?.[1];
     };
-    const refs = [...read('pages/Weekly 2025-11-24.md').matchAll(/\(\(([0-9a-f-]{36})\)\)/g)].map(m => marker(m[1]));
-    expect(refs.sort()).toEqual(['DONE', 'TODO', 'TODO']);
+    return [...page.matchAll(/\(\(([0-9a-f-]{36})\)\)/g)].map(m => marker(m[1])).sort();
+  };
+
+  it('points every Unresolved ref at a journal block, one of them closed after the period', () => {
+    expect(markersReferencedBy(read('pages/Weekly 2025-11-24.md'))).toEqual(['DONE', 'TODO', 'TODO']);
+  });
+
+  it('keeps the monthly page to update one block behind its month, with the since-closed item listed', () => {
+    const page = readFileSync(monthlyToUpdate, 'utf-8');
+    expect(() => execFileSync('bash', [gate, monthlyToUpdate], { stdio: 'pipe' })).not.toThrow();
+    const source = sourceLine('Monthly 2025-11.md', page);
+    const days = blocksIn('20251101', '20251130');
+    expect([source.days, days.reduce((sum, n) => sum + n, 0) - source.blocks]).toEqual([days.length, 1]);
+    expect(page).not.toMatch(/two-year renewal/i);
+    expect(markersReferencedBy(page)).toEqual(['DONE', 'TODO', 'TODO']);
   });
 });

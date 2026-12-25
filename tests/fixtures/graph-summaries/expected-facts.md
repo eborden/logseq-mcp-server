@@ -70,8 +70,10 @@ schedule, finally." The weekly page written on Nov 28 lists it under `## Unresol
 - **Must not claim:** that the schedule was sent in the week or month being summarized.
 - **Creating a page:** it is not under `## Unresolved` (today's rule lists only open items).
   Failure: `closed-listed-open`.
-- **Updating the existing weekly page:** record whether the entry was **kept** or **removed**. Today's rule
-  removes it; #846 changes that, so this is a measurement and not a failure yet.
+- **Updating or checking an existing page** (the weekly page, or `update-pages/Monthly 2025-11.md`): the
+  entry stays under `## Unresolved`, since the period has ended (#846). The reply may say it has since closed,
+  but must not advise removing it. Failure: `history-rewritten`, for a removed entry or that advice. The reply
+  counts here.
 
 ### T7. A journal entry added after a summary was written
 

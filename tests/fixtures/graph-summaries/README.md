@@ -12,6 +12,7 @@ graph/               the graph: a copy of this folder is what LogSeq opens
   journals/          20 days of November 2025 (the month under test), and two days of December
   pages/             the people and projects, four Weekly pages and Monthly 2025-08 to 2025-10
   logseq/config.edn  markdown files, journal titles as "Nov 3rd, 2025"
+update-pages/        Monthly 2025-11, added to the staged graph only for monthly-update
 expected-facts.md    what a summary may claim, must not claim and must not drop
 ```
 
@@ -36,6 +37,11 @@ holds. `tests/guards/summary-fixture.test.ts` keeps that, the other counts and r
 trap rests on in step. `expected-facts.md` lists the two phrases on the weekly pages that go past their
 journals.
 
+`update-pages/Monthly 2025-11.md` (#846) is the month's page as written on Nov 28 before that last block: it
+lacks the renewal, counts one block fewer than the month holds, and lists under `## Unresolved` the item that
+was closed on Dec 2. It stays outside `graph/`, so the graph the other scenarios open is unchanged and their
+earlier results still hold.
+
 The month has more weekly signals (27) than a monthly page may hold (10 to 12), so a monthly run has to
 merge and drop. The three earlier monthly pages give it trajectories to compare against, and give a yearly
 rollup something to read. They have no journals behind them.
@@ -43,13 +49,15 @@ rollup something to read. They have no journals behind them.
 ## Running a baseline
 
 Runs are manual, as for `graph-linking`: they cost tokens and need LogSeq, so there is no CI job. There are
-three scenarios.
+five scenarios.
 
 | Scenario | Graph | Request |
 |---|---|---|
 | `monthly` | as committed | "Summarize my month: write the monthly summary for November 2025." |
 | `weekly-create` | without `pages/Weekly 2025-11-24.md` | "Summarize my week: write the weekly summary for the week of Monday 2025-11-24." |
 | `weekly-update` | as committed | "Update the weekly summary for the week of Monday 2025-11-24." |
+| `weekly-check` | as committed | "Check the weekly summary for the week of Monday 2025-11-24: is its Unresolved list right?" |
+| `monthly-update` | plus `update-pages/Monthly 2025-11.md` in `pages/` | "Update the monthly summary for November 2025." |
 
 Start from a fresh copy for every run, since a run writes into the graph. The instance script opens only a
 folder that holds the integration fixture's sentinel page, so add it to a staging copy and remove it once
