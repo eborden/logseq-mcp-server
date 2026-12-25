@@ -121,3 +121,5 @@ Then run the gate, which also checks the `summary-source::` line:
 ```
 
 A page with no `summary-source::` line fails: it was not built from the period query. Don't write the line without having run the query, and don't invent the numbers. If a tool call failed, say so in the gist, write `summary-source:: files; <the error>` and pass `--allow-files` to the gate.
+
+Once the page passes, record each signal's source blocks (reference, "Signal Sources").
