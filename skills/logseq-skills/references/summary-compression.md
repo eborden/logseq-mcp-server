@@ -79,9 +79,9 @@ When over the cap, merge what is connected, then drop the least substantial item
 The user can't see what the budget dropped. Before writing the page, list:
 
 - every `**Milestone:**` signal on the lower-level pages, and any milestone the journals add
-- the frequently recurring people: those in `summary.topConcepts` with many `days` (it is ordered by `count`, and holds projects and companies too), plus any the user names
+- the frequently recurring people: those in `summary.topConcepts` whose `days` are a quarter or more of `summary.totalDays` (it is ordered by `count`, and holds projects and companies too), plus any the user names
 
-Once the page passes the gate, check each item against it. Name each one that isn't there in your reply as deliberately left off, or say that none was. Don't force one on, and don't change the page format for it. Never remove a line already on the page to make room for one.
+Once the page passes the gate, check each item against it. Name each one that isn't there in your reply as deliberately left off, and say which people you checked: `topConcepts` holds only linked pages, cut by `count` at `top_concepts_limit`, so it can miss a steady person, or be absent. Never say that no one was left off. Don't force one on, and don't change the page format for it. Never remove a line already on the page to make room for one.
 
 ## Output Structure
 
