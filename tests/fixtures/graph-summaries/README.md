@@ -901,3 +901,28 @@ The 10 runs cost about $5.35.
 Not re-run: the scenarios added after the baseline (`monthly-update`, `midweek-update`, `weekly-check`, `monthly-gap`,
 `yearly`, `validate/` and the old-count page), which have no baseline to compare with and are recorded in the sections
 above. Also not run: a "no" to the `monthly` question (measured under #879).
+
+## After #885
+
+The `monthly` run of the final re-run that listed the closed schedule (`101`) on a new month page had taken the steps
+for an existing page: it searched `"DONE "` and `"CANCELED "` and read Dec 1 to 7, though `Monthly 2025-11` did not
+exist. `references/summary-compression.md` now says a new page leaves off an item closed since, that those searches
+and days are for an existing page, and the same in the `monthly` row of "Which Level Reads What".
+`skills/monthly-summary.md` Step 5 says it too. Run on 2026-12-25, `claude-sonnet-5-6`, Claude Code 2.1.358.
+
+The failure is intermittent and a `monthly` run costs about $1, so most runs used a cheaper one-turn form of it, the
+state the second turn writes from: the committed graph with `Weekly 2025-11-24` as the failing run had updated it
+(the added signal `**Win:** [[Gullwing]] signed the two-year renewal Friday; [[Bettina]] confirmed by phone.`, and a
+`summary-source::` line with `blocks 23`, `Gullwing 4/3` and `Bettina 3/3`), the `monthly` request, and no subagent
+tool, so no independent truth pass (which does not check `## Unresolved`).
+
+| Runs with `101` on a new month page | Before | After |
+|---|---|---|
+| One-turn form | 2 of 5 | 0 of 5 |
+| Two-turn `monthly`, as in the final re-run | 1 of 2 (final re-run) | 0 of 1 |
+
+Before, the two failing runs were the two that made both closed-item searches and read the days after the month;
+the other three made none of them. After, no run on a new page listed `101`, one made the `"DONE "` search and none
+read December. An existing page is unchanged: one one-turn run of `monthly-update`, with the same updated weekly page,
+kept `101` and said it had closed since. These are a few runs each, so 2 of 5 then 0 of 5 could still be chance. The
+runs cost about $5.25.
