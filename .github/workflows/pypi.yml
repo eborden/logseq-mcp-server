@@ -1,14 +1,14 @@
 name: PyPI
 
 # Uploads the PyPI wheels of a PUBLISHED GitHub Release to PyPI (ADR-0036). It builds nothing: release.yml builds the
-# three wheels from the binaries it gated, checksums them in SHA256SUMS, attests them and attaches them to the release,
+# two wheels from the binaries it gated, checksums them in SHA256SUMS, attests them and attaches them to the release,
 # and this workflow downloads those exact files, checks them again and uploads them. PyPI and GitHub Releases hold the
 # same bytes. The release has to be public first, so this runs after the post-publish check of ADR-0035 Decision 12.
 #
 # Manual only, from main: this workflow never runs on push, tag or pull request. The maintainer starts it from the
 # Actions tab ("Run workflow", branch main). No session runs it or uploads anything (ADR-0017, ADR-0035, CLAUDE.md).
 #
-# - dry_run (the default): checks the release, checks the three wheels against SHA256SUMS, verifies each wheel's
+# - dry_run (the default): checks the release, checks the two wheels against SHA256SUMS, verifies each wheel's
 #   attestation against this repository, release.yml, the main branch and the release's commit, installs the Linux
 #   wheel into a clean virtual environment, and uploads the wheels as workflow artifacts. It uploads nothing to PyPI.
 # - dry_run off: the same, then the publish job uploads the wheels to PyPI. That job waits for the `pypi` environment.
@@ -110,16 +110,16 @@ jobs:
           gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --dir assets \
             --pattern '*.whl' --pattern SHA256SUMS --pattern "logseq-mcp-server-${VERSION}-x86_64-unknown-linux-musl"
           ls -l assets
-          test "$(find assets -type f | wc -l)" -eq 5
+          test "$(find assets -type f | wc -l)" -eq 4
 
-      # SHA256SUMS lists exactly these three wheels, and each file is the listed bytes. The binary the Linux wheel will
+      # SHA256SUMS lists exactly these two wheels, and each file is the listed bytes. The binary the Linux wheel will
       # be compared with is checked against the same file.
       - name: Check the wheels against SHA256SUMS
         env:
           VERSION: ${{ inputs.version }}
         run: |
           cd assets
-          wheels="logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl logseq_mcp_server-${VERSION}-py3-none-macosx_10_12_x86_64.whl logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl"
+          wheels="logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl"
           binary="logseq-mcp-server-${VERSION}-x86_64-unknown-linux-musl"
           : > wheels.sha256
           for name in $wheels; do
@@ -127,7 +127,7 @@ jobs:
             test "$(grep -c -E -- "^[0-9a-f]{64}  ${name//./\\.}\$" SHA256SUMS)" -eq 1
             grep -E -- "^[0-9a-f]{64}  ${name//./\\.}\$" SHA256SUMS >> wheels.sha256
           done
-          test "$(grep -c -E '^[0-9a-f]{64}  logseq_mcp_server-.*\.whl$' SHA256SUMS)" -eq 3
+          test "$(grep -c -E '^[0-9a-f]{64}  logseq_mcp_server-.*\.whl$' SHA256SUMS)" -eq 2
           sha256sum --check wheels.sha256
           grep -E -- "^[0-9a-f]{64}  ${binary//./\\.}\$" SHA256SUMS | sha256sum --check -
           cat wheels.sha256
@@ -208,17 +208,16 @@ jobs:
           name: wheel-checksums
           path: checksums
 
-      # The same three files, with the same bytes, that the verify job checked.
+      # The same two files, with the same bytes, that the verify job checked.
       - name: Check the wheels again
         env:
           VERSION: ${{ inputs.version }}
         run: |
           cd dist
-          test "$(find . -type f | wc -l)" -eq 3
+          test "$(find . -type f | wc -l)" -eq 2
           test -f "logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl"
-          test -f "logseq_mcp_server-${VERSION}-py3-none-macosx_10_12_x86_64.whl"
           test -f "logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl"
-          test "$(wc -l < ../checksums/wheels.sha256)" -eq 3
+          test "$(wc -l < ../checksums/wheels.sha256)" -eq 2
           sha256sum --check ../checksums/wheels.sha256
 
       - name: Upload to PyPI

@@ -141,7 +141,7 @@ function releaseWorkflowProblems(source: string): string[] {
       if (step.map.has('shell')) problems.push(`${label} sets shell:, which can drop the fail-fast flags`);
       const run = commandText(step.map.get('run')?.value ?? '');
       if (/\bset\s+\+(?:e|o\s+errexit)\b/.test(run)) problems.push(`${label} turns off errexit`);
-      // The one exception: the codesign display, which only prints and exits non-zero for an unsigned x86_64 binary
+      // The one exception: the codesign display, which only prints and exits non-zero for a binary with no signature
       if (/\|\|\s*(?:true|:|exit\s+0)(?:\s|;|$)/.test(run) && !(step.map.get('name')?.value === SIGNATURE_STEP && (step.map.get('run')?.value ?? '').trim() === SIGNATURE_RUN)) problems.push(`${label} swallows a failure with || true`);
     }
   }
@@ -198,12 +198,11 @@ describe('ADR-0035: release.yml is manual, main-only, dry-run by default and dra
     for (const [name, job] of jobs) expect(jobCondition(job) ?? '(no if: condition)', `job "${name}"`).toMatch(MAIN_GATE);
   });
 
-  it('builds the three targets of ADR-0035 Decision 1, each on its own runner', () => {
+  it('builds the two targets of ADR-0045, each on its own runner', () => {
     const build = at(parseWorkflowYaml(source), 'jobs', 'build');
     const legs = at(build, 'strategy', 'matrix', 'include').items.map(leg => `${at(leg, 'target').value} on ${at(leg, 'os').value}`);
     expect(legs).toEqual([
       'aarch64-apple-darwin on macos-latest',
-      'x86_64-apple-darwin on macos-15-intel',
       'x86_64-unknown-linux-musl on ubuntu-latest',
     ]);
     expect(at(build, 'strategy', 'fail-fast').value, 'a dry run has to show the result of every leg').toBe('false');

@@ -39,17 +39,16 @@ def elf(machine=bw.ELF_MACHINE_X86_64, kind=bw.ET_DYN, osabi=0, filler=b"filler 
 
 
 VERSION = "9.8.7"
+MACHO_CPU_X86_64 = 0x01000007  # an Intel Mac binary: no wheel is built for it (ADR-0045)
 MACHO_ARM64 = macho(bw.MACHO_CPU_ARM64, (11, 0), filler=b"filler arm64")
-MACHO_X86_64 = macho(bw.MACHO_CPU_X86_64, (10, 12), filler=b"filler x86_64")
+MACHO_X86_64 = macho(MACHO_CPU_X86_64, (10, 12), filler=b"filler x86_64")
 ELF_X86_64 = elf()
 BINARIES = {
     "aarch64-apple-darwin": MACHO_ARM64,
-    "x86_64-apple-darwin": MACHO_X86_64,
     "x86_64-unknown-linux-musl": ELF_X86_64,
 }
 WHEELS = {
     "aarch64-apple-darwin": f"logseq_mcp_server-{VERSION}-py3-none-macosx_11_0_arm64.whl",
-    "x86_64-apple-darwin": f"logseq_mcp_server-{VERSION}-py3-none-macosx_10_12_x86_64.whl",
     "x86_64-unknown-linux-musl": f"logseq_mcp_server-{VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl",
 }
 DATA = f"logseq_mcp_server-{VERSION}.data"
@@ -176,7 +175,7 @@ class BuildsWheels(Case):
 
     def test_licence_files_ship_in_the_wheel(self):
         self.build()
-        with self.wheel("x86_64-apple-darwin") as wheel:
+        with self.wheel("aarch64-apple-darwin") as wheel:
             self.assertEqual(wheel.read(f"{INFO}/licenses/LICENSE"), (self.assets / "LICENSE").read_bytes())
             self.assertEqual(
                 wheel.read(f"{INFO}/licenses/THIRD-PARTY-NOTICES.txt"),
@@ -194,9 +193,15 @@ class BuildsWheels(Case):
         self.assertEqual([p.name for p in self.out.iterdir() if not p.name.endswith(".whl")], [])
 
     def test_a_macos_binary_that_needs_an_older_macos_than_the_tag_is_fine(self):
-        self.put("aarch64-apple-darwin", macho(bw.MACHO_CPU_ARM64, (10, 15)))
-        self.put("x86_64-apple-darwin", macho(bw.MACHO_CPU_X86_64, (10, 9), command="min"))
-        self.assertEqual(len(self.build()), 3)
+        for binary in (macho(bw.MACHO_CPU_ARM64, (10, 15)), macho(bw.MACHO_CPU_ARM64, (10, 9), command="min")):
+            self.put("aarch64-apple-darwin", binary)
+            self.assertEqual(len(self.build()), 2)
+            for wheel in self.out.glob("*.whl"):
+                wheel.unlink()
+
+    def test_an_intel_mac_binary_left_in_the_assets_gets_no_wheel(self):
+        self.put("x86_64-apple-darwin", MACHO_X86_64)
+        self.assertEqual([w.name for w in self.build()], list(WHEELS.values()))
 
 
 class RefusesToBuild(Case):
@@ -214,8 +219,8 @@ class RefusesToBuild(Case):
         self.refused("LICENSE does not match SHA256SUMS")
 
     def test_a_binary_that_sha256sums_does_not_list(self):
-        write_sums(self.assets, skip=(f"logseq-mcp-server-{VERSION}-x86_64-apple-darwin",))
-        self.refused("x86_64-apple-darwin is not listed in SHA256SUMS")
+        write_sums(self.assets, skip=(f"logseq-mcp-server-{VERSION}-aarch64-apple-darwin",))
+        self.refused("aarch64-apple-darwin is not listed in SHA256SUMS")
 
     def test_a_missing_binary(self):
         (self.assets / f"logseq-mcp-server-{VERSION}-x86_64-unknown-linux-musl").unlink()
@@ -261,10 +266,6 @@ class RefusesToBuild(Case):
         self.put("aarch64-apple-darwin", MACHO_X86_64)
         self.refused("is not a 64-bit arm64 Mach-O")
 
-    def test_an_arm64_binary_under_the_x86_64_target(self):
-        self.put("x86_64-apple-darwin", MACHO_ARM64)
-        self.refused("is not a 64-bit x86_64 Mach-O")
-
     def test_a_macho_binary_under_the_linux_target(self):
         self.put("x86_64-unknown-linux-musl", MACHO_X86_64)
         self.refused("is not a 64-bit x86_64 ELF")
@@ -293,13 +294,9 @@ class RefusesToBuild(Case):
         self.put("aarch64-apple-darwin", macho(bw.MACHO_CPU_ARM64, (12, 0)))
         self.refused("needs macOS 12.0, newer than the 11.0 its wheel tag promises")
 
-    def test_an_intel_binary_that_needs_a_newer_macos_than_its_tag_promises(self):
-        self.put("x86_64-apple-darwin", macho(bw.MACHO_CPU_X86_64, (10, 13)))
-        self.refused("needs macOS 10.13, newer than the 10.12")
-
     def test_the_minimum_is_read_from_the_older_version_command_too(self):
-        self.put("x86_64-apple-darwin", macho(bw.MACHO_CPU_X86_64, (11, 0), command="min"))
-        self.refused("needs macOS 11.0, newer than the 10.12")
+        self.put("aarch64-apple-darwin", macho(bw.MACHO_CPU_ARM64, (12, 0), command="min"))
+        self.refused("needs macOS 12.0, newer than the 11.0")
 
     def test_a_macos_binary_that_does_not_say_which_macos_it_needs(self):
         for command in ("none", "ios"):
@@ -357,14 +354,14 @@ class LeavesNoHalfASet(Case):
         real = bw.build_wheel
         calls = []
 
-        def fail_on_the_third(*args, **kwargs):
+        def fail_on_the_second(*args, **kwargs):
             calls.append(1)
-            if len(calls) == 3:
+            if len(calls) == 2:
                 (self.out / "x.whl.partial").write_bytes(b"half")
                 raise OSError("disk full")
             return real(*args, **kwargs)
 
-        with mock.patch.object(bw, "build_wheel", fail_on_the_third), self.assertRaises(OSError):
+        with mock.patch.object(bw, "build_wheel", fail_on_the_second), self.assertRaises(OSError):
             self.build()
         self.assertEqual(list(self.out.iterdir()), [])
 

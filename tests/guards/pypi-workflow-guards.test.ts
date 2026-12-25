@@ -25,7 +25,6 @@ const PINNED_ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/;
 const UPLOAD_COMMAND = /\b(?:twine\s+upload|uv\s+publish|npm\s+publish|pnpm\s+publish|yarn\s+publish|cargo\s+publish|flit\s+publish|poetry\s+publish|hatch\s+publish|pdm\s+publish|maturin\s+publish)\b/;
 const WHEEL_NAMES = [
   'logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl',
-  'logseq_mcp_server-${VERSION}-py3-none-macosx_10_12_x86_64.whl',
   'logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl',
 ];
 
@@ -153,10 +152,10 @@ function pypiWorkflowProblems(text: string): string[] {
     const runOf = (step: YamlNode) => commandText(step.map.get('run')?.value ?? '');
     const all = verifySteps.map(runOf).join('\n');
     if (!/gh release download "\$TAG_NAME" --repo "\$GITHUB_REPOSITORY" --dir assets\s+--pattern '\*\.whl' --pattern SHA256SUMS --pattern "logseq-mcp-server-\$\{VERSION\}-x86_64-unknown-linux-musl"/.test(all)) problems.push('the verify job does not download exactly the wheels, SHA256SUMS and the Linux binary of the release');
-    if (!/test "\$\(find assets -type f \| wc -l\)" -eq 5/.test(all)) problems.push('the verify job does not check that it downloaded exactly five files');
+    if (!/test "\$\(find assets -type f \| wc -l\)" -eq 4/.test(all)) problems.push('the verify job does not check that it downloaded exactly four files');
     for (const wheel of WHEEL_NAMES) if (!all.includes(wheel)) problems.push(`the verify job does not name ${wheel}`);
     if (!/sha256sum --check wheels\.sha256/.test(all) || !/\| sha256sum --check -/.test(all)) problems.push('the verify job does not check the wheels and the Linux binary against SHA256SUMS');
-    if (!/-c -E '\^\[0-9a-f\]\{64\}  logseq_mcp_server-\.\*\\\.whl\$' SHA256SUMS\)" -eq 3/.test(all)) problems.push('the verify job does not check that SHA256SUMS lists exactly three wheels');
+    if (!/-c -E '\^\[0-9a-f\]\{64\}  logseq_mcp_server-\.\*\\\.whl\$' SHA256SUMS\)" -eq 2/.test(all)) problems.push('the verify job does not check that SHA256SUMS lists exactly two wheels');
 
     const attestIndex = verifySteps.findIndex(step => /gh attestation verify/.test(runOf(step)));
     const uploadIndex = verifySteps.findIndex(step => step.map.get('uses')?.value.startsWith('actions/upload-artifact@'));
@@ -181,7 +180,7 @@ function pypiWorkflowProblems(text: string): string[] {
   if (publish) {
     const publishRuns = stepsOf(publish).map(step => commandText(step.map.get('run')?.value ?? '')).join('\n');
     if (!/sha256sum --check \.\.\/checksums\/wheels\.sha256/.test(publishRuns)) problems.push('the publish job does not check the wheels against their checksums before the upload');
-    if (!/test "\$\(find \. -type f \| wc -l\)" -eq 3/.test(publishRuns)) problems.push('the publish job does not check that it holds exactly three wheels');
+    if (!/test "\$\(find \. -type f \| wc -l\)" -eq 2/.test(publishRuns)) problems.push('the publish job does not check that it holds exactly two wheels');
     const downloads = stepsOf(publish).filter(step => step.map.get('uses')?.value.startsWith('actions/download-artifact@')).map(step => step.map.get('with')?.map.get('name')?.value);
     if (JSON.stringify(downloads) !== '["wheels","wheel-checksums"]') problems.push(`the publish job downloads ${JSON.stringify(downloads)}, not wheels and wheel-checksums`);
   }
@@ -327,12 +326,12 @@ describe('ADR-0036: pypi.yml is manual, main-only, dry-run by default and upload
 
     it('downloads more than the wheels, SHA256SUMS and the Linux binary, or does not count them', () => {
       expect(problems(changed("--pattern '*.whl' --pattern SHA256SUMS", "--pattern '*' --pattern SHA256SUMS"))).toMatch(/does not download exactly/);
-      expect(problems(changed('          test "$(find assets -type f | wc -l)" -eq 5\n', ''))).toMatch(/exactly five files/);
+      expect(problems(changed('          test "$(find assets -type f | wc -l)" -eq 4\n', ''))).toMatch(/exactly four files/);
     });
 
     it('stops checking the wheels against SHA256SUMS', () => {
       expect(problems(changed('          sha256sum --check wheels.sha256\n', ''))).toMatch(/does not check the wheels and the Linux binary against SHA256SUMS/);
-      expect(problems(changed("          test \"$(grep -c -E '^[0-9a-f]{64}  logseq_mcp_server-.*\\.whl$' SHA256SUMS)\" -eq 3\n", ''))).toMatch(/SHA256SUMS lists exactly three wheels/);
+      expect(problems(changed("          test \"$(grep -c -E '^[0-9a-f]{64}  logseq_mcp_server-.*\\.whl$' SHA256SUMS)\" -eq 2\n", ''))).toMatch(/SHA256SUMS lists exactly two wheels/);
     });
 
     it('stops verifying attestations, or loses one of the checks', () => {
