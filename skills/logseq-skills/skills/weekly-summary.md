@@ -112,7 +112,7 @@ grep -c $'^\t' <file>
 grep -n "^- ##" <file>
 ```
 
-Signal count must be 10 or fewer, indentation must be tabs, and all three sections must be present.
+Signal count must be 14 or fewer (target 12), indentation must be tabs, and all three sections must be present.
 
 Then run the gate, which also checks the `summary-source::` line:
 
