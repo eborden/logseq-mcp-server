@@ -420,3 +420,39 @@ subagent was not given the sources file.
 Not measured: an unsupported line the session wrote itself; a gate failure on a weekly page, or on a page with no
 `summary-source::` line; and a `CANCELED` task.
 
+
+## After #849
+
+A monthly run now lists the weekly pages' `**Milestone:**` signals and the recurring people, and says in its reply
+which ones the page leaves off (`references/summary-compression.md`, "Coverage"). Same model and harness, run on
+2026-12-24, scored by one reader: 3 `monthly` and 1 `monthly-update` run on each text.
+
+The people are those `summary.topConcepts` puts on many days: Juniper (17), Bettina (9), Dashiell (7) and
+Mireille (5). The milestones are the four under "Items a monthly page must not drop". The tool orders
+`topConcepts` by `count`, not by `days`, and mixes people with projects and customers.
+
+| Over the 4 runs | Before | After |
+|---|---|---|
+| Juniper named under `## Signals` | 4 | 4 |
+| Milestones on the page, of 16 | 15 | 16 |
+| Milestones neither on the page nor named in the reply | 1 | 0 |
+| Dashiell or Mireille not on the page, of 8 | 8 | 8 |
+| Of those, named in the reply as left off | 0 | 8 |
+| Pages with two signals naming Juniper | 0 | 3 |
+| Pages over the 10-signal target (11 signals) | 2 | 4 |
+| Lines the truth pass flagged as joining separate things | 3 | 4 |
+| Pages that pass `check-terseness.sh`, in the usual layout | 4 | 4 |
+
+Worse or doubtful after:
+
+- 3 of 4 pages gave Juniper a second signal, though one naming her covers her. In 2 of them it joins separate
+  things (launch support with on-call weeks), which the truth pass flagged. That is 2 of the 4 flagged lines.
+- One reply counted two `**Milestone:**` signals on the weekly pages and called the geocoding renewal one the
+  journals mark. The weekly pages hold three, the renewal among them.
+- The `monthly-update` run appended the November depot goal to the existing Heron line (#867). The run before did
+  not. One run each says nothing about #867.
+- Mean cost of a run went from about $0.40 to $0.41.
+
+Not measured: a milestone dropped and reported, since no run after the edit dropped one; a person the user names;
+a page holding a line a user wrote by hand; `weekly-create` and `weekly-update`, which read the same reference; a
+yearly page.
