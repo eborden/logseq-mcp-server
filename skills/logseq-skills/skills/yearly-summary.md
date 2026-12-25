@@ -1,6 +1,6 @@
 # LogSeq Yearly Summary
 
-Generate a yearly summary from the year's `Monthly *` pages. A yearly run, its truth pass included, reads no journal content: only the weekly subagents that fill a gap do.
+Generate a yearly summary from the year's `Monthly *` pages. A yearly run, its truth pass included, reads no journal content: only the weekly subagents that fill a gap do (on a host without subagents, this session does, while it fills one).
 
 **Routing:** this is for a whole calendar year. For one month, use `skills/monthly-summary.md`.
 
@@ -28,11 +28,11 @@ Load the `logseq_*` tools if they are deferred, call `logseq_get_graph` for `<gr
 logseq_explore_timeline(start_date=<YYYY0101>, end_date=<YYYY1231, or today>, include_content=false, max_blocks=0, top_concepts_limit=20)
 ```
 
-Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first five `topConcepts` make the `summary-source::` line. It returns no entries. Don't open a file in `journals/`, and make no call that returns journal content: no content query, no `logseq_find_blocks`, no `logseq_get_block`, no `resolve_refs`.
+Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first five `topConcepts` make the `summary-source::` line. It returns no entries. Don't open a file in `journals/`, and make no call that returns journal content: no content query, no `logseq_find_blocks`, no `logseq_get_block`, no `resolve_refs`. The one exception is filling a gap on a host without subagents (Step 1).
 
 ### Step 1: Fill Gaps
 
-Make a counts call for **every** month of the year, page or not, and fill the gaps (reference, "Filling Gaps"). For a month that is a gap, also count its weeks: a week with no page, a partial one or one behind its journals is filled first, then the month, each by a subagent running its own sub-skill. More than six pages: ask before starting.
+Make a counts call for **every** month of the year, page or not, and fill the gaps (reference, "Filling Gaps"). For a month that is a gap, also count its weeks: a week with no page or a partial one is filled first, then the month, each by a subagent running its own sub-skill. A week or month page behind its journals is updated only after the user agrees. Ask before starting when there is one, or when there are more than six pages.
 
 A page with no counts (a `files` line, or none) is used as it stands: say it could not be compared.
 

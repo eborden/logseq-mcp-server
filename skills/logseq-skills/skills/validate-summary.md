@@ -18,7 +18,7 @@ Each level is checked against the one below (`references/summary-compression.md`
 | Monthly | the blocks of the month's `Weekly *` pages | that month's `Monthly *` page |
 | Yearly | the blocks of the year's `Monthly *` pages | the previous `Yearly *` page |
 
-**Nothing else is evidence.** For a weekly page another summary page is not. A monthly or yearly check reads no journal content: only the counts call of step 1. If the user asked for a monthly or yearly page to be checked against their journals, say that it was checked against the pages below, and offer to check each of those in turn.
+**Nothing else is evidence.** For a weekly page another summary page is not. A monthly or yearly check reads no journal content: only counts calls. If the user asked for a monthly or yearly page to be checked against their journals, say that it was checked against the pages below, and offer to check each of those in turn.
 
 ## Who Checks
 
@@ -32,7 +32,7 @@ If you did, start a subagent and give it only: the path of this file, the page n
 2. Where there is a sources file, read it first and start each line from the blocks it lists. A listed block is where to start, not proof that the line is right.
 3. Read the evidence.
    - **Weekly:** read the week's journals with `logseq_explore_timeline`, following `nextCursor` to the end. For a line with no support yet, search with `logseq_find_blocks` for its names.
-   - **Monthly and yearly:** read every page below the period whole, with `logseq_get_page` and `detail` `full`, without `resolve_refs`. A week or month with journals and no page leaves lines that rest on it unchecked, not wrong: name it, and offer to fill it. Don't write a page in a check.
+   - **Monthly and yearly:** read every page below the period whole, with `logseq_get_page` and `detail` `full`, without `resolve_refs`. Make a counts call (`include_content: false`, `max_blocks: 0`, so no journal text comes back) for each week or month below that has no page: one with journals leaves the lines that rest on it unchecked, not wrong. A check writes no page: report a gap (missing, partial or behind its journals) and offer to fill it.
 4. Test each claim in each line:
 
 | Finding | The line |
