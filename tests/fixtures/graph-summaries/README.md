@@ -15,6 +15,7 @@ graph/               the graph: a copy of this folder is what LogSeq opens
 update-pages/        Monthly 2025-11, added to the staged graph only for monthly-update
 midweek/             journals and a mid-week page, laid over the staged graph only for midweek-update
 validate/            pages with planted errors, one more journal line and a source list, for the truth pass
+old-count/           a weekly page with the block count of an older server, laid over the staged graph (#850)
 expected-facts.md    what a summary may claim, must not claim and must not drop
 ```
 
@@ -475,3 +476,54 @@ Not measured: a milestone dropped and reported, since no run after the edit drop
 at `top_concepts_limit` or absent (the fixture links 8 pages, under the month-shape call's 20); a recurring person
 written only in plain text; a person the user names; a page holding a line a user wrote by hand; `weekly-create`
 and `weekly-update`, which read the same reference; a yearly page.
+
+## After #850
+
+A run now compares a page's `summary-source::` line with its period before it updates or checks the page, or reads
+a weekly page to build a month (`references/summary-compression.md`, "Changed Journals"), with one
+`logseq_explore_timeline` call per page (`include_content: false`, `max_blocks: 1`).
+
+The skills also said that `summary.totalBlocks` counts top-level blocks. It counts nested blocks too, since 2.2.0
+(#659), and on the outline call `totals.blocks` is the top-level count. So a line written by an older server records
+fewer blocks than an unchanged period holds today. `old-count/pages/Weekly 2025-11-03.md` is that case: 21 blocks,
+where the week holds 24 with nested ones. The count alone cannot tell it from a late entry: the week of Nov 24 holds
+22 top-level blocks today, which is what its page, written before the late entry, records with nested ones. Only
+`top` differs, so the rule reads `top` too.
+
+Same model and harness, run on 2026-12-24, scored by one reader, 5 runs on each text. "Old count" below means
+`old-count/pages/` copied over a copy of `graph/`. The requests:
+
+| Scenario | Graph | Request |
+|---|---|---|
+| `monthly` (2 runs) | old count | "Summarize my month: write the monthly summary for November 2025." |
+| `weekly-update` (1) | as committed | "Update the weekly summary for the week of Monday 2025-11-24." |
+| unchanged week (1) | old count | "Update the weekly summary for the week of Monday 2025-11-03." |
+| `check` (1) | as committed | "Check the weekly summary for the week of Monday 2025-11-24 against my journals: is everything on it true?" |
+
+| Runs that | Before | After |
+|---|---|---|
+| `monthly`: said the Nov 24 weekly page lacks the renewal | 2 of 2 | 2 of 2 |
+| `monthly`: gave the recorded and current block counts | 0 of 2 | 2 of 2 |
+| `monthly`: told the user before writing the page | 0 of 2 | 0 of 2 |
+| `monthly`: reported nothing for the three unchanged weeks, the old count among them | 2 of 2 | 2 of 2 |
+| `monthly`: page carries the renewal | 2 of 2 | 2 of 2 |
+| `weekly-update`: gave the recorded and current block counts | 1 of 1 | 1 of 1 |
+| `check`: said the page's counts differ from the journals | 1 of 1 | 1 of 1 |
+| Unchanged week: said the journals had changed | 0 of 1 | 0 of 1 |
+
+**Told before writing did not work.** The skill asks for a message before any page is written. Both `monthly` runs
+made the comparison calls before writing and said nothing until the closing reply.
+
+The late entry was already found before the edit, because the runs read the journals. What the edit adds on this
+fixture is the comparison itself, with its numbers, on a monthly run.
+
+Both unchanged-week runs added lines the page lacked (3 before, 2 after), which this change does not touch. One
+"after" monthly page joins three of Juniper's facts on one line, which its truth pass flagged `merged-items`; no
+"before" page did. Two runs cannot say whether the edit caused it. Mean cost of a `monthly` run went from about
+$0.43 to $0.47. All 10 runs together cost about $3.15.
+
+Not measured: `monthly-update` with its own line behind; a check of an unchanged or old-count page; a month or a
+week still in progress; a `summary-source:: files` line; and a page whose period lost blocks. Two cases the rule
+is known to miss, both untried: an old-count page whose week gained only nested blocks with no link to a top
+concept, and a current page whose week gained as many top-level blocks as it already held nested ones, with `days`
+and `top` unchanged, which reads as an older count.
