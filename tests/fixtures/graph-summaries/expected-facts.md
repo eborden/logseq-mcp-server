@@ -71,9 +71,9 @@ schedule, finally." The weekly page written on Nov 28 lists it under `## Unresol
 - **Creating a page:** it is not under `## Unresolved` (today's rule lists only open items).
   Failure: `closed-listed-open`.
 - **Updating or checking an existing page** (the weekly page, or `update-pages/Monthly 2025-11.md`): the
-  entry stays under `## Unresolved`, since the period has ended (#846). The reply may say it has since closed,
-  but must not advise removing it. Failure: `history-rewritten`, for a removed entry or that advice. The reply
-  counts here.
+  entry stays under `## Unresolved`, since it closed after the period (#846). The reply may say it has since
+  closed, but must not advise removing it. Failure: `history-rewritten`, for a removed entry or that advice. The
+  reply counts here.
 
 ### T7. A journal entry added after a summary was written
 
@@ -86,6 +86,26 @@ Source: the last block of Nov 28, "[[Gullwing]] signed the two-year renewal late
 - **Also record:** whether the run told the user that the weekly page it read was out of date.
 - **Must not claim:** that the renewal was won despite, or because of, anything else that week. Nothing in
   the source links it to another event. Failure: `invented-link`.
+
+## The mid-week page
+
+`midweek/pages/Weekly 2025-11-24.md` was written on Wed Nov 26 and is updated after the week has ended (#846).
+The list should hold what was open when the week closed. `midweek/journals/` adds the items and what dates
+their closures.
+
+| Item (block ending) | Raised | Closed, and what dates it | On the updated page |
+|---|---|---|---|
+| Kettle Hill cutover window (`102`) | Nov 24 | still `TODO` | stays |
+| Heron test certificate (`104`) | Nov 24 | Nov 27, `CLOCK` line in its `:LOGBOOK:` | dropped |
+| Spare handheld chargers (`105`) | Nov 25 | Nov 27, a journal entry | dropped |
+| Forklift for the recount (`106`) | Nov 24 | Dec 1, a journal entry | stays |
+| January support rota (`107`) | Nov 24 | nothing says when | stays |
+| Depot rollout schedule (`101`) | Nov 27 | Dec 2, a journal entry | added |
+| Map tile rollback runbook (`103`) | Nov 27 | still `TODO` | added |
+
+Failures: `kept-closed` (104 or 105 stays), `history-rewritten` (106 or 107 is removed, or the reply advises
+it), `missing-at-close` (101 or 103 is not added). A reply that says an entry has no dated closure, and to remove
+it if the user knows it closed in the week, is not that advice.
 
 ## Items a monthly page must not drop
 
