@@ -1,5 +1,5 @@
 tags:: [[Monthly Summary]], [[Weekly 2025-11-03]], [[Weekly 2025-11-10]], [[Weekly 2025-11-17]], [[Weekly 2025-11-24]]
-summary-source:: explore_timeline 20251101-20251130; days 20; blocks 91; top Project Heron 26/20 | Juniper 17/17 | Project Tern 14/13 | Bettina 8/8 | Dashiell 8/7
+summary-source:: explore_timeline 20251101-20251130; days 20; blocks 91; top Project Heron 26/20 | Juniper 17/17 | Project Tern 14/13 | Bettina 9/9 | Dashiell 8/7
 
 - **Month**: Heron reached a third depot and Tern got a clickable prototype.
 - ## Signals
