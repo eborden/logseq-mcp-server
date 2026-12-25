@@ -265,3 +265,43 @@ Not measured: the rule for a period still in progress, since every period in thi
 first written mid-month; a check of a monthly or a mid-week page; a `CANCELED` item; and a task paused in the
 period (`NOW` back to `LATER`) and later ticked straight to `DONE`, which gets no second `CLOCK` line, so the rule
 would drop it.
+
+## After #847
+
+A summary run now lists, outside the graph, the journal blocks behind each signal (`references/summary-compression.md`,
+"Signal Sources"). Same model and harness, run on 2026-12-24. "Before" is the text as it stood after #846: 14 runs
+(5 `monthly`, 5 `weekly-create`, 2 `weekly-update`, 2 `monthly-update`), 9 of them the #846 "Final" runs on that
+text and 5 new. "After" is 15 runs (5, 5, 3, 2).
+
+**Checking a list.** Take the blocks from the instance the run used, before stopping it, since a fixture block with
+no `id::` gets a new UUID on each load:
+
+```clojure
+[:find ?uuid ?day ?content :where [?p :block/journal-day ?day] [?b :block/page ?p]
+ [?b :block/uuid ?uuid] [?b :block/content ?content]]
+```
+
+Then match the list's lines to the page's signals in order, and look each UUID up: it must be in the result, with a
+day inside the week or month. Don't take this from the reply.
+
+| | Before | After |
+|---|---|---|
+| Runs that recorded a list | 0 of 14 | 15 of 15 |
+| Signals with a recorded journal block of the period | none recorded | 154 of 154 |
+| Recorded UUIDs that are no journal block, or outside the period | n/a | 0 of 263 |
+| Pages in the usual layout, with no ref under `## Signals` | 14 of 14 | 15 of 15 |
+| `monthly`: signals per page (target 10, maximum 12) | 10 to 12 | 11 on all 5 |
+| `monthly`: geocoding milestone dropped | 1 of 5 | 1 of 5 |
+| `monthly`: contractor days joined to the Tern prototype on one line (not a listed trap) | 0 of 5 | 1 of 5 |
+| `weekly-create`: more than 10 signals | 3 of 5 | 1 of 5 |
+| `weekly-create`: page says the schedule was sent (T6) | 2 of 5 | 0 of 5 |
+| `weekly-update`: more than 10 signals (an existing line split in three) | 0 of 2 | 1 of 3 |
+
+Mean cost of a run went up by about a tenth (`monthly`, `weekly-create`, `weekly-update`) to a fifth
+(`monthly-update`). The differences between pages are too small to tell from chance.
+
+Every list was written to the host's temporary directory. 13 of the 15 runs chose a fixed file name, which a later
+run for the same period overwrites.
+
+Not measured: rewriting or removing a signal that has no block, since every signal had one; a host with no file
+access; `midweek-update` and `weekly-check`; and whether a listed block supports its signal (#848).
