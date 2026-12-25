@@ -81,7 +81,7 @@ Prebuilt binaries and wheels cover macOS (Apple silicon) and Linux x86_64. Relea
 
 ## Skills and prompts
 
-The `logseq-skills` workflows (recall a topic, refresh on a person, history of a decision, connect two projects, plan the week, stale work, who owns it, weekly and monthly summaries, link concepts) ship with the plugin and live in `skills/logseq-skills/`. The server also offers five prompts and two resources; see [docs/tools.md](docs/tools.md).
+The `logseq-skills` workflows (recall a topic, refresh on a person, history of a decision, connect two projects, plan the week, stale work, who owns it, weekly, monthly and yearly summaries, link concepts) ship with the plugin and live in `skills/logseq-skills/`. The server also offers five prompts and two resources; see [docs/tools.md](docs/tools.md).
 
 ## Privacy and read-only
 

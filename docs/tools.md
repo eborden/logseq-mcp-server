@@ -76,5 +76,5 @@ The `logseq-skills` workflows combine several tools. The tool references are one
 - **Plan the week**: "What should I work on?", find and organize TODOs, by marker and by property
 - **Stale work**: find old, waiting or blocked tasks
 - **Who owns it**: for a page you can name, `get_page` and its properties give the owner; for a property value you already have ("everything Alice owns"), `find_pages` or `find_blocks` with `property` and `value`
-- **Weekly and monthly summaries**: structured summaries from journal entries
+- **Weekly, monthly and yearly summaries**: structured summaries from journal entries
 - **Link concepts**: add `[[links]]` to notes already written, with a gate
