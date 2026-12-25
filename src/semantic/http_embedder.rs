@@ -19,7 +19,8 @@
 //!
 //! The model's digest comes from `GET /api/tags` (ADR-0040 point 3). A server that answers `404` or `405` there offers
 //! no digest, and the identity's digest is empty (the manifest records none). Any other failure to read it, or an
-//! answer that does not list the model, makes [`HttpEmbedder::connect`] fail: the digest is never guessed.
+//! answer that does not list the model, makes [`HttpEmbedder::connect`] fail: the digest is never guessed. The same
+//! read, by the same rules, answers [`Embedder::current_digest`] (#831).
 
 use std::collections::hash_map::RandomState;
 use std::fmt;
@@ -410,6 +411,10 @@ impl Embedder for HttpEmbedder {
 
     fn identity(&self) -> EmbedderIdentity {
         self.identity.clone()
+    }
+
+    async fn current_digest(&self) -> Result<String, EmbedError> {
+        Ok(self.read_digest().await?.unwrap_or_default())
     }
 }
 

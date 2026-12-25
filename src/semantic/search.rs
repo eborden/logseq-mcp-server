@@ -325,6 +325,7 @@ impl Fallback {
             Cause::Unavailable(Unavailable::LogSeq) => "The user opens LogSeq with its HTTP API on, then restarts the server.",
             Cause::Unavailable(Unavailable::GraphUnknown) => "The user opens a graph in LogSeq, then restarts the server.",
             Cause::Unavailable(Unavailable::OtherGraph) => "The user opens the graph the index was built for in LogSeq (no restart is needed), or restarts the server to index the graph that is open.",
+            Cause::Unavailable(Unavailable::OtherModel) => "The user restarts the server, which builds the index again with the model the endpoint has now.",
             Cause::Unavailable(Unavailable::TooManyPages) => "This graph has more pages than the index holds, so it is not ranked at all here. Narrowing with `page`, `links_to` or a period helps the literal search that ran instead, and a shorter phrase finds more of it.",
             Cause::Unavailable(Unavailable::Index) => "The user moves the config file out of the repository or the graph (the index is kept next to it), then restarts the server.",
             Cause::Unavailable(Unavailable::WriterStopped) => "The user restarts the server, which builds the index again.",
@@ -349,13 +350,16 @@ impl Fallback {
 }
 
 /// What a user is told about a pass that stopped (#828): the writer runs a pass about every 15 minutes, so a stop is tried again without a restart.
-/// Only a writer that ended (its file lost with no rebuild left, or a boot that is not followed by a loop) needs one, and another graph open needs the
-/// user to switch back, or to restart the server for the graph that is open.
+/// Only a writer that ended (its file lost with no rebuild left, or a boot that is not followed by a loop) needs one, as does a model replaced under
+/// the same name (#831), and another graph open needs the user to switch back, or to restart the server for the graph that is open.
 fn stopped_pass(reason: Unavailable) -> String {
     match reason {
         Unavailable::WriterStopped => format!(" The last indexing pass stopped: {reason}. It is finished on the next server start."),
         Unavailable::OtherGraph => format!(
             " The last indexing pass stopped: {reason}. The server tries again at its next pass, within about 15 minutes, and goes on once the graph the index is for is open again; to index the graph that is open now, the user restarts the server."
+        ),
+        Unavailable::OtherModel => format!(
+            " The last indexing pass stopped: {reason}. Edits are not indexed, and a ranking may be worse, until the user restarts the server, which builds the index again."
         ),
         _ => format!(" The last indexing pass stopped: {reason}. The server tries again at its next pass, within about 15 minutes, and no restart is needed."),
     }

@@ -142,4 +142,8 @@ impl<E: Embedder + Sync> Embedder for CachedEmbedder<E> {
     fn identity(&self) -> EmbedderIdentity {
         self.inner.identity()
     }
+
+    async fn current_digest(&self) -> Result<String, EmbedError> {
+        self.inner.current_digest().await
+    }
 }
