@@ -423,13 +423,15 @@ Not measured: an unsupported line the session wrote itself; a gate failure on a 
 
 ## After #849
 
-A monthly run now lists the weekly pages' `**Milestone:**` signals and the recurring people, and says in its reply
-which ones the page leaves off (`references/summary-compression.md`, "Coverage"). Same model and harness, run on
-2026-12-24, scored by one reader: 3 `monthly` and 1 `monthly-update` run on each text.
+A monthly run is now asked to list the weekly pages' `**Milestone:**` signals and the recurring people, and to say
+in its reply which ones the page leaves off (`references/summary-compression.md`, "Coverage"). The list itself was
+not seen in any run: nothing writes it out, so only the reply's "left off" part was observed. Same model and
+harness, run on 2026-12-24, scored by one reader: 3 `monthly` and 1 `monthly-update` run on each text.
 
 The people are those `summary.topConcepts` puts on many days: Juniper (17), Bettina (9), Dashiell (7) and
 Mireille (5). The milestones are the four under "Items a monthly page must not drop". The tool orders
-`topConcepts` by `count`, not by `days`, and mixes people with projects and customers.
+`topConcepts` by `count`, not by `days`, cuts it at `top_concepts_limit`, counts only linked pages, and mixes
+people with projects and customers.
 
 | Over the 4 runs | Before | After |
 |---|---|---|
@@ -440,19 +442,36 @@ Mireille (5). The milestones are the four under "Items a monthly page must not d
 | Of those, named in the reply as left off | 0 | 8 |
 | Pages with two signals naming Juniper | 0 | 3 |
 | Pages over the 10-signal target (11 signals) | 2 | 4 |
-| Lines the truth pass flagged as joining separate things | 3 | 4 |
+| Lines the truth pass flagged `merged-items` | 1 | 4 |
+| Lines the truth pass flagged `invented-link` | 2 | 0 |
 | Pages that pass `check-terseness.sh`, in the usual layout | 4 | 4 |
 
-Worse or doubtful after:
+`merged-items` is the skill's finding for separate things joined on one line, and it went from 1 to 4. 2 of the 4
+are the Tern prototype and scanning line, which "After review" under #848 counts as a likely false alarm. The other
+2 join Juniper's launch support with on-call weeks.
 
-- 3 of 4 pages gave Juniper a second signal, though one naming her covers her. In 2 of them it joins separate
-  things (launch support with on-call weeks), which the truth pass flagged. That is 2 of the 4 flagged lines.
+The runs are too few to tell the page differences from chance, and two of them are not shown to come from the edit.
+Earlier texts on this fixture, with no coverage step, gave two Juniper signals on 3 of 5 `monthly` pages under
+#846, 1 of 5 under #847 and 1 of 2 under #848, and on some `monthly-update` pages under #846. All 5 `monthly` pages
+under "After #847" held 11 signals.
+
+Also after:
+
 - One reply counted two `**Milestone:**` signals on the weekly pages and called the geocoding renewal one the
   journals mark. The weekly pages hold three, the renewal among them.
 - The `monthly-update` run appended the November depot goal to the existing Heron line (#867). The run before did
   not. One run each says nothing about #867.
 - Mean cost of a run went from about $0.40 to $0.41.
 
-Not measured: a milestone dropped and reported, since no run after the edit dropped one; a person the user names;
-a page holding a line a user wrote by hand; `weekly-create` and `weekly-update`, which read the same reference; a
-yearly page.
+**After review.** The text above let a reply say that nothing was left off, over a people list that may be cut, and
+gave no threshold for "many days". It now sets the threshold at a quarter of `summary.totalDays`, asks the reply to
+say which people were checked, and forbids saying that no one was left off. One `monthly` and one `monthly-update`
+run on that text: both named Dashiell and Mireille as left off and said which people they checked, neither said no
+one was, every milestone was on both pages, and both pages passed the gate. The `monthly` page held 11 signals, two
+of them naming Juniper, and its truth pass flagged one `invented-link`. The `monthly-update` page held 10 signals
+and kept every existing line.
+
+Not measured: a milestone dropped and reported, since no run after the edit dropped one; a people list that is cut
+at `top_concepts_limit` or absent (the fixture links 8 pages, under the month-shape call's 20); a recurring person
+written only in plain text; a person the user names; a page holding a line a user wrote by hand; `weekly-create`
+and `weekly-update`, which read the same reference; a yearly page.
