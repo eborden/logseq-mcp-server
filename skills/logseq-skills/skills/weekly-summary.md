@@ -80,7 +80,7 @@ Results are slim by default, which cuts 40-50% of tokens; don't pass `slim_resul
 
 Say in the gist when you could not read some part of the week, rather than summarizing as if you had. A kept block with `childrenTruncated: true` shows only some of its children; fetch it with `get_block` and `include_children` if they matter. `totals` (`{ blocks, days }`) is range-wide: what the whole range held before the cut, not what one block lost. Only the first page has a `summary`, and it covers the whole week, even where its entries stop early, so take the week's `topConcepts` from it. If that call came back saved, its repeat at the lower page size is the first page you can read.
 
-Keep three things from that page's `summary` for Step 6: `totalDays`, `totalBlocks`, and the first five `topConcepts`. `totalBlocks` counts top-level blocks, so it is lower than `totals.blocks`, which counts nested ones too; Step 6 uses `summary.totalBlocks`. They are the roll-up the page records, and the gate checks for them.
+Keep three things from that page's `summary` for Step 6: `totalDays`, `totalBlocks`, and the first five `topConcepts`. `totalBlocks` counts every block, nested ones too. They are the roll-up the page records, and the gate checks for them.
 
 When the result has `summary.topConcepts` (`[{ name, count, days }]`, the pages linked most that week), start there. A concept with a high `days` came up all week and a high `count` with `days` of 1 was one busy day. Use it to pick which threads to read closely in the blocks; it is a starting point, not the salience filter. Pass `top_concepts_limit` to change the default of 10. Skip it when the field is absent.
 

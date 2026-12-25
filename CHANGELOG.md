@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The `logseq-skills` summary skills and query notes said `summary.totalBlocks` counts top-level blocks. It has counted nested blocks too since 2.2.0 (#659).
 - `logseq_find_blocks` with `property` and a `value` that reads as a number (such as `"1"`), is empty or is blank no longer returns blocks whose text value does not equal it (#837). Text values now match `value` only by equality, as in `logseq_find_pages`; numbers, booleans and multi-value properties match as before.
 
 ## [2.5.0] - 2026-12-23

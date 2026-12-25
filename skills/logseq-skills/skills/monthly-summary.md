@@ -95,7 +95,7 @@ Read in pages. While either call has `hasMore: true`, call it again with only it
 
 A kept block with `childrenTruncated: true` shows only some of its children; fetch it with `get_block` and `include_children` if they matter. `totals` (`{ blocks, days }`) is range-wide: what the whole range held before the cut, not what one block lost.
 
-Keep three things from the month-shape call's first readable page `summary` for Step 6 (a call that came back saved isn't readable; its repeat at the lower cap is the first page): `totalDays`, `totalBlocks`, and the first five `topConcepts`. `totalBlocks` counts top-level blocks, so it is lower than `totals.blocks`, which counts nested ones too; Step 6 uses `summary.totalBlocks`. They are the roll-up the page records, and the gate checks for them. If you skipped the month-shape call, make it now: the spot-check call alone doesn't cover the month.
+Keep three things from the month-shape call's first readable page `summary` for Step 6 (a call that came back saved isn't readable; its repeat at the lower cap is the first page): `totalDays`, `totalBlocks`, and the first five `topConcepts`. `totalBlocks` counts every block, nested ones too, though `totals.blocks` on this call counts top-level ones; Step 6 uses `summary.totalBlocks`. They are the roll-up the page records, and the gate checks for them. If you skipped the month-shape call, make it now: the spot-check call alone doesn't cover the month.
 
 ### Step 4: Diff Against Prior Months
 
