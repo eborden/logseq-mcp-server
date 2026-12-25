@@ -221,3 +221,55 @@ describe('check-terseness.sh source line (#185)', () => {
     expect(r.out).toContain('em-dashes present');
   });
 });
+
+describe('check-terseness.sh yearly budget (#851)', () => {
+  const SOURCE = 'summary-source:: explore_timeline 20250101-20251231; days 230; blocks 4100; top Project Atlas 210/140';
+
+  /** A yearly page with `items` signals of `words` words each. */
+  const yearly = (items: number, words: number, source = SOURCE) =>
+    page('tags:: [[Yearly Summary]], [[Monthly 2025-01]]', source, '- **Year**: A made-up year.').replace(
+      /- ## Signals\n[\s\S]*?- ## Unresolved/,
+      `- ## Signals\n${`\t- ${Array(words).fill('word').join(' ')}\n`.repeat(items)}- ## Unresolved`,
+    );
+
+  it('passes a yearly page that is over the monthly budget and within its own', () => {
+    const r = run('Yearly 2025.md', yearly(12, 18));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('[yearly budget]');
+    expect(r.out).toContain('signal words: 216 / 250');
+    expect(run('Monthly 2025-01.md', yearly(12, 18, MONTHLY_SOURCE)).code).toBe(1);
+  });
+
+  it.each([
+    ['too many words in all', 14, 18, 'over the word budget by 2'],
+    ['too many signals', 16, 12, 'FAIL: 16 signals'],
+    ['one signal over 22 words', 1, 23, '!!'],
+  ])('fails a yearly page with %s', (_label, items, words, message) => {
+    const r = run('Yearly 2025.md', yearly(items, words));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(message);
+  });
+
+  it('warns, without failing, between the item target and the maximum', () => {
+    const r = run('Yearly 2025.md', yearly(15, 12));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('over the target of 12');
+  });
+
+  it.each(['20240101-20251231', '20250101-20260101'])('fails a source range %s that is not inside the year', range => {
+    const r = run('Yearly 2025.md', yearly(2, 5, `summary-source:: explore_timeline ${range}; days 5; blocks 20; top none`));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('not inside the year 2025');
+  });
+
+  it('takes the yearly budget from --yearly, or from the gist label of another filename', () => {
+    expect(run('draft.md', yearly(12, 18)).out).toContain('[yearly budget]');
+    expect(run('Weekly 2025-01-06.md', yearly(2, 5), '--yearly').out).toContain('[yearly budget]');
+  });
+
+  it('counts the sentences of a yearly gist', () => {
+    const r = run('Yearly 2025.md', yearly(2, 5).replace('- **Year**: A made-up year.', '- **Year**: One. Two. Three.'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('gist is 3 sentences');
+  });
+});

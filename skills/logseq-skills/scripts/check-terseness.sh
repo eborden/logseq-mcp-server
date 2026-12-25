@@ -2,14 +2,15 @@
 # Validate a LogSeq summary against the terseness budget.
 # Usage: check-terseness.sh "<graph>/pages/Weekly YYYY-MM-DD.md"
 #        check-terseness.sh "<graph>/pages/Monthly YYYY-MM.md"
+#        check-terseness.sh "<graph>/pages/Yearly YYYY.md"
 #        check-terseness.sh --monthly <path>     # force granularity
 #
 # Budget (see references/summary-compression.md):
-#                       weekly            monthly
-#   words per signal    10-15, 20 max     12-18, 22 max
-#   total signal words  150               200
-#   signal items        12 target, 14 max 10 target, 12 max
-#   em-dashes           0                 0
+#                       weekly            monthly            yearly
+#   words per signal    10-15, 20 max     12-18, 22 max      12-18, 22 max
+#   total signal words  150               200                250
+#   signal items        12 target, 14 max 10 target, 12 max  12 target, 15 max
+#   em-dashes           0                 0                  0
 # Two-sentence bullets are flagged for review, not auto-failed.
 #
 # Source line (read-only, no graph access): the page must carry a `summary-source::` property that records
@@ -18,10 +19,10 @@
 # (days and blocks from summary.totalDays and summary.totalBlocks; top from the first five of
 # summary.topConcepts as "name count/days" separated by " | ", or "top none" when the query returned no
 # topConcepts). A page with no such line was not built from the query, and fails. The range must lie inside
-# the page's week (Monday to Sunday) or month. `summary-source:: files; <error>` is the fallback after a tool
+# the page's week (Monday to Sunday), month or year. `summary-source:: files; <error>` is the fallback after a tool
 # call failed; it needs a reason and fails too unless --allow-files is given.
 #
-# Usage: check-terseness.sh [--weekly|--monthly] [--allow-files] <path to summary .md>
+# Usage: check-terseness.sh [--weekly|--monthly|--yearly] [--allow-files] <path to summary .md>
 
 set -uo pipefail
 
@@ -32,6 +33,7 @@ while (( $# )); do
   case "$1" in
     --weekly)      GRAN=weekly ;;
     --monthly)     GRAN=monthly ;;
+    --yearly)      GRAN=yearly ;;
     --allow-files) ALLOW_FILES=1 ;;
     *)             FILE="$1" ;;
   esac
@@ -39,7 +41,7 @@ while (( $# )); do
 done
 
 if [[ -z "$FILE" || ! -f "$FILE" ]]; then
-  echo "usage: $(basename "$0") [--weekly|--monthly] [--allow-files] <path to summary .md>" >&2
+  echo "usage: $(basename "$0") [--weekly|--monthly|--yearly] [--allow-files] <path to summary .md>" >&2
   exit 2
 fi
 
@@ -49,9 +51,12 @@ if [[ -z "$GRAN" ]]; then
   shopt -s nocasematch
   if   [[ "$base" == Monthly* ]]; then GRAN=monthly
   elif [[ "$base" == Weekly*  ]]; then GRAN=weekly
+  elif [[ "$base" == Yearly*  ]]; then GRAN=yearly
   else
     # fall back to the gist label inside the file
-    if grep -qE '^- \*\*Month\*\*:' "$FILE"; then GRAN=monthly; else GRAN=weekly; fi
+    if grep -qE '^- \*\*Month\*\*:' "$FILE"; then GRAN=monthly
+    elif grep -qE '^- \*\*Year\*\*:' "$FILE"; then GRAN=yearly
+    else GRAN=weekly; fi
   fi
   shopt -u nocasematch
 fi
@@ -59,6 +64,9 @@ fi
 if [[ "$GRAN" == monthly ]]; then
   TARGET_WORDS_PER_SIGNAL=18; MAX_WORDS_PER_SIGNAL=22
   MAX_TOTAL_WORDS=200; TARGET_ITEMS=10; HARD_MAX_ITEMS=12
+elif [[ "$GRAN" == yearly ]]; then
+  TARGET_WORDS_PER_SIGNAL=18; MAX_WORDS_PER_SIGNAL=22
+  MAX_TOTAL_WORDS=250; TARGET_ITEMS=12; HARD_MAX_ITEMS=15
 else
   TARGET_WORDS_PER_SIGNAL=15; MAX_WORDS_PER_SIGNAL=20
   MAX_TOTAL_WORDS=150; TARGET_ITEMS=12; HARD_MAX_ITEMS=14
@@ -115,7 +123,7 @@ if grep -q '—' "$FILE"; then
   fail=1
 fi
 
-gist=$(grep -m1 -E '^- \*\*(Week|Month)\*\*:' "$FILE" || true)
+gist=$(grep -m1 -E '^- \*\*(Week|Month|Year)\*\*:' "$FILE" || true)
 if [[ -n "$gist" ]]; then
   sentences=$(printf '%s' "$gist" | grep -Eo '[.!?]( |$)' | wc -l | tr -d ' ')
   (( sentences > 2 )) && { echo "FAIL: gist is $sentences sentences, max 2"; fail=1; }
@@ -196,6 +204,9 @@ elif [[ "$source_line" =~ $source_re ]]; then
   elif [[ "$base" =~ ^Monthly\ ([0-9]{4})-([0-9]{2})$ ]]; then
     want="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
     [[ "${src_start:0:6}" == "$want" && "${src_end:0:6}" == "$want" ]] || { echo "FAIL: source range $src_start-$src_end is not inside the month $want"; fail=1; }
+  elif [[ "$base" =~ ^Yearly\ ([0-9]{4})$ ]]; then
+    want="${BASH_REMATCH[1]}"
+    [[ "${src_start:0:4}" == "$want" && "${src_end:0:4}" == "$want" ]] || { echo "FAIL: source range $src_start-$src_end is not inside the year $want"; fail=1; }
   fi
 else
   echo "FAIL: malformed summary-source line. Expected 'summary-source:: explore_timeline YYYYMMDD-YYYYMMDD; days N; blocks N; top none' or 'top Name 12/4 | Name 9/2'. $src_hint"
