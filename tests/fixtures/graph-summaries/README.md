@@ -583,7 +583,9 @@ page and that November's differs from its journals.
 
 **What did not work.** The sub-skill says not to read the year's blocks in one sweep, and the truth pass says a
 year is too much to read whole. Every run did it anyway. Here the year is 128 blocks and fits; a real year does
-not, and no run shows what happens then.
+not, and no run shows what happens then. So the two methods a real year depends on were not observed either: each
+run after made one `logseq_find_blocks` search besides the open-item ones, checking its claims against the whole-year
+read and not claim by claim as Step 3 says, and no truth pass took the sub-skill's way of checking a yearly page.
 
 **Worse.** The pages after are longer, both over the item target, and the truth pass flagged more joined lines
 (4 over the two runs, against 1). Two runs on each text cannot tell that from chance.
@@ -592,6 +594,33 @@ The yearly budget was set from the "before" pages (10 and 11 signals under the m
 milestones each named as left off) and was not tuned after. The word limit did not come close to binding.
 
 Not measured: updating an existing yearly page, so also keeping a line a user wrote; a previous `Yearly` page to
-compare with; a year still in progress; a year too big to read; a check of a yearly page asked for on its own; a
-monthly page with no `summary-source::` line; and any model but `claude-sonnet-5-6`. Weekly and monthly runs were
+compare with; a year still in progress; a year too big to read; a month or day left unread; a check of a yearly
+page asked for on its own; a monthly page with no counts; and any model but `claude-sonnet-5-6`. Weekly and monthly runs were
 not repeated after the edits to the shared reference and the truth pass.
+
+### After review
+
+Review found that nothing said to report a month or day left unread, and that the reading rule did not bind a call.
+The rule is now about the call (no content call spans more than one month, and one is made only for a month Step 2
+sends the run to or the days around a Step 3 hit), and the sub-skill says to name every month or day it was to read
+and didn't. Also changed: an existing page keeps its signals (not every line), a monthly page with no counts is
+used and said to be uncompared, and the truth pass reads the days around each search hit. 2 runs of `yearly` on
+this text, same model and harness, run on 2026-12-25, about $1.18.
+
+| Each of the 2 runs | After review |
+|---|---|
+| Y1 to Y7 failed, or a milestone neither on the page nor named | none, none |
+| Content calls in the main session | November, December and once a range inside March; November, December |
+| `logseq_find_blocks` searches besides the open-item ones | 9, 9 |
+| Truth pass subagent: content calls | all 12 months, one each; all 12 months, one each |
+| Truth pass subagent: searches | 0, 0 |
+| Signals on the page | 13, 14 |
+| Words in Signals | 170, 167 |
+| Lines the truth pass flagged `merged-items` | 0, 2 |
+| Cost | $0.64, $0.53 |
+
+The main session kept the reading rule in both runs. **The truth pass did not.** It kept each call to one month and
+still read all twelve, with no search, so its way of checking a yearly page has not been seen to work. Both runs
+were over the item target again. Neither left a month or day unread, so the line that says to name one was not
+exercised.
+
