@@ -69,6 +69,11 @@ function fakeUname(os: string, arch: string) {
   writeExecutable(join(fakeBin, 'uname'), `#!/bin/sh\ncase "$1" in -s) echo '${os}';; -m) echo '${arch}';; *) echo '${os}';; esac\n`);
 }
 
+/** A `sysctl` that says whether the hardware is Apple silicon: `1` there, no such name on an Intel Mac. */
+function fakeSysctl(appleSilicon: boolean) {
+  writeExecutable(join(fakeBin, 'sysctl'), appleSilicon ? `#!/bin/sh\n[ "$*" = '-n hw.optional.arm64' ] && echo 1\n` : `#!/bin/sh\necho "sysctl: unknown oid '$2'" >&2\nexit 1\n`);
+}
+
 /** A release directory for `target` with the four files and a matching SHA256SUMS. `tamper` changes a file after it was summed. */
 function makeRelease(name: string, options: { target?: string; omit?: string[]; tamper?: Record<string, string>; sums?: (files: Record<string, string>) => string; binary?: string } = {}): Release {
   const target = options.target ?? TARGET;
@@ -212,7 +217,6 @@ describe('a download that checks out', () => {
 
   it.each([
     ['Darwin', 'arm64', 'aarch64-apple-darwin'],
-    ['Darwin', 'x86_64', 'x86_64-apple-darwin'],
     ['Linux', 'x86_64', 'x86_64-unknown-linux-musl'],
   ])('maps %s %s to %s', async (os, arch, target) => {
     fakeUname(os, arch);
@@ -221,6 +225,17 @@ describe('a download that checks out', () => {
     expect(result.stderr).toBe('');
     expect(result.stdout).toContain(STUB_OUTPUT);
     expect(existsSync(join(cacheDir(), `${NAME}-${VERSION}-${target}`))).toBe(true);
+  });
+
+  // Rosetta: whatever started the launcher is an Intel build, so `uname -m` says x86_64 on an Apple silicon Mac.
+  it('takes the arm64 binary on an Apple silicon Mac that says x86_64', async () => {
+    fakeUname('Darwin', 'x86_64');
+    fakeSysctl(true);
+    const release = makeRelease('release', { target: 'aarch64-apple-darwin' });
+    const result = await run({ LOGSEQ_MCP_RELEASE_BASE_URL: fileUrl(release.dir) });
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain(STUB_OUTPUT);
+    expect(existsSync(join(cacheDir(), `${NAME}-${VERSION}-aarch64-apple-darwin`))).toBe(true);
   });
 
   it('puts the cache under ~/Library/Caches on macOS and ~/.cache elsewhere when XDG_CACHE_HOME is not set', async () => {
@@ -520,6 +535,47 @@ describe('refusals', () => {
     } finally {
       chmodSync(cacheDir(), 0o755);
     }
+  });
+});
+
+// ADR-0045: the releases carry no Intel macOS binary, so the launcher says so and never asks for one.
+describe('an Intel Mac', () => {
+  const REFUSAL = [
+    "logseq-mcp-server: there is no prebuilt binary for Intel Macs. Build the server from a clone with 'cargo build --release --locked'",
+    'logseq-mcp-server: and set LOGSEQ_MCP_BINARY to the absolute path of target/release/logseq-mcp-server.',
+    '',
+  ].join('\n');
+
+  beforeEach(() => {
+    fakeUname('Darwin', 'x86_64');
+    fakeSysctl(false);
+  });
+
+  it('says there is no prebuilt binary and how to build one, and tries no download', async () => {
+    const log = join(scratch, 'curl.log');
+    writeExecutable(join(fakeBin, 'curl'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 6\n`);
+    const result = await run({});
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe(REFUSAL);
+    expect(existsSync(log)).toBe(false);
+    expect(existsSync(cacheRoot)).toBe(false);
+  });
+
+  it('refuses when there is no sysctl to ask either', async () => {
+    writeExecutable(join(fakeBin, 'sysctl'), '#!/bin/sh\nexit 127\n');
+    const result = await run({});
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe(REFUSAL);
+  });
+
+  it('runs a binary built from a clone through LOGSEQ_MCP_BINARY, as the message says', async () => {
+    const binary = join(scratch, 'my-server');
+    writeExecutable(binary, STUB_BINARY);
+    const result = await run({ LOGSEQ_MCP_BINARY: binary });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain(STUB_OUTPUT);
   });
 });
 
