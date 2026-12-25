@@ -121,7 +121,7 @@ Call `logseq_find_blocks` with `text` set to the marker (`"TODO "`, then `"DOING
 
 This call reads marker state only. It doesn't replace the Step 3 queries: it can't tell you what the month held, and it shows nothing of a day that has no open item.
 
-Carry forward only genuinely open items. An existing page for a month that has ended is different: keep the entries it already lists, whatever their markers say now (reference, "Unresolved Items"). Apply the expired-text check from the reference with extra care at this altitude — a TODO carrying a deadline in its own words has usually come due within a month.
+Carry forward only genuinely open items. On an existing page for a month that has ended, keep the entries already under `## Unresolved`, whatever their markers say now (reference, "Unresolved Items"). Only that section is kept this way: an update treats the rest of the page as usual. Apply the expired-text check from the reference with extra care at this altitude — a TODO carrying a deadline in its own words has usually come due within a month.
 
 ### Step 6: Write and Verify the Page
 
