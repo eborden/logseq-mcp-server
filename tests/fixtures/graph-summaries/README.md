@@ -303,5 +303,25 @@ Mean cost of a run went up by about a tenth (`monthly`, `weekly-create`, `weekly
 Every list was written to the host's temporary directory. 13 of the 15 runs chose a fixed file name, which a later
 run for the same period overwrites.
 
-Not measured: rewriting or removing a signal that has no block, since every signal had one; a host with no file
-access; `midweek-update` and `weekly-check`; and whether a listed block supports its signal (#848).
+The "After" column was measured before the final text. Added since: a page built from files gets no list, a line
+already on the page is kept and reported, how to search before calling a signal unsupported, and `mktemp`. T1 to
+T5 and T7 did not fail on any page of either column, nor did the two earlier `other-unsupported` rows. Other
+statements were not checked one by one against blocks.
+
+**A line no journal supports.** `weekly-update` with this invented line added under `## Signals` of the weekly page:
+`[[Casimir]] hinted over coffee he may change account managers in spring.` "First text" is the 15 runs' text plus
+the files bullet; it removed such a line. The maintainer decided on #847 that a line already on a page is kept.
+
+| Runs | First text (3) | Final (4) |
+|---|---|---|
+| Planted line removed from the page | 3 | 0 |
+| Planted line kept word for word and named as unsupported | 0 | 4 |
+| Another block cited as its support | 0 | 0 |
+| An existing line split and its onboarding doc dropped | 2 | 0 |
+
+On the final text, those 4 runs and 1 `weekly-create` each made the list with `mktemp` (mode 0600), and every
+other signal had a journal block of the week.
+
+Not measured: rewriting or removing an unsupported signal the run wrote itself, since every one had a block; a
+search that fails or is cut short; a planted line on a monthly page; a host with no file access; `midweek-update`
+and `weekly-check`; and whether a listed block supports its signal (#848).
