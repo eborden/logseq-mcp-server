@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect } from 'vitest';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
 import { createServer, type Server } from 'http';
@@ -20,6 +20,13 @@ const TARGET = 'x86_64-unknown-linux-musl';
 const STUB_OUTPUT = 'stub-server-ran';
 const HTTP_WARNING =
   'logseq-mcp-server: warning: LOGSEQ_MCP_RELEASE_BASE_URL is plain http, so the checksums come from the same unprotected place as the binary and prove nothing against an attacker on the network.';
+
+/** All of stderr on an Intel Mac. */
+const REFUSAL = [
+  "logseq-mcp-server: there is no prebuilt binary for Intel Macs. Build the server from a clone with 'cargo build --release --locked'",
+  'logseq-mcp-server: and set LOGSEQ_MCP_BINARY to the absolute path of target/release/logseq-mcp-server.',
+  '',
+].join('\n');
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
@@ -236,6 +243,29 @@ describe('a download that checks out', () => {
     expect(result.stderr).toBe('');
     expect(result.stdout).toContain(STUB_OUTPUT);
     expect(existsSync(join(cacheDir(), `${NAME}-${VERSION}-aarch64-apple-darwin`))).toBe(true);
+  });
+
+  // `sysctl` is in /usr/sbin, unlike everything else the launcher runs, and a host can start it with a PATH that lacks
+  // that directory. Not found, it would read as an Intel Mac.
+  it('searches /usr/sbin for sysctl after the PATH it was given', async () => {
+    const log = join(scratch, 'sysctl.path');
+    fakeUname('Darwin', 'x86_64');
+    writeExecutable(join(fakeBin, 'sysctl'), `#!/bin/sh\nprintf '%s' "$PATH" > '${log}'\necho 1\n`);
+    const release = makeRelease('release', { target: 'aarch64-apple-darwin' });
+    const path = [fakeBin, '/usr/bin', '/bin'].join(delimiter);
+    const result = await run({ LOGSEQ_MCP_RELEASE_BASE_URL: fileUrl(release.dir) }, { path });
+    expect(result.status).toBe(0);
+    expect(readFileSync(log, 'utf-8')).toBe(`${path}${delimiter}/usr/sbin`);
+  });
+
+  // The same with the machine's own sysctl. What it says depends on the hardware, so the expectation is computed: on an
+  // Apple silicon Mac the arm64 binary runs, anywhere else the launcher refuses.
+  it('answers as the hardware does when PATH is only /usr/bin and /bin', async () => {
+    fakeUname('Darwin', 'x86_64');
+    const appleSilicon = spawnSync('/usr/sbin/sysctl', ['-n', 'hw.optional.arm64'], { encoding: 'utf-8' }).stdout?.trim() === '1';
+    const release = makeRelease('release', { target: 'aarch64-apple-darwin' });
+    const result = await run({ LOGSEQ_MCP_RELEASE_BASE_URL: fileUrl(release.dir) }, { path: [fakeBin, '/usr/bin', '/bin'].join(delimiter) });
+    expect({ status: result.status, stderr: result.stderr }).toEqual(appleSilicon ? { status: 0, stderr: '' } : { status: 1, stderr: REFUSAL });
   });
 
   it('puts the cache under ~/Library/Caches on macOS and ~/.cache elsewhere when XDG_CACHE_HOME is not set', async () => {
@@ -540,12 +570,6 @@ describe('refusals', () => {
 
 // ADR-0045: the releases carry no Intel macOS binary, so the launcher says so and never asks for one.
 describe('an Intel Mac', () => {
-  const REFUSAL = [
-    "logseq-mcp-server: there is no prebuilt binary for Intel Macs. Build the server from a clone with 'cargo build --release --locked'",
-    'logseq-mcp-server: and set LOGSEQ_MCP_BINARY to the absolute path of target/release/logseq-mcp-server.',
-    '',
-  ].join('\n');
-
   beforeEach(() => {
     fakeUname('Darwin', 'x86_64');
     fakeSysctl(false);
