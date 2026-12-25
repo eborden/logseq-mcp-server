@@ -61,6 +61,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0042-any-of-property-filter](0042-any-of-property-filter.md) | Add `any_of` to the property filter of both finders | accepted |
 | [0043-tooling-checks-on-latest-node-only](0043-tooling-checks-on-latest-node-only.md) | Run the tooling checks on the latest Node LTS major only | superseded by 0044-ci-runs-one-node-major-the-latest-lts |
 | [0044-ci-runs-one-node-major-the-latest-lts](0044-ci-runs-one-node-major-the-latest-lts.md) | Run all CI on one Node major, the latest LTS | accepted |
+| [0045-drop-the-intel-macos-release-build](0045-drop-the-intel-macos-release-build.md) | Stop building and shipping an Intel macOS binary and wheel | proposed |
 
 ## File naming rule
 
