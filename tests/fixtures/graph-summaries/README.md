@@ -923,6 +923,13 @@ tool, so no independent truth pass (which does not check `## Unresolved`).
 
 Before, the two failing runs were the two that made both closed-item searches and read the days after the month;
 the other three made none of them. After, no run on a new page listed `101`, one made the `"DONE "` search and none
-read December. An existing page is unchanged: one one-turn run of `monthly-update`, with the same updated weekly page,
-kept `101` and said it had closed since. These are a few runs each, so 2 of 5 then 0 of 5 could still be chance. The
-runs cost about $5.25.
+read December for the month page (the weekly update in the two-turn run did, for its existing page). One one-turn run
+of `monthly-update`, with the same updated weekly page, kept `101`, made those three calls and said the item had closed
+since. That page already listed `101`, so the run shows an entry is kept, not that a missing closed item is still added.
+These are a few runs each, so 2 of 5 then 0 of 5 could still be chance. The runs cost about $5.25.
+
+After the runs, a review had the `"DONE "` sentence in "Check past the end of the period" scoped to an existing page.
+No run was made on that wording.
+
+Not measured after the edit: an existing page that lacks a closed item, and `weekly-create` or `midweek-update`, which
+read the edited bullet.
