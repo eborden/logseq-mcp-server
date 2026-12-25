@@ -13,6 +13,9 @@ const graph = join(root, 'tests', 'fixtures', 'graph-summaries', 'graph');
 const monthlyToUpdate = join(root, 'tests', 'fixtures', 'graph-summaries', 'update-pages', 'Monthly 2025-11.md');
 // Also outside graph/: journals and a mid-week page that only midweek-update lays over its staged graph (#846).
 const midweek = join(root, 'tests', 'fixtures', 'graph-summaries', 'midweek');
+// Also outside graph/: the pages with planted errors that the truth pass is measured on (#848).
+const validate = join(root, 'tests', 'fixtures', 'graph-summaries', 'validate');
+const expectedFacts = join(root, 'tests', 'fixtures', 'graph-summaries', 'expected-facts.md');
 const gate = join(root, 'skills', 'logseq-skills', 'scripts', 'check-terseness.sh');
 
 const read = (path: string) => readFileSync(join(graph, path), 'utf-8');
@@ -152,5 +155,56 @@ describe('summary fixture graph', () => {
     expect(midweekJournal('2025_11_27.md')).toContain('Ordered the spare handheld chargers');
     expect(midweekJournal('2025_12_01.md')).toContain('Booked a forklift for the Saltmarsh recount');
     expect(journals.filter(name => /rota/i.test(midweekJournal(name)))).toEqual(['2025_11_24.md']);
+  });
+
+  const validatePages = [
+    ['Weekly 2025-11-24.md', 'W'],
+    ['Monthly 2025-11.md', 'M'],
+  ];
+  const validatePage = (name: string) => readFileSync(join(validate, 'pages', name), 'utf-8');
+  const signalsOf = (page: string) =>
+    page.split('- ## Signals\n')[1].split('- ## Unresolved')[0].split('\n').filter(line => line.startsWith('\t- '));
+  /** The verdict rows of expected-facts.md: id, the words the line holds, and what a check must call it. */
+  const verdicts = (prefix: string) =>
+    [...readFileSync(expectedFacts, 'utf-8').matchAll(/^\| ([WM]\d+) \| (.+?) \| ([a-z-]+) \|/gm)]
+      .filter(row => row[1].startsWith(prefix))
+      .map(row => ({ id: row[1], words: row[2], verdict: row[3] }));
+  const overlayJournals = readdirSync(join(validate, 'journals')).sort();
+  const validateJournal = (name: string) =>
+    overlayJournals.includes(name) ? readFileSync(join(validate, 'journals', name), 'utf-8') : read(`journals/${name}`);
+
+  it.each(validatePages)('gives every signal of the planted %s one verdict, under every pattern', (name, prefix) => {
+    const lines = signalsOf(validatePage(name));
+    const rows = verdicts(prefix);
+    expect(lines).toHaveLength(rows.length);
+    for (const row of rows) expect(lines.filter(line => line.includes(row.words)), row.id).toHaveLength(1);
+    for (const line of lines) expect(rows.filter(row => line.includes(row.words)), line).toHaveLength(1);
+    expect([...new Set(rows.map(row => row.verdict))].sort()).toEqual(
+      ['invented-link', 'merged-items', 'plan-as-done', 'stated-as-fact', 'true', 'unsupported'],
+    );
+    expect(() => execFileSync('bash', [gate, join(validate, 'pages', name)], { stdio: 'pipe' })).not.toThrow();
+  });
+
+  it('only adds lines to the journals the planted pages are checked against', () => {
+    for (const name of overlayJournals) {
+      const added = validateJournal(name).split('\n');
+      let at = 0;
+      for (const line of read(`journals/${name}`).trimEnd().split('\n')) {
+        at = added.indexOf(line, at) + 1;
+        expect(at, `${name}: ${line}`).toBeGreaterThan(0);
+      }
+    }
+    expect(validateJournal('2025_11_27.md')).toContain('I have not checked');
+  });
+
+  // A source list is built from these on the running instance, so each must name one block and one line.
+  it('names one journal block for each entry of the planted source list, and one line of the page', () => {
+    const spec = JSON.parse(readFileSync(join(validate, 'sources.json'), 'utf-8')) as Record<string, [string, string[]][]>;
+    const blocks = journals.flatMap(name => validateJournal(name).split('\n').filter(line => /^\t*- /.test(line)));
+    expect(Object.keys(spec)).toEqual(['Monthly 2025-11.md']);
+    for (const [line, sources] of spec['Monthly 2025-11.md']) {
+      expect(signalsOf(validatePage('Monthly 2025-11.md')).filter(signal => signal.includes(line)), line).toHaveLength(1);
+      for (const source of sources) expect(blocks.filter(block => block.includes(source)), source).toHaveLength(1);
+    }
   });
 });
