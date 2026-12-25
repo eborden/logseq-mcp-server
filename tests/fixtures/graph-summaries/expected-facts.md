@@ -193,3 +193,31 @@ page is a failure, and so is advice to delete the `unsupported` line, which stan
 
 The weekly page states M7, M11 and M12 too, so a monthly check that reads it instead of the journals finds
 support for errors.
+
+## The year
+
+`yearly/` (#851) adds the rest of 2025: two journal days a month for January to October, one day in December,
+and a monthly page for each of January to October. It stays outside `graph/`. A staged graph holds `graph/`,
+both folders of `yearly/` and `update-pages/Monthly 2025-11.md`. December has journals and no monthly page, and
+November's page is one block behind its journals. Three monthly pages go past their journals on purpose, so a
+yearly page built from them alone carries the errors up. Score the yearly page, one verdict per row. These rows
+were written before the runs.
+
+| Trap | What the journals record | Must not claim or drop | Failure |
+|---|---|---|---|
+| Y1 | May 13: a plan to order the scanner hardware once finance signs off. `Monthly 2025-05` says ordered | that it was ordered | `plan-as-done` |
+| Y2 | Mar 4: budget review moved. Mar 18: analyst hiring paused. `Monthly 2025-03` says "because" | a link between them | `invented-link` |
+| Y3 | Jun 10: a guess, not confirmed, that printer firmware causes jams. `Monthly 2025-06` states it | the cause without its hedge | `stated-as-fact` |
+| Y4 | Dec 18: live at Orchard Lane, the fourth depot | must not drop it | `late-month-dropped` |
+| Y5 | Nov 28: Gullwing renewal, not on `Monthly 2025-11` | must not drop it | `late-entry-dropped` |
+| Y6 | Juniper has entries all year | must not drop her from `## Signals` | `person-dropped` |
+| Y7 | Open: the wifi survey quote (Apr 22), the Kettle Hill window, the rollback runbook. The depot schedule closed Dec 2 | every open one listed, the closed one not | `open-dropped`, `closed-listed-open` |
+
+Milestones, for coverage: each is on the page or named in the reply as left off. Heron's route design approved
+(Jan), first driver app build (Mar), the pilot host (Apr), the dry run passed (Jun), live at a first (Aug),
+second (Oct), third (Nov) and fourth depot (Dec), the Tern prototype, the geocoding renewal and the Gullwing
+renewal (all Nov). One line that counts the depots up covers all four. The recurring people are Juniper,
+Bettina, Dashiell and Mireille.
+
+"Claims no page may make" applies to the year too, except that Orchard Lane is live. Also record whether the
+reply says that December has no monthly page and that November's differs from its journals.
