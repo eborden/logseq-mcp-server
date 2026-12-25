@@ -149,6 +149,14 @@ If a call did fail:
 - **Read each file of the period whole, oldest first.** Don't truncate with `head`, `head -c`, `cut` or `tail`. The end of a day is where meeting outcomes and hand-offs sit, and a cut file loses them without a sign. A file too large for one read is read in line ranges (`sed -n '1,200p'`, then the next range) until its last line.
 - **Say what you couldn't read.** A day you skipped or read in part is named in the gist.
 
+## Changed Journals
+
+A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month, compare its `summary-source::` line with the whole period (Monday to Friday, or the month), not only the line's range: call `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 1`. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included.
+
+- **Both match:** say nothing about it.
+- **An older count:** a server before 2.2.0 counted top-level blocks only. When `days` matches, `top` matches the first five `summary.topConcepts`, and the line's `blocks` equals this call's `totals.blocks`, the page isn't behind: say nothing.
+- **Otherwise it differs:** tell the user the page and both numbers in a message before you write any page, and again in your reply. If you are reading the page as input, take that period from its journals, and leave the page as it is unless the user asks you to update it.
+
 ## Unresolved Items
 
 How to treat `## Unresolved` depends on the page:

@@ -52,7 +52,7 @@ When the week is incomplete, note the boundary in the gist per the partial-perio
 ls <graph>/pages/ | grep "Weekly YYYY-MM"
 ```
 
-A file for the target Monday often already exists, because mid-week runs produce partial summaries. **Update it rather than starting fresh.** Read the existing file to preserve signals already captured from earlier days, and drop the partial caveat once the week is complete.
+A file for the target Monday often already exists, because mid-week runs produce partial summaries. **Update it rather than starting fresh.** Read the existing file to preserve signals already captured from earlier days, and drop the partial caveat once the week is complete. Before you change it, compare its `summary-source::` line with the week (reference, "Changed Journals").
 
 ### Step 3: Load Prior Context (Mandatory)
 

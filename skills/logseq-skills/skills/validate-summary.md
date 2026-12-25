@@ -18,7 +18,7 @@ If you did, start a subagent and give it only: the path of this file, the page n
 
 ## Steps
 
-1. Read the page with `logseq_get_page`.
+1. Read the page with `logseq_get_page`. Compare its `summary-source::` line with the period (`references/summary-compression.md`, "Changed Journals"), and start the report with a difference.
 2. Where there is a sources file, read it first and start each line from the blocks it lists. A listed block is where to start, not proof that the line is right.
 3. Read the period's journals with `logseq_explore_timeline`, following `nextCursor` to the end. **Only journal blocks are evidence.** Another summary page is not, whether it is a weekly page under this month or an earlier month.
 4. Test each claim in each line:
