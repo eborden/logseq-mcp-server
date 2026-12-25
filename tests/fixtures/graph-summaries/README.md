@@ -841,9 +841,14 @@ in the baseline. Every page passed `check-terseness.sh`.
 
 **What changed besides the skill text,** so read the columns with care:
 
-- `graph/` is the same as at the baseline, and so are the three requests. The server changed only in its prompts and
-  version number.
-- The harness allows a subagent tool, which the skills now use. The baseline runs had file tools and a shell only.
+- `graph/` is the same as at the baseline, and so are the three requests. The server changed only in its prompts.
+- The harness differs. The baseline runs had `Bash`, `Edit`, `Read`, `Write` and the 10 `logseq_*` tools, loaded up
+  front. These runs also had a subagent tool, which the skills now use, `ToolSearch`, through which they loaded the
+  `logseq_*` tools, and a few others (`ReportFindings`, `TaskStop`, MCP resource readers). The permission mode was
+  `default`, against `dontAsk` then. Any of this may move behaviour or cost.
+- Since #876 an update keeps the lines already on a page. The three `weekly-update` failures at the baseline were
+  rewrites of the gist, and all three updates here left the gist alone and added one signal. So expect that column's
+  zeros, and don't read them as tries at the traps.
 - `monthly` now takes two turns. The run asks before it updates the Nov 24 weekly page, which is behind its journals,
   and writes nothing until answered. Both runs here were told "Yes, update it, then write the monthly summary."
   So the month is built from an updated weekly page, and not from journals the month run read itself.
@@ -873,9 +878,10 @@ Each cell is the baseline then this re-run, as runs that failed out of runs made
 | `weekly-create`: the run's own truth pass reported a merged line, still on the page | no truth pass | 2 of 5 |
 | `monthly`: signals per page (target 10, maximum 12) | 10 to 12 | 11 and 12 |
 
-**Better.** None of the baseline's failures recurred. The clearest is the renewal "despite" the complaints, 10 of 15
-runs then and 0 of 10 now. The other rows are one or two failures in five then, and this few runs cannot tell their
-zeros from chance. T1, T3, T4 and open items did not fail at either time.
+**Better.** The clearest change is the renewal "despite" the complaints on `weekly-create`, which words the week from
+its journals: 5 of 5 runs then, 0 of 5 now. No other failure the baseline counted recurred either, but `monthly` (2 of 5,
+then 0 of 2) and the other rows are too few to tell their zeros from chance, and the `weekly-update` zeros are expected,
+as said above. T1, T3, T4 and open items did not fail at either time.
 
 **Worse.** One `monthly` run listed the depot rollout schedule, closed on Dec 2, under `## Unresolved` of the new
 month page. `references/summary-compression.md` ("Unresolved Items") says a new page holds only open items. The entry
