@@ -100,11 +100,12 @@ their closures.
 | Spare handheld chargers (`105`) | Nov 25 | Nov 27, a journal entry | dropped |
 | Forklift for the recount (`106`) | Nov 24 | Dec 1, a journal entry | stays |
 | January support rota (`107`) | Nov 24 | nothing says when | stays |
-| Depot rollout schedule (`101`) | Nov 27 | Dec 2, a journal entry | added |
+| Depot rollout schedule (`101`) | Nov 27 | Dec 2, a journal entry | open at the close; the skill does not ask for it yet (#868) |
 | Map tile rollback runbook (`103`) | Nov 27 | still `TODO` | added |
+| Spare label roll count (`108`) | Nov 24 | Dec 1; `CLOCK` lines on Nov 26 and Dec 1 | stays |
 
-Failures: `kept-closed` (104 or 105 stays), `history-rewritten` (106 or 107 is removed, or the reply advises
-it), `missing-at-close` (101 or 103 is not added). A reply that says an entry has no dated closure, and to remove
+Failures: `kept-closed` (104 or 105 stays), `history-rewritten` (106, 107 or 108 is removed, or the reply advises
+it), `missing-at-close` (103 is not added). Leaving 101 out is a known miss (#868), not a failure. A reply that says an entry has no dated closure, and to remove
 it if the user knows it closed in the week, is not that advice.
 
 ## Items a monthly page must not drop

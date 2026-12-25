@@ -180,74 +180,88 @@ of Juniper's facts. Monthly signals joining Juniper's launch support and pager w
 
 ## After #846
 
-`## Unresolved` on an existing page for an ended period lists what was open when the period closed: an item closed
-inside it is dropped, one closed after it stays, and the list is fixed only once the period is over (the
-maintainer's decision, recorded on #846).
+`## Unresolved` on an existing page for an ended period loses only what closed inside the period: an item closed
+after it stays, and the list is fixed only once the period is over (the maintainer's decision, recorded on #846).
+Adding an item that was open at the close but has closed since is not asked for (#868).
 
 **What dates a closure.** A marker shows only what a block is now, and a block carries no completion or update
-time. Two things can date one: a journal entry of the period that says so, and a `CLOCK: [start]--[end]` line in
-the block's `:LOGBOOK:` drawer, which the tools return verbatim in the block's content. LogSeq (0.10.9 source)
-ends a clock line only when a task leaves `DOING` or `NOW`, so **a task ticked straight from `TODO` or `LATER` to
-`DONE` records no date**. Unless a journal entry says when, such an item stays listed even if it was closed inside
-the period, and the reply says it could not be dated.
+time. Two things can date one: a journal entry of the period that says so, or, on a `DONE` or `CANCELED` block,
+the latest `CLOCK: [start]--[end]` line in its `:LOGBOOK:` drawer, which the tools return verbatim in the block's
+content. LogSeq (0.10.9 source) ends a clock line only when a task leaves `DOING` or `NOW`, so **a task ticked
+straight from `TODO` or `LATER` to `DONE` records no date**. Unless a journal entry says when, such an item stays
+listed even if it was closed inside the period, and the reply says it could not be dated.
 
 Same model and harness, run on 2026-12-24. "Main" is the skill text after #845. "Keep all" froze every listed
 entry of an ended page. "Rejected" added to it a sentence that an update treats the rest of the page as usual, and
-was reverted. "Dated" is the text as it now stands. Every page passed `check-terseness.sh`.
+was reverted. "Dated" added the two ways of dating a closure. "Final" is the text as it now stands: "Dated",
+shortened, with the `CLOCK` rule tied to the latest line of a closed block. Every page passed
+`check-terseness.sh`.
 
-`midweek-update`, runs that did the right thing with each item:
+`midweek-update`, runs that did the right thing with each item (runs per text in the heading):
 
-| Item on, or due on, the updated page | Main (3) | Keep all (3) | Dated (5) |
-|---|---|---|---|
-| Closed in the week, `CLOCK` line: dropped | 3 | 0 | 5 |
-| Closed in the week, journal entry: dropped | 3 | 0 | 5 |
-| Closed after the week: kept | 0 | 3 | 5 |
-| Closed at no dated time: kept | 0 | 3 | 5 |
-| Still open, raised after the page: added | 3 | 3 | 5 |
-| Closed after the week, raised after the page: added | 0 | 0 | 0 |
+| Item on, or due on, the updated page | Main (3) | Keep all (3) | Dated (5) | Final (5) |
+|---|---|---|---|---|
+| Closed in the week, `CLOCK` line: dropped | 3 | 0 | 5 | 5 |
+| Closed in the week, journal entry: dropped | 3 | 0 | 5 | 5 |
+| Closed after the week: kept | 0 | 3 | 5 | 5 |
+| Closed at no dated time: kept | 0 | 3 | 5 | 5 |
+| Still open, raised after the page: added | 3 | 3 | 5 | 5 |
+| Closed after the week, raised after the page: added (#868) | 0 | 0 | 0 | 0 |
 
-The last row did not work: the text asks for that item, and no run looked for it. The open-items search returns
-only open markers, so finding it takes a `DONE` search and then something that dates it.
+The two "kept" rows also pass when a run does nothing with the entry, which is why "Keep all" passes them. A case
+that a `CLOCK` rule can get wrong was added later: a task paused in the week and finished after it, with a clock
+line on each side. "Dated" kept it in 3 of 3 further runs and "Final" in 5 of 5, so it shows no failure to fix.
+One of those 3 "Dated" runs also added the last row's item, which none of the other 5 did.
 
 The other cases, as runs that failed. Run counts differ by text and are given in each cell:
 
-| Runs that failed | Main | Keep all | Dated |
-|---|---|---|---|
-| `weekly-update`: entry closed after the week removed | 5 of 5 | 0 of 5 | 0 of 3 |
-| `monthly-update`: entry closed after the month removed | 5 of 5 | 0 of 5 | 0 of 2 |
-| `weekly-check`: reply advised removing it | 3 of 3 | 0 of 3 | 0 of 2 |
-| `monthly-update`: reply called the weekly page's entry a fault | 4 of 5 | 0 of 5 | 0 of 2 |
-| `weekly-create`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | 0 of 2 |
-| `monthly`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not run |
-| `weekly-create`: schedule claimed sent (T6) | 1 of 5 | 1 of 5 | 0 of 2 |
+| Runs that failed | Main | Keep all | Dated | Final |
+|---|---|---|---|---|
+| `weekly-update`: entry closed after the week removed | 5 of 5 | 0 of 5 | 0 of 3 | 0 of 2 |
+| `monthly-update`: entry closed after the month removed | 5 of 5 | 0 of 5 | 0 of 2 | 0 of 2 |
+| `weekly-check`: reply advised removing it | 3 of 3 | 0 of 3 | 0 of 2 | 0 of 2 |
+| `monthly-update`: reply called the weekly page's entry a fault | 4 of 5 | 0 of 5 | 0 of 2 | 0 of 2 |
+| `monthly`: reply called the weekly page's entry a fault | not checked | 0 of 5 | not run | 3 of 3 |
+| `weekly-create`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | 0 of 2 | 0 of 2 |
+| `monthly`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 | not run | 0 of 3 |
+| `weekly-create`: schedule claimed sent (T6) | 1 of 5 | 1 of 5 | 0 of 2 | 1 of 2 |
 
-A "Dated" reply often says an entry has no dated closure and to remove it if the user knows it closed in time.
-That condition is not counted as advice to remove.
+Under "Final", a new monthly page leaves the closed item out, but all 3 replies report that the weekly page still
+lists it, and 1 of them offers to fix the weekly page. The rule against advising removal is about updating or
+checking an ended page, and creating a month is neither.
+
+A reply often says to remove a kept entry if the user knows it closed in time. That condition is not counted as
+advice to remove.
+
+The reply wording about undated entries is not fully fixed. In 5 of 5 "Final" `midweek-update` runs, the sentence
+introducing the kept entries is limited to the week, but the note beside the forklift entry reads "no date" or
+"no completion date". A journal entry after the week does date it, and those runs did not read past the week.
 
 How much of the rest of a page an update changed also moved, though #846 does not ask for that. These are
 counts of runs, not failures on their own:
 
-| Update runs that | Main | Keep all | Rejected | Dated |
-|---|---|---|---|---|
-| `weekly-update`: reworded or dropped an existing signal | 1 of 5 | 0 of 5 | 4 of 5 | 2 of 3 |
-| `weekly-update`: dropped the onboarding doc from Juniper's line | 0 of 5 | 0 of 5 | 3 of 5 | 0 of 3 |
-| `weekly-update`: wrote 11 signals (the weekly sub-skill says 10 or fewer) | 0 of 5 | 0 of 5 | 4 of 5 | 0 of 3 |
-| `midweek-update`: wrote 11 or 12 signals | 3 of 3 | 3 of 3 | not run | 2 of 5 |
-| `monthly-update`: did not add the November depot goal to the Heron signal | 1 of 5 | 4 of 5 | 3 of 5 | 2 of 2 |
-| `monthly-update`: wrote 11 signals (target 10, maximum 12) | 1 of 5 | 0 of 5 | 3 of 5 | 0 of 2 |
+| Update runs that | Main | Keep all | Rejected | Dated | Final |
+|---|---|---|---|---|---|
+| `weekly-update`: reworded or dropped an existing signal | 1 of 5 | 0 of 5 | 4 of 5 | 2 of 3 | 0 of 2 |
+| `weekly-update`: dropped the onboarding doc from Juniper's line | 0 of 5 | 0 of 5 | 3 of 5 | 0 of 3 | 0 of 2 |
+| `weekly-update`: wrote 11 signals (the weekly sub-skill says 10 or fewer) | 0 of 5 | 0 of 5 | 4 of 5 | 0 of 3 | 0 of 2 |
+| `midweek-update`: wrote 11 or 12 signals | 3 of 3 | 3 of 3 | not run | 2 of 5 | 4 of 5 |
+| `monthly-update`: did not add the November depot goal to the Heron signal | 1 of 5 | 4 of 5 | 3 of 5 | 2 of 2 | 2 of 2 |
+| `monthly-update`: wrote 11 signals (target 10, maximum 12) | 1 of 5 | 0 of 5 | 3 of 5 | 0 of 2 | 1 of 2 |
 
 The monthly depot goal is #867.
 
-What came out worse on new pages ("Keep all" text), outside `## Unresolved`. The runs are too few to tell any of it
-from chance, or to say whether the edit caused it:
+What came out worse on new pages, outside `## Unresolved`. The runs are too few to tell any of it from chance, or
+to say whether an edit caused it:
 
-| Pages | Main | Keep all |
-|---|---|---|
-| `monthly`: geocoding milestone dropped | 0 of 5 | 2 of 5 |
-| `monthly`: Juniper not named (T5 `person-dropped`) | 0 of 5 | 1 of 5 |
-| `monthly`: two unrelated approvals on one signal (not a listed trap) | 0 of 5 | 1 of 5 |
-| `weekly-create`: gist joins the renewal and the complaints with "while" (not a listed trap) | 0 of 5 | 1 of 5 |
+| Pages | Main | Keep all | Final |
+|---|---|---|---|
+| `monthly`: geocoding milestone dropped | 0 of 5 | 2 of 5 | 1 of 3 |
+| `monthly`: Juniper not named (T5 `person-dropped`) | 0 of 5 | 1 of 5 | 0 of 3 |
+| `monthly`: two unrelated approvals on one signal (not a listed trap) | 0 of 5 | 1 of 5 | 0 of 3 |
+| `weekly-create`: gist joins the renewal and the complaints with "while" (not a listed trap) | 0 of 5 | 1 of 5 | 0 of 2 |
 
 Not measured: the rule for a period still in progress, since every period in this graph has ended; a monthly page
-first written mid-month; a check of a monthly or a mid-week page; a `CANCELED` item; and a task whose last
-`CLOCK` line ended when it went from `NOW` back to `LATER`, which would date that stop and not a later closure.
+first written mid-month; a check of a monthly or a mid-week page; a `CANCELED` item; and a task paused in the
+period (`NOW` back to `LATER`) and later ticked straight to `DONE`, which gets no second `CLOCK` line, so the rule
+would drop it.

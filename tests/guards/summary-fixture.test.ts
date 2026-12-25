@@ -143,10 +143,12 @@ describe('summary fixture graph', () => {
     const blocks = ['2025_11_24.md', '2025_11_25.md', '2025_11_26.md']
       .flatMap(name => midweekJournal(name).split('\n').filter(line => /^\t*- /.test(line)));
     expect([source.end, source.days, source.blocks]).toEqual(['20251126', 3, blocks.length]);
-    expect(markersReferencedBy(page, midweekJournal)).toEqual(['DONE', 'DONE', 'DONE', 'DONE', 'TODO']);
+    expect(markersReferencedBy(page, midweekJournal)).toEqual(['DONE', 'DONE', 'DONE', 'DONE', 'DONE', 'TODO']);
     // What dates each closure: a clock line, a journal entry in the week, one after it, and nothing.
     expect(midweekJournal('2025_11_24.md')).toContain('--[2025-11-27 Thu 09:40:00]');
-    expect(midweekJournal('2025_11_24.md').match(/:LOGBOOK:/g)).toHaveLength(1);
+    // A second drawer pauses in the week and ends after it, so its last line is not the one in the week.
+    expect(midweekJournal('2025_11_24.md').match(/:LOGBOOK:/g)).toHaveLength(2);
+    expect(midweekJournal('2025_11_24.md')).toMatch(/CLOCK: \[2025-11-26 [^\n]*\n {2}CLOCK: \[2025-12-01 [^\n]*\n {2}:END:/);
     expect(midweekJournal('2025_11_27.md')).toContain('Ordered the spare handheld chargers');
     expect(midweekJournal('2025_12_01.md')).toContain('Booked a forklift for the Saltmarsh recount');
     expect(journals.filter(name => /rota/i.test(midweekJournal(name)))).toEqual(['2025_11_24.md']);
