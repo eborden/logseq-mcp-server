@@ -122,4 +122,4 @@ Then run the gate, which also checks the `summary-source::` line:
 
 A page with no `summary-source::` line fails: it was not built from the period query. Don't write the line without having run the query, and don't invent the numbers. If a tool call failed, say so in the gist, write `summary-source:: files; <the error>` and pass `--allow-files` to the gate.
 
-Once the page passes, record each signal's source blocks (reference, "Signal Sources"). Then, for the lines about people, decisions and departures, run the truth pass (`skills/validate-summary.md`) and report its findings.
+Once the page passes, record each signal's source blocks (reference, "Signal Sources"). Then run the truth pass (`skills/validate-summary.md`), which checks every claim on the page against the week's journals, and report its findings. The monthly page is built on this one and doesn't check it again.

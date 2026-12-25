@@ -8,6 +8,42 @@ Cadence-specific concerns — input source, date math, lookback depth, altitude 
 
 Summaries simulate memory consolidation. Filter for salience and abstract aggressively rather than enumerating what happened. A summary that lists every event has done no work — the compression *is* the value.
 
+## Which Level Reads What
+
+Each summary level is built from the one below. Only the weekly level works from journals, and its truth pass checks every claim against them. A monthly or yearly page trusts the pages below it and doesn't check their facts again.
+
+| Level | Built from, and checked against | Journal calls it makes |
+|---|---|---|
+| Weekly | the week's journal blocks | any this file and the sub-skill ask for |
+| Monthly | the month's `Weekly *` pages | counts, and what "Unresolved Items" asks for (the open-item and closed-item searches, a listed block, the seven days after the month) |
+| Yearly | the year's `Monthly *` pages | counts only |
+
+A **counts** call is `logseq_explore_timeline` with `include_content: false` and `max_blocks: 0`: it returns the `summary` and `totals` and no journal text, and its `blocks_truncated` warning is expected.
+
+At monthly and yearly level:
+
+- Where a rule in this file speaks of the period's notes, source, entries or journals, or says to search the period, it means the pages one level down. Make no other call on the journals than the table's, and don't have a subagent make one for you, except to fill a gap. The exception is "Unresolved Items" on a monthly page, which is about task state, not facts: read it as written.
+- Read a page with `logseq_get_page` and `detail` `full`, without `resolve_refs`: a resolved ref is journal text.
+- A page one level down is trusted as it stands. Claim no more than it does, and keep its hedges.
+- If a tool call has failed, the files to fall back on are those pages, not journals.
+
+## Filling Gaps
+
+A monthly or yearly run needs a page for every week or month below it that has journals. Make a counts call for each, page or not (a week is its Monday to Friday). `days` 0 needs no page. A period with `days` above 0 that has ended is a **gap** when its page:
+
+- is missing,
+- says it covers only part of the period (a "through ..." caveat, days "still outstanding"), or
+- is behind its journals ("Changed Journals"). When the difference may only be an older count, it is not a gap: report it and use the page.
+
+A period has ended when its last day is before today by the `date` command, not by what you assume the year is. One still running is not a gap: name it as outstanding. A page that is there, whole and matching its journals is trusted, and for a month you don't look at its weeks.
+
+1. **List every gap first**, the weeks under a missing or behind month included.
+2. **More than six pages to write or update: ask first.** Say how many weekly and monthly pages, and fill nothing until the user answers. If they say no, build from the pages there are and name the gaps.
+3. **A subagent fills each gap** by running the skill for that level: all weeks first, then months, oldest first, at most four at a time. Give it only the path of `SKILL.md`, the sub-skill (`skills/weekly-summary.md` or `skills/monthly-summary.md`), the period, and whether to create or update the page. Don't write a lower page yourself when the host has subagents. It runs the whole sub-skill: gate, signal sources and truth pass. It reports the page, the truth pass findings as given, and what it couldn't read. If it can't start a subagent for the truth pass, it says so, and you start that pass yourself.
+4. **A host without subagents:** run the lower sub-skill yourself, in this session, in the same order.
+5. **A filled page is saved in the graph** like any summary the user asked for. An existing one is updated by "Updating a Page". List each page written or updated in your reply, with its truth pass findings.
+6. **Don't carry up a line a truth pass flagged** as it stands: claim what the proposed rewrite claims, or leave it out, and say so.
+
 ## Salience Filtering
 
 1. **Identify emotional peaks** — what felt surprising, frustrating, or satisfying. These signal what survives compression.
@@ -78,7 +114,7 @@ When over the cap, merge what is connected, then drop the least substantial item
 
 The user can't see what the budget dropped. Before writing the page, list:
 
-- every `**Milestone:**` signal on the lower-level pages, and any milestone the journals add
+- every `**Milestone:**` signal on the lower-level pages
 - the frequently recurring people: those in `summary.topConcepts` whose `days` are a quarter or more of `summary.totalDays` (it is ordered by `count`, and holds projects and companies too), plus any the user names
 
 Once the page passes the gate, check each item against it. Name each one that isn't there in your reply as deliberately left off, and say which people you checked: `topConcepts` holds only linked pages, cut by `count` at `top_concepts_limit`, so it can miss a steady person, or be absent. Never say that no one was left off. Don't force one on, and don't change the page format for it. Never remove a line already on the page to make room for one.
@@ -139,7 +175,7 @@ A format with a slash, as in `EEE, MM/dd/yyyy` above, also has a cost: LogSeq re
 
 ## Reading the Period: Query First, Files Only After a Failure
 
-Build every summary from `logseq_explore_timeline`, after loading the tools and calling `logseq_get_graph` (Step 0 of the sub-skill). A journal file is a fallback for a tool call that has actually failed: you made the call and it returned an error, or the server wouldn't connect. These are not failures: the tool is deferred and needs a search to load, a search took a call, or files looked easier. Load the tool.
+Build a weekly summary from `logseq_explore_timeline`, and a monthly or yearly one from the pages below it ("Which Level Reads What") with the query's roll-up, after loading the tools and calling `logseq_get_graph` (Step 0 of the sub-skill). A journal file is a fallback for a tool call that has actually failed: you made the call and it returned an error, or the server wouldn't connect. These are not failures: the tool is deferred and needs a search to load, a search took a call, or files looked easier. Load the tool.
 
 One read is allowed besides the query: the single `:journal/page-title-format` key in `<graph>/logseq/config.edn`, for the day-link format (see "Journal Day Links"). It is a config file, not a journal, and it can come after the period query. It is not a licence to open `journals/` or `pages/`.
 
@@ -151,10 +187,10 @@ If a call did fail:
 
 ## Changed Journals
 
-A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month or a month's page to build a year, compare its `summary-source::` line with the whole period (the year, the month, or Monday to Friday, or to the line's end date when that is later), not only the line's range: call `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 1`. Read only its `summary` and `totals`, and don't follow its `nextCursor`. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included. A page with no counts (a `files` line, or no line) can't be compared: say so.
+A period can change after its summary is written. Before you update or check a summary, or read a week's page to build a month or a month's page to build a year, compare its `summary-source::` line with the whole period (the year, the month, or Monday to Friday, or to the line's end date when that is later), not only the line's range: make a counts call: `logseq_explore_timeline` with `start_date`, `end_date`, `include_content: false` and `max_blocks: 0`, which returns the `summary` and `totals` and no entries. `summary.totalDays` and `summary.totalBlocks` are the period's `days` and `blocks` now, nested blocks included. A page with no counts (a `files` line, or no line) can't be compared: say so.
 
 - **Both match:** say nothing about it.
-- **Otherwise:** tell the user the page and both numbers in your reply. When `days` and `top` (the first five `summary.topConcepts`) match and the line's `blocks` equals this call's `totals.blocks`, add that it may just be the older count: a server before 2.2.0 counted top-level blocks only, and a child block added since looks the same. If you are reading the page as input, take that period from its journals, and leave the page as it is unless the user asks you to update it.
+- **Otherwise:** tell the user the page and both numbers in your reply. When `days` and `top` (the first five `summary.topConcepts`) match and the line's `blocks` equals this call's `totals.blocks`, add that it may just be the older count: a server before 2.2.0 counted top-level blocks only, and a child block added since looks the same. If you are reading the page as input, it is a gap ("Filling Gaps"), except in that older-count case.
 
 ## Updating a Page
 
@@ -174,14 +210,14 @@ How to treat `## Unresolved` depends on the page:
 - **An existing page for a period that has ended**, whether you are updating it or checking it, including one first written part way through, loses only what closed inside the period. A marker shows what a block is now, not when it changed.
   - **Drop** an entry only when an entry of the period says it was done or dropped, or the block is `DONE` or `CANCELED` and the latest `CLOCK` line in its `:LOGBOOK:` ends inside the period. Read a listed block with `logseq_get_block` if the period query did not return it.
   - **Keep** every other entry. `DONE` by itself, or the journal day the block sits on, dates nothing. Don't remove such an entry, and don't advise removing it.
-  - **Add** an open item the page misses. A weekly or monthly page also gets an item it misses that was open when the period closed and closed since. A yearly page doesn't: it gets open items only, with no `"DONE "` search.
+  - **Add** an open item the page misses. A weekly or monthly page also gets an item it misses that was open when the period closed and closed since. A yearly page runs no search and opens no block: it keeps its entries and adds those of the monthly pages' `## Unresolved`, and says they were not re-checked.
     - Search `"DONE "`, then `"CANCELED "`, with `start_date` and `end_date` the period's first and last days. Keep hits by `marker` and follow `nextCursor` while `hasMore` is true. If you stop, say which days weren't checked.
     - Add a hit only when nothing in the period closed it (the Drop test above), and either its latest `CLOCK` line ends after the period or a later entry says it was done or dropped.
     - Read the later entries with one `logseq_explore_timeline` call over the seven days after the period, first page only. Always say in your reply that you looked at only those seven days. When the result has `hasMore: true` or a warning, name the days not read.
   - **Say** in your reply which closed entries you kept because nothing in the period dates them.
 - **An existing page for a period still in progress** treats its own list as candidates too: verify each marker and drop what has closed.
 
-The checks below apply to the list of a period still in progress and to open items you add to a page.
+The checks below apply to the list of a period still in progress and to open items you add to a weekly or monthly page. A yearly page takes its list from the monthly pages, as above, and none of these checks apply to it.
 
 Verify against the graph with `logseq_find_blocks`: `text` is the marker (`"TODO "`, then `"DOING "`, `"NOW "` and `"LATER "`, one call each), `start_date` the first day of the period and `end_date` today. Each hit carries its `marker`, UUID and page. `text` is an unanchored, case-insensitive substring, so a hit can be prose ("know ", "later ", a lowercase "todo ") or a DONE block: keep only hits whose `marker` equals the marker you asked for, and follow `nextCursor` while `hasMore` is true. A journal `grep` is for a failed tool call only (see "Reading the Period").
 
@@ -207,10 +243,10 @@ The granularity is detected from the filename (`Weekly *`, `Monthly *` or `Yearl
 
 ## Signal Sources (MANDATORY)
 
-Once the page passes the gate, list the blocks behind each bullet under `## Signals`, outside the graph: a file made with `mktemp "${TMPDIR:-/tmp}/summary-sources.XXXXXX"`, or the conversation if you can't write files. One line per signal, in page order: its first words, then the block UUIDs. Give the user the file's path.
+Once the page passes the gate, list the blocks behind each bullet under `## Signals`, outside the graph: a file made with `mktemp "${TMPDIR:-/tmp}/summary-sources.XXXXXX"`, or the conversation if you can't write files. One line per signal, in page order: its first words, then the block UUIDs. Give the user the file's path. A weekly signal's blocks are journal blocks; a monthly or yearly signal's are blocks of the pages one level down.
 
-- Copy each UUID from a journal block a tool returned in this run, dated inside the period. Never compose one. A block on a summary page doesn't count.
-- A signal has no support only after a search of the period finds none: `logseq_find_blocks` with `text` a distinctive name or word, not the signal's wording, following `nextCursor`. If a search failed or was cut short, keep the signal and say so.
+- Copy each UUID from a block a tool returned in this run. Never compose one. Weekly: a journal block dated inside the period; a block on a summary page doesn't count. Monthly and yearly: a block of a page one level down.
+- A signal has no support only after a search of the period finds none. Weekly: `logseq_find_blocks` with `text` a distinctive name or word, not the signal's wording, following `nextCursor`. Monthly and yearly: every page below, read whole. If a search or read failed or was cut short, keep the signal and say so.
 - An unsupported signal this run wrote: rewrite it to what a block does support or remove it, then re-run the gate. One that was already on the page stays as it was: list it with no UUIDs and name it in your reply as unsupported.
 - The page itself doesn't change: no block refs in `## Signals`.
 - A page built from journal files after a failed tool call gets no list, since the files give no block UUIDs: keep its signals and say so in your reply.

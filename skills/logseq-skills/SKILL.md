@@ -29,24 +29,24 @@ Use this skill when:
 
 **`skills/weekly-summary.md`** - Create structured weekly summaries from journal entries
 - Trigger: "summarize my week", "weekly summary", "what did I do this week", "update last week's summary"
-- Source: raw journal entries, Monday-Friday → `Weekly YYYY-MM-DD.md`
+- Source: raw journal entries, Monday-Friday → `Weekly YYYY-MM-DD.md`; its truth pass checks every claim
 - Read this when user explicitly requests weekly summaries
 - **Also read `references/summary-compression.md`**
 
 **`skills/monthly-summary.md`** - Create structured monthly summaries from the month's weekly pages
 - Trigger: "summarize my month", "monthly summary", "update the month", "update last month's summary"
-- Source: the month's `Weekly *` pages → `Monthly YYYY-MM.md`
+- Source: the month's `Weekly *` pages, not the journals → `Monthly YYYY-MM.md`; a subagent fills a missing week first
 - Distinct from weekly: weekly compresses, monthly *diffs* against prior months to surface the trajectories they and the source show
 - Read this when user explicitly requests monthly summaries
 - **Also read `references/summary-compression.md`**
 
 **`skills/yearly-summary.md`** - Create a yearly summary from the year's monthly pages
 - Trigger: "summarize my year", "yearly summary", "year in review", "update last year's summary"
-- Source: the year's `Monthly *` pages, checked against journals → `Yearly YYYY.md`
+- Source: the year's `Monthly *` pages, with no journal content read → `Yearly YYYY.md`; subagents fill missing months and weeks first
 - Read this when user explicitly requests yearly summaries
 - **Also read `references/summary-compression.md`**
 
-**`skills/validate-summary.md`** - Check a summary page's claims against the journals
+**`skills/validate-summary.md`** - Check a summary page's claims against the level below: weekly against journals, monthly against weekly pages, yearly against monthly pages
 - Trigger: "is this summary true", "check my monthly summary against my journals", "fact-check last week's summary"
 - Also runs after a summary is written (see Gates)
 - Reports each finding with its source block and a proposed rewrite; edits only what the user approves, and never removes a line that was already on the page
@@ -71,6 +71,7 @@ Use this skill when:
 **`references/summary-compression.md`** - Compression philosophy shared by all summary granularities
 - Salience filtering, emotional markers, the hard word budget, merge-vs-drop
 - Output structure, LogSeq formatting (tabs, `[[refs]]`, `((uuids))`), open-item verification
+- Which level reads journals (only weekly), and how a gap in the level below is filled by a subagent (more than six pages: ask first)
 - Reading the period: the query first, journal files only after a tool call has failed
 - Changed journals: a page's `summary-source::` line is compared with its period before the page is updated, checked or used for a month
 - Updating a page: lines already on it stay word for word, new ones are added, and a change to an old one is proposed, not applied
@@ -90,7 +91,7 @@ Use this skill when:
 ### Gates
 
 **Truth pass** (`skills/validate-summary.md`) - After a summary passes `check-terseness.sh`
-- Every monthly and yearly page; on a weekly page, only the lines about people, decisions and departures
+- Every claim on every page: weekly against journals, monthly against weekly pages, yearly against monthly pages
 - Run by a reader that did not write the page: a subagent when this session wrote it. Without subagents, a second pass that says it is not independent
 - Reports only. The page changes as the user approves
 
