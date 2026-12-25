@@ -28,11 +28,13 @@ Load the `logseq_*` tools if they are deferred, call `logseq_get_graph` for `<gr
 logseq_explore_timeline(start_date=<YYYY0101>, end_date=<YYYY1231, or today>, include_content=false, max_blocks=1, top_concepts_limit=20)
 ```
 
-Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first five `topConcepts` make the `summary-source::` line. Don't read its entries or follow its `nextCursor`, and don't read the year's blocks in one sweep: a year does not fit.
+Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first five `topConcepts` make the `summary-source::` line. Don't read its entries or follow its `nextCursor`.
+
+**No content call spans more than one month,** however small the year is, here or in the truth pass. Make one only for a month Step 2 sends you to, or for the days around a Step 3 hit.
 
 ### Step 1: Read the Pages
 
-Read every `Monthly YYYY-*` page of the year, the previous `Yearly *` page, and `Yearly YYYY` if it exists. Update an existing page in place; a line already on it stays.
+Read every `Monthly YYYY-*` page of the year, the previous `Yearly *` page, and `Yearly YYYY` if it exists. Update an existing page in place; a signal already on it stays.
 
 ### Step 2: Find What the Monthly Pages Lack
 
@@ -40,6 +42,9 @@ Make the call of "Changed Journals" (reference) for **every** month of the year,
 
 - A page whose counts differ: take that month from its journals.
 - A month with `days` above 0 and no page: read it from its journals, paged as in `skills/monthly-summary.md`, Step 3. Name it in your reply, and don't write its monthly page unasked.
+- A page with no counts (a `files` line, or none): use the page, check it as Step 3 says, and say it could not be compared.
+
+Read one month at a time, following `nextCursor` while `hasMore` is true. Name in the gist and your reply every month or day you were to read and didn't.
 
 ### Step 3: Check What You Carry Up
 
