@@ -6,7 +6,7 @@ This package is the server itself: one native Rust binary, with no Python code a
 
 ## Install
 
-Wheels exist for macOS (Apple silicon and Intel) and Linux (x86_64, glibc and musl). There is no Windows wheel yet, so installing on Windows fails with "no matching distribution".
+Wheels exist for macOS (Apple silicon) and Linux (x86_64, glibc and musl). There is no Windows wheel yet, so installing on Windows fails with "no matching distribution". There is no wheel for Intel Macs after 2.5.0, so `uvx` and `pip` keep installing 2.5.0 there.
 
 ```bash
 uvx logseq-mcp-server      # run it without installing

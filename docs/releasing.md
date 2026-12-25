@@ -1,6 +1,6 @@
 # Releasing
 
-For the maintainer. Nothing releases or publishes automatically, and nothing publishes to npm (ADR-0035). Never publish, tag or release from a session (ADR-0017, carried over by ADR-0035 Decision 10). A release is the native binaries, the three PyPI wheels built from them and `SHA256SUMS` on a GitHub Release, built by a manual workflow (`release.yml`) that runs only when started by hand from the Actions tab, only on `main`, and creates a draft release. You publish the draft yourself, which creates the tag. A second manual workflow (`pypi.yml`, ADR-0036) then uploads the wheels of the public release to PyPI.
+For the maintainer. Nothing releases or publishes automatically, and nothing publishes to npm (ADR-0035). Never publish, tag or release from a session (ADR-0017, carried over by ADR-0035 Decision 10). A release is the native binaries, the two PyPI wheels built from them and `SHA256SUMS` on a GitHub Release, built by a manual workflow (`release.yml`) that runs only when started by hand from the Actions tab, only on `main`, and creates a draft release. You publish the draft yourself, which creates the tag. A second manual workflow (`pypi.yml`, ADR-0036) then uploads the wheels of the public release to PyPI.
 
 The order, from ADR-0035 (Decision 12) and ADR-0036 (Decision 9). Steps 2 and 5 are runs of a workflow from the Actions tab ("Run workflow", branch `main`):
 

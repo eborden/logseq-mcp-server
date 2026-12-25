@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Removed
+
+- There is no Intel macOS (`x86_64-apple-darwin`) binary or `macosx_10_12_x86_64` wheel after 2.5.0 (#869, ADR-0045). Intel Mac users stay on 2.5.0, the last release that had their build: `uvx` and `pip` keep installing it without saying that a newer version exists. To run a newer version, build from a clone (`cargo build --release --locked`) and set `LOGSEQ_MCP_BINARY` to `target/release/logseq-mcp-server`. The launcher says so on an Intel Mac and downloads nothing. An Apple silicon Mac that reports `x86_64` (a start under Rosetta) now gets the arm64 binary.
+
 ### Fixed
 
 - `logseq_find_blocks` with `property` and a `value` that reads as a number (such as `"1"`), is empty or is blank no longer returns blocks whose text value does not equal it (#837). Text values now match `value` only by equality, as in `logseq_find_pages`; numbers, booleans and multi-value properties match as before.
