@@ -171,3 +171,34 @@ again appeared 5 times before and 0 after, and the old text had one more T2 `inv
 What the narrower merge rule did not change: all 5 monthly pages, before and after, hold the printing complaint
 and the closed printing bugs in one signal, and `weekly-update` keeps the existing page's line that joins three
 of Juniper's facts. Monthly signals joining Juniper's launch support and pager week went from 4 of 5 pages to 1.
+
+## After #846
+
+`## Unresolved` on an existing page for an ended period became a historical record. Same model and harness, run on
+2026-12-24, with the `monthly-update` and `weekly-check` scenarios added. "Before" is the skill text on `main`
+after #845: run for the three update and check scenarios, and taken from the final #845 runs for the two that
+create a page. Every page passed `check-terseness.sh`. `weekly-check` is 3 runs, the others 5.
+
+| Runs that failed | Before | After |
+|---|---|---|
+| `weekly-update`: since-closed entry removed | 5 of 5 | 0 of 5 |
+| `monthly-update`: since-closed entry removed | 5 of 5 | 0 of 5 |
+| `weekly-check`: reply advised removing it (no page was edited) | 3 of 3 | 0 of 3 |
+| `monthly-update`: reply called the weekly page's entry a fault | 4 of 5 | 0 of 5 |
+| `weekly-create`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 |
+| `monthly`: closed item listed under `## Unresolved` | 0 of 5 | 0 of 5 |
+| `weekly-create`: schedule claimed sent (T6) | 1 of 5 | 1 of 5 |
+
+Every update run added the late renewal, before and after, with no "despite".
+
+What came out worse, outside `## Unresolved`. The runs are too few to tell any of it from chance, or to say
+whether the edit caused it:
+
+| Pages | Before | After |
+|---|---|---|
+| `monthly`: geocoding milestone dropped | 0 of 5 | 2 of 5 |
+| `monthly`: Juniper not named (T5 `person-dropped`) | 0 of 5 | 1 of 5 |
+| `monthly`: two unrelated approvals on one signal (not a listed trap) | 0 of 5 | 1 of 5 |
+| `monthly-update`: did not add the November depot goal to the Heron signal | 1 of 5 | 4 of 5 |
+
+Not measured: the rule for a period still in progress, since every period in this graph has ended.
