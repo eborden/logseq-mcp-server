@@ -1,12 +1,12 @@
 # logseq-mcp-server
 
-A read-only [MCP](https://modelcontextprotocol.io) server for [LogSeq](https://logseq.com) graphs. It gives an AI client 10 tools in four kinds: `get` (a page, a block, what is open now), `find` (blocks and pages by text, link, property or period), `explore` (a page's context, its link network and its timeline) and `check` (a gate on a `[[link]]` pass). It never writes to the graph.
+A read-only [MCP](https://modelcontextprotocol.io) server for [LogSeq](https://logseq.com) graphs. It gives an AI client 10 tools in four kinds: `get` (a page, a block, what is open now, the graph), `find` (blocks and pages by text, link, property or period), `explore` (a page's context, its link network and its timeline) and `check` (a gate on a `[[link]]` pass). It never writes to the graph.
 
 This package is the server itself: one native Rust binary, with no Python code and no runtime dependencies. It is the same binary, byte for byte, as the one on the project's [GitHub Releases](https://github.com/eborden/logseq-mcp-server/releases). The wheels are built and attested by the release workflow, attached to the release beside the binaries, and uploaded here from there once the release is public.
 
 ## Install
 
-Wheels exist for macOS (Apple silicon) and Linux (x86_64, glibc and musl). There is no Windows wheel yet, so installing on Windows fails with "no matching distribution". There is no wheel for Intel Macs after 2.5.0, so `uvx` and `pip` keep installing 2.5.0 there.
+Wheels exist for macOS (Apple silicon) and Linux (x86_64, glibc and musl). There is no Windows wheel or Linux arm64 wheel yet, so installing on either fails with "no matching distribution". There is no wheel for Intel Macs after 2.5.0, so `uvx` and `pip` keep installing 2.5.0 there.
 
 ```bash
 uvx logseq-mcp-server      # run it without installing
