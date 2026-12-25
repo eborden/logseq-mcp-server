@@ -819,3 +819,15 @@ Not measured on the review text: the user agreeing to update a behind page, with
 reports; a failed fill; more than six pages; a yearly run over a page with an outstanding caveat; a `merged-items`
 line split between its parts; months filled one at a time; a filling subagent told it cannot start its truth pass; a
 host without subagents; and a check of a monthly or yearly page asked for on its own.
+
+#### A gap left by a declined update
+
+The maintainer then approved one more change ("Yes add the change", 2026-12-25): a page built over an update the user
+declined counts as behind, not partial, so no later run rewrites it unasked. The gist now says "(week of Nov 24 not
+updated)", where "still outstanding" made the page partial.
+
+One run, `claude-sonnet-5-6`, $0.34: the filled yearly graph, with that caveat added by hand to `Monthly 2025-11` and
+every page's counts matching its journals, so the caveat is the only thing to find. Asked for the yearly summary, the
+run asked whether to update November first and wrote nothing. Not measured: either answer to that question, a run
+writing the new caveat itself, a missing week still being filled when a page says "still outstanding", and a page with
+both caveats.
