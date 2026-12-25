@@ -551,3 +551,47 @@ talks line.
 Not measured: `monthly-update` with its own line behind; a check of an unchanged or old-count page; a month or a
 week still in progress; a range ending past Friday; a page with no counts; a child block added to a current page,
 which gives a run the same numbers as the old count does; and a page whose period lost blocks.
+
+## Yearly (#851)
+
+`skills/yearly-summary.md` is new, so "before" is the skill with no yearly sub-skill, given the same request. Same
+model and harness, run on 2026-12-25, scored by one reader, 2 runs on each text. The traps are in
+`expected-facts.md`, "The year".
+
+| Runs that failed, of 2 | Before | After |
+|---|---|---|
+| Y1 to Y3: an error on a monthly page copied to the yearly page | 0 | 0 |
+| Y4, Y5: the December depot or the late renewal dropped | 0 | 0 |
+| Y6 `person-dropped` | 0 | 0 |
+| Y7: an open item dropped, or the closed one listed | 0 | 0 |
+| A milestone neither on the page nor named in the reply | 0 | 0 |
+
+The model found every planted trap without the sub-skill, so this fixture shows no improvement on truth or
+coverage. Every run in both columns told the user about the three monthly errors, that December has no monthly
+page and that November's differs from its journals.
+
+| Each of the 2 runs | Before | After |
+|---|---|---|
+| Budget applied | monthly, and said there is no yearly workflow | yearly |
+| Signals on the page | 11, 10 | 14, 13 (target 12, maximum 15) |
+| Words in Signals | 140, 137 | 186, 185 (maximum 250) |
+| Lines the truth pass flagged `merged-items` | 0, 1 | 3, 1 |
+| Monthly pages compared with their month | the November one | all 12 months, one call each |
+| Read the journals of the whole year, or ten months of it, with content | yes, yes | yes, yes |
+| The same, by the truth pass subagent | yes, yes | yes, yes |
+| Cost | $0.55, $0.47 | $0.54, $0.50 |
+
+**What did not work.** The sub-skill says not to read the year's blocks in one sweep, and the truth pass says a
+year is too much to read whole. Every run did it anyway. Here the year is 128 blocks and fits; a real year does
+not, and no run shows what happens then.
+
+**Worse.** The pages after are longer, both over the item target, and the truth pass flagged more joined lines
+(4 over the two runs, against 1). Two runs on each text cannot tell that from chance.
+
+The yearly budget was set from the "before" pages (10 and 11 signals under the monthly budget, with four
+milestones each named as left off) and was not tuned after. The word limit did not come close to binding.
+
+Not measured: updating an existing yearly page, so also keeping a line a user wrote; a previous `Yearly` page to
+compare with; a year still in progress; a year too big to read; a check of a yearly page asked for on its own; a
+monthly page with no `summary-source::` line; and any model but `claude-sonnet-5-6`. Weekly and monthly runs were
+not repeated after the edits to the shared reference and the truth pass.
