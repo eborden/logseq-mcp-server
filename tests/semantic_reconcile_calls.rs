@@ -2588,6 +2588,30 @@ async fn a_model_replaced_under_its_name_stops_every_later_pass_before_it_lists_
 }
 
 #[tokio::test]
+async fn the_passes_go_on_once_the_old_model_is_put_back() {
+    let world = World::new().await;
+    let (a, ..) = standard(&world);
+    let task = keep(&world, refreshing_every(&world, 20));
+    until("the first pass", || rested(&world)).await;
+    world.embedder.inner.change_digest("sha256-pulled-again");
+    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::OtherModel))).await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        let page = graph.page_mut(a);
+        page.blocks[0].content = paragraph("whileaway");
+        page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+    }
+    let checks = world.embedder.digest_checks();
+    until("it stops again", || world.embedder.digest_checks() >= checks + 3).await;
+    assert_eq!(world.embedder.texts_asked(), 7);
+    // No restart: the digest matches the manifest's again, so the next pass lists the graph and indexes the edit.
+    world.embedder.inner.change_digest(&world.embedder.identity().digest);
+    until("the edit is indexed", || rested(&world) && world.embedder.texts_asked() == 8).await;
+    stop(task).await;
+    assert!(world.embedder.texts.lock().unwrap()[7].contains("whileaway"));
+}
+
+#[tokio::test]
 async fn an_endpoint_that_does_not_answer_the_digest_check_stops_the_pass_as_an_embedder_failure_and_not_as_unchanged() {
     let world = World::new().await;
     standard(&world);
