@@ -107,8 +107,9 @@ case "$os/$arch" in
   Darwin/arm64 | Darwin/aarch64) target='aarch64-apple-darwin' ;;
   Darwin/x86_64)
     # An Apple silicon Mac says x86_64 too, when whatever started this script runs under Rosetta. The hardware says
-    # which it is, and the arm64 binary runs from there.
-    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+    # which it is, and the arm64 binary runs from there. sysctl is in /usr/sbin, which a host's PATH may lack, and not
+    # finding it would read as an Intel Mac, so that directory is searched after PATH, for this one command.
+    if [ "$(PATH="$PATH:/usr/sbin" sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
       target='aarch64-apple-darwin'
     else
       # Not die(): its manual route says to download a binary, and there is none for this platform (ADR-0045).
