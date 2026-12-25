@@ -178,10 +178,11 @@ The granularity is detected from the filename (`Weekly *` or `Monthly *`) and th
 
 ## Signal Sources (MANDATORY)
 
-Once the page passes the gate, list the blocks behind each bullet under `## Signals`, outside the graph: a new file in `${TMPDIR:-/tmp}`, or the conversation if you can't write files. One line per signal, in page order: its first words, then the block UUIDs. Give the user the file's path.
+Once the page passes the gate, list the blocks behind each bullet under `## Signals`, outside the graph: a file made with `mktemp "${TMPDIR:-/tmp}/summary-sources.XXXXXX"`, or the conversation if you can't write files. One line per signal, in page order: its first words, then the block UUIDs. Give the user the file's path.
 
 - Copy each UUID from a journal block a tool returned in this run, dated inside the period. Never compose one. A block on a summary page doesn't count.
-- A signal with no block in the list: search for one first (`logseq_find_blocks` with `text` and the period). If none supports it, rewrite it to what a block does support or remove it, re-run the gate, and say so in your reply if the signal was already on the page.
+- A signal has no support only after a search of the period finds none: `logseq_find_blocks` with `text` a distinctive name or word, not the signal's wording, following `nextCursor`. If a search failed or was cut short, keep the signal and say so.
+- An unsupported signal this run wrote: rewrite it to what a block does support or remove it, then re-run the gate. One that was already on the page stays as it was: list it with no UUIDs and name it in your reply as unsupported.
 - The page itself doesn't change: no block refs in `## Signals`.
 - A page built from journal files after a failed tool call gets no list, since the files give no block UUIDs: keep its signals and say so in your reply.
 
