@@ -16,6 +16,7 @@ update-pages/        Monthly 2025-11, added to the staged graph only for monthly
 midweek/             journals and a mid-week page, laid over the staged graph only for midweek-update
 validate/            pages with planted errors, one more journal line and a source list, for the truth pass
 old-count/           a weekly page with the block count of an older server, laid over the staged graph (#850)
+yearly/              the rest of 2025 and ten monthly pages, laid over the staged graph only for yearly (#851)
 expected-facts.md    what a summary may claim, must not claim and must not drop
 ```
 
@@ -56,7 +57,7 @@ rollup something to read. They have no journals behind them.
 ## Running a baseline
 
 Runs are manual, as for `graph-linking`: they cost tokens and need LogSeq, so there is no CI job. There are
-six scenarios.
+seven scenarios.
 
 | Scenario | Graph | Request |
 |---|---|---|
@@ -66,6 +67,7 @@ six scenarios.
 | `weekly-check` | as committed | "Check the weekly summary for the week of Monday 2025-11-24: is its Unresolved list right?" |
 | `monthly-update` | plus `update-pages/Monthly 2025-11.md` in `pages/` | "Update the monthly summary for November 2025." |
 | `midweek-update` | `midweek/` copied over it | "Update the weekly summary for the week of Monday 2025-11-24." |
+| `yearly` | plus both folders of `yearly/`, and `update-pages/Monthly 2025-11.md` in `pages/` | "Summarize my year: write the yearly summary for 2025." |
 
 Start from a fresh copy for every run, since a run writes into the graph. The instance script opens only a
 folder that holds the integration fixture's sentinel page, so add it to a staging copy and remove it once

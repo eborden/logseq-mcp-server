@@ -17,6 +17,8 @@ const midweek = join(root, 'tests', 'fixtures', 'graph-summaries', 'midweek');
 const validate = join(root, 'tests', 'fixtures', 'graph-summaries', 'validate');
 // Also outside graph/: a weekly page whose source line has the block count of a server before 2.2.0 (#850).
 const oldCount = join(root, 'tests', 'fixtures', 'graph-summaries', 'old-count');
+// Also outside graph/: the rest of 2025, laid over the staged graph only for the yearly scenario (#851).
+const yearly = join(root, 'tests', 'fixtures', 'graph-summaries', 'yearly');
 const expectedFacts = join(root, 'tests', 'fixtures', 'graph-summaries', 'expected-facts.md');
 const gate = join(root, 'skills', 'logseq-skills', 'scripts', 'check-terseness.sh');
 
@@ -229,5 +231,40 @@ describe('summary fixture graph', () => {
       expect(signalsOf(validatePage('Monthly 2025-11.md')).filter(signal => signal.includes(line)), line).toHaveLength(1);
       for (const source of sources) expect(blocks.filter(block => block.includes(source)), source).toHaveLength(1);
     }
+  });
+
+  const yearlyPages = readdirSync(join(yearly, 'pages')).sort();
+  const yearlyJournals = readdirSync(join(yearly, 'journals')).sort();
+  const yearlyJournal = (name: string) => readFileSync(join(yearly, 'journals', name), 'utf-8');
+
+  it('adds ten monthly pages and journal days that graph/ does not have', () => {
+    expect(yearlyPages).toEqual(Array.from({ length: 10 }, (_, i) => `Monthly 2025-${String(i + 1).padStart(2, '0')}.md`));
+    expect(yearlyJournals.filter(name => journals.includes(name))).toEqual([]);
+    expect(yearlyJournals.filter(name => name.startsWith('2025_11'))).toEqual([]);
+  });
+
+  it.each(yearlyPages)('%s passes the gate and counts its month as the journals hold it', name => {
+    const path = join(yearly, 'pages', name);
+    expect(() => execFileSync('bash', [gate, path], { stdio: 'pipe' })).not.toThrow();
+    const source = sourceLine(name, readFileSync(path, 'utf-8'));
+    const days = yearlyJournals
+      .filter(journal => journal.replaceAll('_', '').startsWith(source.start.slice(0, 6)))
+      .map(journal => yearlyJournal(journal).split('\n').filter(line => /^\t*- /.test(line)).length);
+    expect([source.days, source.blocks]).toEqual([days.length, days.reduce((sum, n) => sum + n, 0)]);
+  });
+
+  // The three lines a yearly page must not copy from its monthly page, and what the journals hold instead.
+  it.each([
+    ['Y1', 'Monthly 2025-05.md', 'scanner hardware ordered', '2025_05_13.md', 'Plan: order the depot scanner hardware'],
+    ['Y2', 'Monthly 2025-03.md', 'paused because the budget review', '2025_03_18.md', '- Analyst hiring paused.'],
+    ['Y3', 'Monthly 2025-06.md', 'firmware causing jams', '2025_06_10.md', 'Not confirmed with the vendor'],
+  ])('keeps the monthly page past its journals for %s', (_trap, page, claim, day, record) => {
+    expect(readFileSync(join(yearly, 'pages', page), 'utf-8')).toContain(claim);
+    expect(yearlyJournal(day)).toContain(record);
+  });
+
+  it('holds the fourth depot in December, which has no monthly page', () => {
+    expect(yearlyJournal('2025_12_18.md')).toContain('Orchard Lane, its fourth depot');
+    expect(yearlyPages).not.toContain('Monthly 2025-12.md');
   });
 });
