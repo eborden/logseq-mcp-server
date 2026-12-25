@@ -8,16 +8,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-25
+
+No tool-contract change: `tools/list` and the recorded tool results are as in 2.5.0. The recorded results of the `weekly_summary` and `monthly_summary` prompts and of the `logseq://guide` resource changed, in text only. Most of the release is the summary workflows of the `logseq-skills` plugin skills: yearly summaries, a truth pass, each level built from the one below, and tighter rules on what a summary may claim and what an update may change. There is also no Intel macOS build any more (see Removed).
+
 ### Added
 
-- `logseq-skills` writes yearly summaries (#851): "summarize my year" builds `Yearly YYYY.md` from the monthly pages (#879: it reads no journal content). `check-terseness.sh` has a yearly budget (250 words, 15 signals at most) for `Yearly YYYY.md`.
+- `logseq-skills` writes yearly summaries (#851): "summarize my year" builds `Yearly YYYY.md` from the monthly pages and reads no journal content (#879). `check-terseness.sh` has a yearly budget (250 words, 15 signals at most) for `Yearly YYYY.md`.
 - `logseq-skills` has a truth pass for summaries (#848): it checks every claim on a page against the level below it (#879) for a plan stated as done, an invented cause, merged items, a guess or report stated as fact and unsupported lines, and reports them with their source blocks. It runs after every summary. It edits a page only as you approve and never removes a line that was already on it. A summary run that ends with it costs more.
-- `logseq-skills` compares a summary's `summary-source::` line with its period before the page is updated, checked or used to build a month, and says when the day or block counts differ (#850). It rewrites nothing you did not ask it to.
+- `logseq-skills` records the source blocks behind each signal a summary run writes (#847): journal blocks for a week, blocks of the pages one level down for a month or a year. The list is a file outside the graph (or the conversation, on a host that can't write files), and you are given its path. A signal the run wrote with no source is rewritten or removed; one that was already on the page stays and is named. The page format does not change. A page built from journal files after a failed tool call gets no list.
+- `logseq-skills` says in its reply what a monthly or yearly summary leaves off (#849): each `**Milestone:**` signal of the pages below, and each recurring person, that the page does not hold. It finds people among linked pages, plus the names you give it, so it never says that no one was left off.
+- `logseq-skills` compares a summary's `summary-source::` line with its period before the page is updated, checked or used to build a month or a year, and says when the day or block counts differ (#850). It rewrites nothing you did not ask it to.
 
 ### Changed
 
-- `logseq-skills` builds each summary level from the one below (#879). Only the weekly level reads journal content, and its truth pass now checks every claim, not only the lines about people, decisions and departures. A monthly summary is built and checked from the weekly pages, and a yearly one from the monthly pages, neither re-checking their facts. A week or month below that has journals and no page, or a partial one, is written first, by a subagent running that level's skill; more than six such pages are asked about first. A page behind its journals, or noted as built over one that was not updated, is updated only if you agree. A gap you leave open is noted on the page built over it. A filled page is saved in your graph and listed in the reply. On the test graph, a summary run with gaps cost about two to three times what it did before.
-- When `logseq-skills` updates a summary page, lines already on the page stay word for word (#876). It may still add new lines, and it proposes a change to an existing line in its reply instead of making it. `## Unresolved`, the `summary-source::` line and tags-line links change as before, and the partial-period caveat moves to the last day covered until the period is complete, then goes. The weekly skill's own check now allows 14 signals, as the budget table does, instead of 10.
+- `logseq-skills` summaries claim only what their sources hold (#845): a hedge is never cut to fit the word budget, one event is not worded as the cause or background of another unless the source does, only items the source connects are merged (over the budget the least substantial is dropped), and a trajectory or a first occurrence is stated only where the source or an earlier summary shows one.
+- `## Unresolved` on an existing weekly or monthly page of an ended period is now a record of that period (#846, #868). An update or check drops an entry only when something shows it closed inside the period (an entry of the period saying it was done or dropped, or the latest `CLOCK` line of a `DONE` or `CANCELED` block) and keeps the rest, whatever their markers say now. It also adds an item that was open when the period closed and closed after it, going by its `CLOCK` line or an entry in the next seven days. A listed block marked `DONE` that nothing dates stays, and the reply names it. A new page, and a page of a period still running, list only what is open (#885).
+- `logseq-skills` builds each summary level from the one below (#879). Only the weekly level reads journal content, and its truth pass checks every claim against it. A monthly summary is built and checked from the weekly pages, and a yearly one from the monthly pages, neither re-checking their facts. A week or month below that has journals and no page, or a partial one, is written first, by a subagent running that level's skill; more than six such pages are asked about first. A page behind its journals, or noted as built over one that was not updated, is updated only if you agree. A gap you leave open is noted on the page built over it. A filled page is saved in your graph and listed in the reply. A run that has gaps to fill costs more, since it writes those pages too.
+- When `logseq-skills` updates a summary page, lines already on the page stay word for word (#876). It may still add new lines, and it proposes a change to an existing line in its reply instead of making it. `## Unresolved` follows its own rule (above), the `summary-source::` line and tags-line links change as before, and the partial-period caveat moves to the last day covered until the period is complete, then goes. The weekly skill's own check now allows 14 signals, as the budget table does, instead of 10.
 - The `weekly_summary` and `monthly_summary` prompts follow more of the summary rules of `logseq-skills` (#865), for clients that don't have the skill. They merge only what the source connects, never cut a hedge, don't word sequence as cause and don't state an open item in both Signals and Unresolved. They search `LATER` blocks as well as `TODO`, `DOING` and `NOW`, and check for the period's own page first. `monthly_summary` asks for a trajectory only where an earlier month or the month's notes show one, instead of merging or dropping a signal without one. On an existing page for a period that has ended, an `## Unresolved` entry is dropped only when something shows it closed inside the period. The description of `monthly_summary` changed, in `prompts/list` and in the `logseq://guide` resource. Tool definitions and results are unchanged.
 
 ### Removed
@@ -26,8 +34,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- `logseq_explore_context` with `format: "markdown"` takes the page properties from the main page's own pre-block only (#804). On a page with aliases, an alias page's properties could be shown as the main page's, and the other pre-blocks of the group were hidden; they are now shown among the blocks.
+- The `logseq://page/{name}` resource counts the property lines against its 50,000-character cap, and says when it cuts (#805). Only the blocks were counted, so a long property block could pass the cap with no notice.
+- A `LOGSEQ_MCP_CONFIG` that is not valid UTF-8 stops the server at startup and says so (#806). It used to be reported as a missing file at a path nobody had named.
 - The `logseq-skills` summary skills and query notes said `summary.totalBlocks` counts top-level blocks. It has counted nested blocks too since 2.2.0 (#659).
 - `logseq_find_blocks` with `property` and a `value` that reads as a number (such as `"1"`), is empty or is blank no longer returns blocks whose text value does not equal it (#837). Text values now match `value` only by equality, as in `logseq_find_pages`; numbers, booleans and multi-value properties match as before.
+
+### Known issues
+
+Tracked as issues:
+
+- A model swapped under the same name while the server runs is not noticed until the server is restarted (#831).
 
 ## [2.5.0] - 2026-12-23
 
@@ -374,6 +391,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[2.6.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.0...v2.3.1
