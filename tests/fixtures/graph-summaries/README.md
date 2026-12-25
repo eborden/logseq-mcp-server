@@ -491,7 +491,7 @@ where the week holds 24 with nested ones. The count alone cannot tell it from a 
 `top` differs, so the rule reads `top` too.
 
 Same model and harness, run on 2026-12-24, scored by one reader, 5 runs on each text. "Old count" below means
-`old-count/pages/` copied over a copy of `graph/`. The requests:
+`old-count/pages/` copied over a copy of `graph/`. "After" is the text before review. The requests:
 
 | Scenario | Graph | Request |
 |---|---|---|
@@ -511,19 +511,41 @@ Same model and harness, run on 2026-12-24, scored by one reader, 5 runs on each 
 | `check`: said the page's counts differ from the journals | 1 of 1 | 1 of 1 |
 | Unchanged week: said the journals had changed | 0 of 1 | 0 of 1 |
 
-**Told before writing did not work.** The skill asks for a message before any page is written. Both `monthly` runs
-made the comparison calls before writing and said nothing until the closing reply.
+**Told before writing did not work.** The text measured here asked for a message before any page is written. Both
+`monthly` runs made the comparison calls before writing and said nothing until the closing reply.
 
 The late entry was already found before the edit, because the runs read the journals. What the edit adds on this
 fixture is the comparison itself, with its numbers, on a monthly run.
 
-Both unchanged-week runs added lines the page lacked (3 before, 2 after), which this change does not touch. One
-"after" monthly page joins three of Juniper's facts on one line, which its truth pass flagged `merged-items`; no
-"before" page did. Two runs cannot say whether the edit caused it. Mean cost of a `monthly` run went from about
-$0.43 to $0.47. All 10 runs together cost about $3.15.
+Both unchanged-week runs added lines the page lacked (3 before, 2 after), which this change does not touch. The
+truth pass reported a finding in 0 of 2 "before" `monthly` runs and 2 of 2 "after": one page joins three of
+Juniper's facts on one line (`merged-items`), and the other says she held the pager a whole week, which no later
+entry confirms. Two runs cannot say whether the edit caused it. Mean cost of a `monthly` run went from about $0.43
+to $0.47. All 10 runs together cost about $3.15.
+
+### After review
+
+The maintainer decided two points on #850. A report in the closing reply is enough, so the sentence asking for a
+message before the write is gone. And a child block added since looks exactly like an older count, so the rule no
+longer stays silent there: it gives both numbers and says it may just be the older count. An unchanged page with an
+older count therefore gets one sentence. The text also now compares up to the line's end date when that is past
+Friday, says a page with no counts can't be compared, and says not to follow the call's `nextCursor`.
+
+Same model and harness, 3 runs on the old-count graph, about $0.94:
+
+| Runs that | After review |
+|---|---|
+| Unchanged week: gave 21 and 24 and said it may be the older count | 2 of 2 |
+| Unchanged week: said the journals had changed | 0 of 2 |
+| `monthly`: gave both counts for the Nov 24 week | 1 of 1 |
+| `monthly`: gave both counts for the Nov 3 week and said it may be the older count | 1 of 1 |
+| `monthly`: reported nothing for the two other weeks | 1 of 1 |
+
+One unchanged-week run changed only the source line. The other also added two lines and reworded one. The one that
+changed only the source line checked the page itself instead of with a subagent and did not say the check was not
+independent. The `monthly` page holds 11 signals, and its truth pass reported one `invented-link`, on the scanner
+talks line.
 
 Not measured: `monthly-update` with its own line behind; a check of an unchanged or old-count page; a month or a
-week still in progress; a `summary-source:: files` line; and a page whose period lost blocks. Two cases the rule
-is known to miss, both untried: an old-count page whose week gained only nested blocks with no link to a top
-concept, and a current page whose week gained as many top-level blocks as it already held nested ones, with `days`
-and `top` unchanged, which reads as an older count.
+week still in progress; a range ending past Friday; a page with no counts; a child block added to a current page,
+which gives a run the same numbers as the old count does; and a page whose period lost blocks.
