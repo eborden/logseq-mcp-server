@@ -142,3 +142,5 @@ It detects the monthly granularity from the filename and applies the monthly bud
 The gate cannot check two things, so check them by eye: all three sections present with tab indentation, and **every thread a prior month holds states its delta, and every trajectory, cause and "new" or "first" traces to the source or a prior month**, with each hedge the source holds still there. A signal with no earlier thread needs no trajectory.
 
 Once the page passes, record each signal's source blocks (reference, "Signal Sources"). They are journal blocks, not blocks of the weekly pages, and the month-shape snippets carry no UUID, so take them from a content query or `logseq_find_blocks`.
+
+Then run the truth pass on the page (`skills/validate-summary.md`) and report its findings.
