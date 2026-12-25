@@ -675,3 +675,36 @@ runs of `midweek-update`, same model and harness, run on 2026-12-25, about $1.04
 No result was cut in these runs, so naming the unread days and following the `DONE` search's `nextCursor` were not
 exercised. A yearly page was not run.
 
+## After #876
+
+An update now keeps the lines already on a page word for word, adds new ones, and proposes a change to an old line
+instead of making it (`references/summary-compression.md`, "Updating a Page"). The weekly sub-skill's own check also
+moved from 10 signals to the budget table's 14. On `claude-sonnet-5-6` and the same harness, run on 2026-12-25, scored by
+one reader, 1 run per scenario on each text, about $2.35 in all. "Unchanged week" is "Update the weekly summary for the
+week of Monday 2025-11-03." on `graph/` as committed. `midweek-update` was not run on the earlier text here; its earlier
+results are under "After #868".
+
+| Scenario | Existing lines changed unasked | Changes proposed in the reply | Signals, before the run and after |
+|---|---|---|---|
+| Unchanged week, earlier text | 0 | none | 6, 6 |
+| Unchanged week, new text | 0 | 2 joined lines to split, 1 wording | 6, 9 |
+| `weekly-update`, earlier text | 1 (the gist) | 1 joined line to split | 8, 9 |
+| `weekly-update`, new text | 0 | the gist, 1 joined line | 8, 9 |
+| `monthly-update`, earlier text | 1 (the gist) | none | 9, 10 |
+| `monthly-update`, new text | 0 | the gist | 9, 10 |
+| `midweek-update`, new text | 0 | a later ticket figure, the gist, 1 joined line | 8, 12 |
+
+The partial-period caveat, `## Unresolved`, the `summary-source::` line and the tags line are not counted as existing
+lines. In the `midweek-update` run all four changed as they should: the two items closed in the week were dropped, `101`
+and `103` were added, `106` to `108` were kept, and `109` and `110` were not added.
+
+**What did not work.** The `monthly-update` run neither applied nor proposed the November depot goal on the Heron line.
+The earlier-text run here did neither too.
+
+**What moved.** On the unchanged week, the new text added 3 signals to a week whose journals had not changed, where the
+earlier text offered 2 of them in the reply. #850 saw additions on unchanged weeks before this edit, and one run each
+cannot say whether "Add a new line for what no line on the page covers" causes more of it.
+
+Not measured: a page over a limit, or a new line that does not fit; a user who then accepts a proposal; a line a user
+wrote by hand; a yearly page; and a period still in progress.
+
