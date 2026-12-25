@@ -4,7 +4,7 @@
 #
 # The plugin runs this (`sh ${CLAUDE_PLUGIN_ROOT}/scripts/logseq-mcp-server.sh`), and a host without plugins can
 # point its `command` at it. Needs `sh`, `uname`, `curl`, and `shasum` or `sha256sum`, plus the basic tools every
-# macOS and Linux has (awk, sed, tr, mkdir, mv, rm, chmod). No Node.
+# macOS and Linux has (awk, sed, tr, mkdir, mv, rm, chmod; `sysctl` on a Mac that says x86_64). No Node.
 #
 # stdout is the MCP channel, so everything this script says goes to stderr and nothing to stdout (ADR-0004). It
 # never prints a config value or a token (ADR-0003), and it never runs a file that was not checked.
@@ -78,8 +78,8 @@ package_json=$here/../package.json
 if [ ! -f "$package_json" ]; then
   die "cannot find package.json next to this script, so the version to fetch is unknown."
 fi
-# Read with shell builtins only, so a start from the cache forks nothing but uname: the first line that has a
-# "version" key, cut down to its value.
+# Read with shell builtins only, so a start from the cache forks nothing but the platform check below. It takes the
+# first line that has a "version" key, cut down to its value.
 version=
 while IFS= read -r line; do
   case $line in
@@ -105,13 +105,24 @@ os=$(uname -s)
 arch=$(uname -m)
 case "$os/$arch" in
   Darwin/arm64 | Darwin/aarch64) target='aarch64-apple-darwin' ;;
-  Darwin/x86_64) target='x86_64-apple-darwin' ;;
+  Darwin/x86_64)
+    # An Apple silicon Mac says x86_64 too, when whatever started this script runs under Rosetta. The hardware says
+    # which it is, and the arm64 binary runs from there.
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+      target='aarch64-apple-darwin'
+    else
+      # Not die(): its manual route says to download a binary, and there is none for this platform (ADR-0045).
+      say "there is no prebuilt binary for Intel Macs. Build the server from a clone with 'cargo build --release --locked'"
+      say "and set LOGSEQ_MCP_BINARY to the absolute path of target/release/logseq-mcp-server."
+      exit 1
+    fi
+    ;;
   Linux/x86_64 | Linux/amd64) target='x86_64-unknown-linux-musl' ;;
   MINGW* | MSYS* | CYGWIN* | Windows*)
     die "Windows has no release binary yet (it is deferred, see ADR-0035). Build the server from a clone with 'cargo build --release --locked'."
     ;;
   *)
-    die "there is no release binary for this platform ($os $arch). Supported: macOS (arm64, x86_64) and Linux x86_64."
+    die "there is no release binary for this platform ($os $arch). Supported: macOS (arm64) and Linux x86_64."
     ;;
 esac
 

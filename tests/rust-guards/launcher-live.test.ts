@@ -24,7 +24,6 @@ const sha256 = (path: string) => createHash('sha256').update(readFileSync(path))
 /** The release target the launcher picks on this machine. */
 function hostTarget(): string {
   if (process.platform === 'darwin' && process.arch === 'arm64') return 'aarch64-apple-darwin';
-  if (process.platform === 'darwin' && process.arch === 'x64') return 'x86_64-apple-darwin';
   if (process.platform === 'linux' && process.arch === 'x64') return 'x86_64-unknown-linux-musl';
   throw new Error(`the launcher has no release target for ${process.platform} ${process.arch}`);
 }
