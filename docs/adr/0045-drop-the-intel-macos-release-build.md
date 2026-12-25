@@ -37,7 +37,7 @@ This amends ADR-0035 and ADR-0036 in the places below. Both are accepted and are
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-24
 
