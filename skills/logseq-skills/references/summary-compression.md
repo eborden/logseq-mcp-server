@@ -183,6 +183,7 @@ Once the page passes the gate, list the blocks behind each bullet under `## Sign
 - Copy each UUID from a journal block a tool returned in this run, dated inside the period. Never compose one. A block on a summary page doesn't count.
 - A signal with no block in the list: search for one first (`logseq_find_blocks` with `text` and the period). If none supports it, rewrite it to what a block does support or remove it, re-run the gate, and say so in your reply if the signal was already on the page.
 - The page itself doesn't change: no block refs in `## Signals`.
+- A page built from journal files after a failed tool call gets no list, since the files give no block UUIDs: keep its signals and say so in your reply.
 
 ## Trend Contextualization
 
