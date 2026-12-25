@@ -629,9 +629,9 @@ exercised.
 ## After #868
 
 An update of an ended period now adds an item that was open at the close and closed after it (`references/summary-compression.md`,
-"Unresolved Items"). It costs three calls: a `"DONE "` and a `"CANCELED "` search over the period's days, and one
+"Unresolved Items"). This is for weekly and monthly pages; a yearly page still gets open items only. It costs three calls: a `"DONE "` and a `"CANCELED "` search over the period's days, and one
 `logseq_explore_timeline` call over the seven days after it, first page only. A closure recorded later than that is not
-found, and the reply says it was not looked for.
+found, and the reply says it looked at those seven days only.
 
 The mid-week journals gained one `DONE` block that the page does not list and nothing dates (the cable drawer, `109`), so the
 fixture can show a run adding what it should not. The week holds 30 blocks with it, 29 without. `midweek-update` only, on
@@ -654,4 +654,24 @@ graph the next-week call can return a full page (30,000 characters) and the `DON
 Not measured: `weekly-check`, which reads the same rule; a monthly page, and so `monthly-update`; a `CANCELED` item; a closure
 dated only by a `CLOCK` line after the period; a closure recorded more than seven days after the period; and a week with many
 `DONE` blocks, where a model has to tell which of them the following week's entries are about.
+
+### After review
+
+Review changed the text: the reply always states the seven-day window and names the days not read when that call is cut,
+a yearly page is left out, an item the period itself closed is not added when a later entry mentions it, and the `DONE`
+search is spelled out with its `nextCursor`. The mid-week journals gained a second block the page does not list (the bay
+labels, `110`), closed inside the week by its `CLOCK` line and mentioned again on Dec 1, so the week holds 31 blocks. 3
+runs of `midweek-update`, same model and harness, run on 2026-12-25, about $1.04.
+
+| Runs that did this | After review (3) |
+|---|---|
+| Added the rollout schedule and the runbook (`101`, `103`) | 3 |
+| Dropped the two items closed in the week (`104`, `105`) | 3 |
+| Kept the three items closed after the week or at no dated time (`106` to `108`) | 3 |
+| Added the undated cable drawer (`109`) or the bay labels (`110`) | 0 |
+| Said that only the seven days after the week were read | 3 |
+| Signals on the page | 11, 10, 10 |
+
+No result was cut in these runs, so naming the unread days and following the `DONE` search's `nextCursor` were not
+exercised. A yearly page was not run.
 
