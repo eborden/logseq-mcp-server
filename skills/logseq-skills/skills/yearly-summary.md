@@ -1,66 +1,58 @@
 # LogSeq Yearly Summary
 
-Generate a yearly summary from the year's `Monthly *` pages, checked against the journals.
+Generate a yearly summary from the year's `Monthly *` pages. A yearly run, its truth pass included, reads no journal content: only the weekly subagents that fill a gap do.
 
 **Routing:** this is for a whole calendar year. For one month, use `skills/monthly-summary.md`.
 
-**Read `references/summary-compression.md` first.** Everything in it applies. This file covers only what is specific to the yearly cadence.
+**Read `references/summary-compression.md` first.** Everything in it applies, "Which Level Reads What" and "Filling Gaps" above all. This file covers only what is specific to the yearly cadence.
 
 ## Granularity Parameters
 
 | | Value |
 |---|---|
-| Source | The year's `Monthly *` pages, checked against journals |
+| Source | The year's `Monthly *` pages, trusted as they stand |
 | Period | Calendar year |
 | Output | `<graph>/pages/Yearly YYYY.md` |
 | Tags | `[[Yearly Summary]]` plus one `[[Monthly YYYY-MM]]` link per monthly page read |
-| Source line | `summary-source::` under the tags line: the year query's roll-up |
+| Source line | `summary-source::` under the tags line: the year counts call's roll-up |
 | Gist label | `- **Year**: ...` |
 | Lookback | The previous `Yearly *` page |
 
 ## Workflow
 
-### Step 0: Query the Year First
+### Step 0: Count the Year First
 
-Load the `logseq_*` tools if they are deferred, call `logseq_get_graph` for `<graph>`, then run this before any shell command that reads the graph:
+Load the `logseq_*` tools if they are deferred, call `logseq_get_graph` for `<graph>`, and confirm today's date with `date "+%Y-%m-%d %A"`: whether the year and its months have ended depends on it. Then run this before any shell command that reads the graph:
 
 ```
-logseq_explore_timeline(start_date=<YYYY0101>, end_date=<YYYY1231, or today>, include_content=false, max_blocks=1, top_concepts_limit=20)
+logseq_explore_timeline(start_date=<YYYY0101>, end_date=<YYYY1231, or today>, include_content=false, max_blocks=0, top_concepts_limit=20)
 ```
 
-Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first five `topConcepts` make the `summary-source::` line. Don't read its entries or follow its `nextCursor`.
+Its `summary` covers the whole year: `totalDays`, `totalBlocks` and the first five `topConcepts` make the `summary-source::` line. It returns no entries. Don't open a file in `journals/`, and make no call that returns journal content: no content query, no `logseq_find_blocks`, no `logseq_get_block`, no `resolve_refs`.
 
-**No content call spans more than one month,** however small the year is, here or in the truth pass. Make one only for a month Step 2 sends you to, or for the days around a Step 3 hit.
+### Step 1: Fill Gaps
 
-### Step 1: Read the Pages
+Make a counts call for **every** month of the year, page or not, and fill the gaps (reference, "Filling Gaps"). For a month that is a gap, also count its weeks: a week with no page, a partial one or one behind its journals is filled first, then the month, each by a subagent running its own sub-skill. More than six pages: ask before starting.
 
-Read every `Monthly YYYY-*` page of the year, the previous `Yearly *` page, and `Yearly YYYY` if it exists. Update an existing page in place: its lines stay word for word, and a change is proposed (reference, "Updating a Page").
+A page with no counts (a `files` line, or none) is used as it stands: say it could not be compared.
 
-### Step 2: Find What the Monthly Pages Lack
+### Step 2: Read the Pages
 
-Make the call of "Changed Journals" (reference) for **every** month of the year, page or not.
+Read every `Monthly YYYY-*` page of the year, the previous `Yearly *` page, and `Yearly YYYY` if it exists, with `logseq_get_page` and `detail` `full`. Update an existing page in place: its lines stay word for word, and a change is proposed (reference, "Updating a Page").
 
-- A page whose counts differ: take that month from its journals.
-- A month with `days` above 0 and no page: read it from its journals, paged as in `skills/monthly-summary.md`, Step 3. Name it in your reply, and don't write its monthly page unasked.
-- A page with no counts (a `files` line, or none): use the page, check it as Step 3 says, and say it could not be compared.
+The monthly pages are trusted as they stand. Don't check them against journals or weekly pages. Claim no more than they do, and keep their hedges.
 
-Read one month at a time, following `nextCursor` while `hasMore` is true. Name in the gist and your reply every month or day you were to read and didn't.
+### Step 3: Compress to the Year
 
-### Step 3: Check What You Carry Up
+A signal is what changed across months: where a thread started and where it ended ("first depot in August, fourth by December"). Keep a flat list, with no month headers. State a change only where a monthly page or the previous `Yearly` page shows it. A one-month detail earns a line only if it still mattered at year end.
 
-A monthly page can be wrong, and a yearly page built on it repeats the error. For every milestone, and every claim that something happened or caused something, find the journal block (`logseq_find_blocks` with a distinctive name and the month's dates, following `nextCursor`; `logseq_explore_timeline` over the days around a hit). Claim what the journals say. Where a monthly page says more, tell the user; don't edit that page.
+### Step 4: Carry the Open Items
 
-### Step 4: Compress to the Year
+`## Unresolved` holds the `((uuid))` refs of the monthly pages' `## Unresolved` sections, each once. Don't search for others and don't open them. Say in your reply that they were not re-checked, so some may have closed since.
 
-A signal is what changed across months: where a thread started and where it ended ("first depot in August, fourth by December"). Keep a flat list, with no month headers. State a change only where the journals or a prior page show it. A one-month detail earns a line only if it still mattered at year end.
+### Step 5: Write and Verify
 
-### Step 5: Open Items
-
-Verify as the reference says, with `start_date` January 1 of the year and `end_date` today.
-
-### Step 6: Write and Verify
-
-Make the coverage list (reference, "Coverage") from the monthly pages, the months read from journals and the year's `topConcepts`. Write the page with the shared structure and the roll-up from Step 0:
+Make the coverage list (reference, "Coverage") from the monthly pages and the year's `topConcepts`. Write the page with the shared structure and the roll-up from Step 0:
 
 ```
 summary-source:: explore_timeline 20250101-20251231; days 230; blocks 4100; top Project Atlas 210/140 | Alice 95/80
@@ -72,4 +64,4 @@ Then run the gate:
 <skill-dir>/scripts/check-terseness.sh "<graph>/pages/Yearly YYYY.md"
 ```
 
-It applies the yearly budget: 12-18 words per signal (22 max), 250 words total, 14 items target and 15 max. Once it passes, record each signal's source blocks (reference, "Signal Sources"), run the truth pass (`skills/validate-summary.md`) and report its findings and what the coverage list shows was left off.
+It applies the yearly budget: 12-18 words per signal (22 max), 250 words total, 14 items target and 15 max. Once it passes, record each signal's source blocks (reference, "Signal Sources"): the lines of the monthly pages. Run the truth pass (`skills/validate-summary.md`), which checks the page against the monthly pages, and report its findings, the pages filled in Step 1 and theirs, and what the coverage list shows was left off.
