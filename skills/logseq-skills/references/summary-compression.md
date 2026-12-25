@@ -145,7 +145,7 @@ If a call did fail:
 `## Unresolved` records what was open when the page was written. How to treat it depends on the page:
 
 - **A new page** includes only items that are genuinely still open. Verify current marker state rather than trusting a prior summary's list: items get completed without anyone updating the summary that referenced them, so another page's `## Unresolved` section is a *candidate* list, not an answer.
-- **An existing page for a period that has ended**, whether you are updating it or checking it, keeps every entry it already lists, whatever its marker says now. Items open then are usually done later, so removing them rewrites history. An entry that has since closed is not a mistake on the page: don't remove it, and don't advise removing it.
+- **An existing page for a period that has ended**, whether you are updating it or checking it, keeps every entry it already lists, whatever its marker says now. Items open then are usually done later, so removing them rewrites history. An entry that has since closed is not a mistake on the page: don't remove it, and don't advise removing it. Only `## Unresolved` is kept this way: an update treats the rest of the page as it otherwise would.
 - **An existing page for a period still in progress** treats its own list as candidates too: verify each marker and drop what has closed.
 
 The checks below apply to every item you add to a page, and to the list of a period still in progress.
