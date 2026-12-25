@@ -13,7 +13,6 @@ const source = readFileSync(new URL('../../.github/workflows/release.yml', impor
 
 const WHEEL_NAMES = [
   'logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl',
-  'logseq_mcp_server-${VERSION}-py3-none-macosx_10_12_x86_64.whl',
   'logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl',
 ];
 
@@ -55,12 +54,11 @@ function wheelProblems(text: string): string[] {
   if (!carries || !/zipfile\.ZipFile/.test(carriesRun) || !/sys\.exit\(1 if bad else 0\)/.test(carriesRun)) problems.push('the wheels job does not compare the binary inside every wheel with its target\'s asset');
   for (const [tag, target] of [
     ['macosx_11_0_arm64', 'aarch64-apple-darwin'],
-    ['macosx_10_12_x86_64', 'x86_64-apple-darwin'],
     ['manylinux_2_17_x86_64.musllinux_1_2_x86_64', 'x86_64-unknown-linux-musl'],
   ]) {
     if (!carriesRun.includes(`"${tag}": "${target}"`)) problems.push(`the per-wheel binary check does not pair ${tag} with ${target}`);
   }
-  if (!/test "\$\(find \. -type f \| wc -l\)" -eq 3/.test(runs)) problems.push('the wheels job does not check that the wheel set is exactly three files');
+  if (!/test "\$\(find \. -type f \| wc -l\)" -eq 2/.test(runs)) problems.push('the wheels job does not check that the wheel set is exactly two files');
   for (const wheel of WHEEL_NAMES) if (!runs.includes(`test -f "${wheel}"`)) problems.push(`the wheels job does not check that ${wheel} was built`);
   if (/\b(?:cargo|rustc|npm)\b/.test(runs) || /\bpip3?\s+install\b(?![^\n]*--no-index)/.test(runs) || /-m pip install\b(?![^\n]*--no-index)/.test(runs)) problems.push('the wheels job builds Rust or installs a package from an index: the wheels carry the gated binaries and the job installs nothing');
   const uploads = stepsOf(wheels).filter(step => step.map.get('uses')?.value.startsWith('actions/upload-artifact@'));
@@ -72,7 +70,7 @@ function wheelProblems(text: string): string[] {
     if (!sumsLine.includes(`"${wheel}"`)) problems.push(`SHA256SUMS does not list ${wheel}`);
     if (!releaseRuns.includes(`test -f "${wheel}"`)) problems.push(`the release job does not check that ${wheel} is there`);
   }
-  if (!/test "\$\(find \. -type f \| wc -l\)" -eq 8/.test(releaseRuns)) problems.push('the release job does not check that the release set is exactly eight files before SHA256SUMS');
+  if (!/test "\$\(find \. -type f \| wc -l\)" -eq 6/.test(releaseRuns)) problems.push('the release job does not check that the release set is exactly six files before SHA256SUMS');
   const attest = stepsOf(release).find(step => step.map.get('uses')?.value.startsWith('actions/attest@'));
   const subjects = (attest?.map.get('with')?.map.get('subject-path')?.value ?? '').split('\n').map(line => line.trim());
   for (const subject of ['dist/logseq-mcp-server-*', 'dist/*.whl']) if (!subjects.includes(subject)) problems.push(`the attestation does not cover ${subject}`);
@@ -112,8 +110,8 @@ describe('ADR-0036: release.yml builds the PyPI wheels and attaches them to the 
       expect(problems(changed(' dist/THIRD-PARTY-NOTICES.txt dist/*.whl\n', ' dist/THIRD-PARTY-NOTICES.txt\n'))).toMatch(/draft release is not given the wheels/);
     });
 
-    it('lets the release set grow past eight files unchecked', () => {
-      expect(problems(changed('          test "$(find . -type f | wc -l)" -eq 8\n', ''))).toMatch(/exactly eight files/);
+    it('lets the release set grow past six files unchecked', () => {
+      expect(problems(changed('          test "$(find . -type f | wc -l)" -eq 6\n', ''))).toMatch(/exactly six files/);
     });
 
     it('builds the wheels without the builder, or without its tests', () => {
@@ -132,7 +130,7 @@ describe('ADR-0036: release.yml builds the PyPI wheels and attaches them to the 
     });
 
     it('stops checking the wheel set', () => {
-      expect(problems(changed('          test "$(find . -type f | wc -l)" -eq 3\n', ''))).toMatch(/exactly three files/);
+      expect(problems(changed('          test "$(find . -type f | wc -l)" -eq 2\n', ''))).toMatch(/exactly two files/);
     });
 
     it('rebuilds Rust or installs from an index in the wheels job', () => {

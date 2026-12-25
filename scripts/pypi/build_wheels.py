@@ -41,7 +41,6 @@ MACHO_MAGIC = b"\xcf\xfa\xed\xfe"  # 64-bit Mach-O, little endian
 MACHO_HEADER_SIZE = 32
 MACHO_MAX_LOAD_COMMANDS = 1 << 20  # a real binary's are a few KiB; a larger claim is a malformed file
 MACHO_CPU_ARM64 = 0x0100000C
-MACHO_CPU_X86_64 = 0x01000007
 MH_EXECUTE = 2
 LC_VERSION_MIN_MACOSX = 0x24
 LC_BUILD_VERSION = 0x32
@@ -57,7 +56,6 @@ ELF_OSABI_ALLOWED = (0, 3)  # System V, GNU
 # both Linux tags (ADR-0036). The macOS minimum is the number in the tag, and a binary that needs a newer macOS is refused.
 TARGETS = {
     "aarch64-apple-darwin": (("macosx_11_0_arm64",), "macho-arm64", (11, 0)),
-    "x86_64-apple-darwin": (("macosx_10_12_x86_64",), "macho-x86_64", (10, 12)),
     "x86_64-unknown-linux-musl": (("manylinux_2_17_x86_64", "musllinux_1_2_x86_64"), "elf-x86_64", None),
 }
 
@@ -137,12 +135,11 @@ def macos_minimum(data: bytes, name: str) -> tuple[int, int]:
 def check_binary(data: bytes, name: str, kind: str, target: str, minimum_macos: tuple[int, int] | None) -> None:
     """The binary is for the CPU and operating system its wheel is tagged for, so a mislabeled asset can't ship."""
     if kind.startswith("macho"):
-        wanted = MACHO_CPU_ARM64 if kind == "macho-arm64" else MACHO_CPU_X86_64
         label = f"a 64-bit {kind.removeprefix('macho-')} Mach-O executable"
         if len(data) < MACHO_HEADER_SIZE or data[:4] != MACHO_MAGIC:
             raise BuildError(f"{name} is not {label}, which {target} needs")
         cpu, filetype = struct.unpack("<I4xI", data[4:16])
-        if cpu != wanted or filetype != MH_EXECUTE:
+        if cpu != MACHO_CPU_ARM64 or filetype != MH_EXECUTE:
             raise BuildError(f"{name} is not {label}, which {target} needs")
         found = macos_minimum(data, name)
         if minimum_macos is not None and found > minimum_macos:

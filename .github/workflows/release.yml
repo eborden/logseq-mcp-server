@@ -5,7 +5,7 @@ name: Release
 # Manual only, from main: this workflow never runs on push, tag or pull request. The maintainer starts it from the
 # Actions tab ("Run workflow", branch main). No session runs it, tags or releases anything (ADR-0017, CLAUDE.md).
 #
-# - dry_run (the default): builds every target, runs every gate leg and assembles the release set (binaries, the three
+# - dry_run (the default): builds every target, runs every gate leg and assembles the release set (binaries, the two
 #   PyPI wheels built from them, SHA256SUMS, LICENSE, THIRD-PARTY-NOTICES.txt) as workflow artifacts. It makes no
 #   attestation, no release and no tag.
 # - dry_run off: the same, then attests build provenance for each binary and each wheel and creates a DRAFT release
@@ -100,8 +100,6 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
     steps:
@@ -136,8 +134,8 @@ jobs:
           rustc -vV
 
       # The musl target links a static binary and compiles the C of rusqlite's bundled SQLite (ADR-0041), which needs
-      # musl-gcc. ubuntu-latest has gcc but not musl-gcc, and without it the build script fails. The macOS runners
-      # have a C compiler, so only the Linux leg installs one.
+      # musl-gcc. ubuntu-latest has gcc but not musl-gcc, and without it the build script fails. The macOS runner
+      # has a C compiler, so only the Linux leg installs one.
       - name: Install musl-tools (the C compiler for the musl target)
         if: runner.os == 'Linux'
         run: |
@@ -214,7 +212,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # THIRD-PARTY-NOTICES.txt: the licences of the crates the three targets build, from Cargo.lock (about.toml and
+  # THIRD-PARTY-NOTICES.txt: the licences of the crates the release targets build, from Cargo.lock (about.toml and
   # about.hbs). cargo-about is a release binary, pinned by version and by the SHA-256 of the tarball (from the
   # release's <archive>.sha256 file); to bump it, change both and read that file. It reads only Cargo.lock and the
   # downloaded crates, and runs with the read-only token.
@@ -270,7 +268,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The three PyPI wheels (ADR-0036). A wheel carries one gated binary unmodified, so the wheels are built here, from the
+  # The two PyPI wheels (ADR-0036, ADR-0045). A wheel carries one gated binary unmodified, so the wheels are built here, from the
   # files the legs produced, and ride on the release: the last job checksums, attests and attaches them with the
   # binaries, and pypi.yml later uploads exactly these files to PyPI. Standard-library Python only, no install step, and
   # the read-only token. The builder checks its own inputs (a checksum, the CPU and OS of each binary, the minimum macOS).
@@ -301,13 +299,13 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           cd assets
-          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl; do
+          for target in aarch64-apple-darwin x86_64-unknown-linux-musl; do
             test -f "logseq-mcp-server-${VERSION}-${target}"
           done
           test -f LICENSE
           test -f THIRD-PARTY-NOTICES.txt
-          test "$(find . -type f | wc -l)" -eq 5
-          LC_ALL=C sha256sum "logseq-mcp-server-${VERSION}-aarch64-apple-darwin" "logseq-mcp-server-${VERSION}-x86_64-apple-darwin" "logseq-mcp-server-${VERSION}-x86_64-unknown-linux-musl" LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
+          test "$(find . -type f | wc -l)" -eq 4
+          LC_ALL=C sha256sum "logseq-mcp-server-${VERSION}-aarch64-apple-darwin" "logseq-mcp-server-${VERSION}-x86_64-unknown-linux-musl" LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
 
       - name: Build the wheels
         env:
@@ -337,7 +335,6 @@ jobs:
           version = os.environ["VERSION"]
           pairs = {
               "macosx_11_0_arm64": "aarch64-apple-darwin",
-              "macosx_10_12_x86_64": "x86_64-apple-darwin",
               "manylinux_2_17_x86_64.musllinux_1_2_x86_64": "x86_64-unknown-linux-musl",
           }
           bad = False
@@ -351,15 +348,14 @@ jobs:
           sys.exit(1 if bad else 0)
           PY
 
-      # Exactly the three wheels and nothing else, so an unexpected file can't ride along into the release.
+      # Exactly the two wheels and nothing else, so an unexpected file can't ride along into the release.
       - name: Check the wheel set
         env:
           VERSION: ${{ inputs.version }}
         run: |
           cd wheels
-          test "$(find . -type f | wc -l)" -eq 3
+          test "$(find . -type f | wc -l)" -eq 2
           test -f "logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl"
-          test -f "logseq_mcp_server-${VERSION}-py3-none-macosx_10_12_x86_64.whl"
           test -f "logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl"
 
       - name: Upload the wheels
@@ -411,16 +407,15 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           cd dist
-          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl; do
+          for target in aarch64-apple-darwin x86_64-unknown-linux-musl; do
             test -f "logseq-mcp-server-${VERSION}-${target}"
           done
           test -f LICENSE
           test -f THIRD-PARTY-NOTICES.txt
           test -f "logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl"
-          test -f "logseq_mcp_server-${VERSION}-py3-none-macosx_10_12_x86_64.whl"
           test -f "logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl"
-          test "$(find . -type f | wc -l)" -eq 8
-          LC_ALL=C sha256sum "logseq-mcp-server-${VERSION}-aarch64-apple-darwin" "logseq-mcp-server-${VERSION}-x86_64-apple-darwin" "logseq-mcp-server-${VERSION}-x86_64-unknown-linux-musl" LICENSE THIRD-PARTY-NOTICES.txt "logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl" "logseq_mcp_server-${VERSION}-py3-none-macosx_10_12_x86_64.whl" "logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl" > SHA256SUMS
+          test "$(find . -type f | wc -l)" -eq 6
+          LC_ALL=C sha256sum "logseq-mcp-server-${VERSION}-aarch64-apple-darwin" "logseq-mcp-server-${VERSION}-x86_64-unknown-linux-musl" LICENSE THIRD-PARTY-NOTICES.txt "logseq_mcp_server-${VERSION}-py3-none-macosx_11_0_arm64.whl" "logseq_mcp_server-${VERSION}-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl" > SHA256SUMS
           sha256sum --check SHA256SUMS
           cat SHA256SUMS
 

@@ -6,9 +6,9 @@
 # Apache-2.0, Apache-2.0 OR BSL-1.0, Unlicense OR MIT) pass on whichever of these they offer.
 accepted = ["MIT", "Apache-2.0", "Unicode-3.0", "MPL-2.0"]
 
-# The crates the three release targets build (the same triples as the matrix in release.yml). A crate only a
+# The crates the release targets build (the same triples as the matrix in release.yml). A crate only a
 # Windows or Haiku build needs is left out.
-targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl"]
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]
 
 # What isn't in the binary: test-only and build-script-only crates, and this crate (LICENSE covers it).
 ignore-dev-dependencies = true
