@@ -74,6 +74,15 @@ Merge only items the source itself connects: the same thing followed over days, 
 
 When over the cap, merge what is connected, then drop the least substantial item. A dropped minor item costs less than two facts joined into a claim nobody made. An item already in `## Unresolved` can go too: never state the same open item in both sections.
 
+## Coverage (Monthly and Longer)
+
+The user can't see what the budget dropped. Before writing the page, list:
+
+- every `**Milestone:**` signal on the lower-level pages, and any milestone the journals add
+- the frequently recurring people: those in `summary.topConcepts` with many `days` (it is ordered by `count`, and holds projects and companies too), plus any the user names
+
+Once the page passes the gate, check each item against it. Name each one that isn't there in your reply as deliberately left off, or say that none was. Don't force one on, and don't change the page format for it. Never remove a line already on the page to make room for one.
+
 ## Output Structure
 
 Every summary page carries these sections in this order. `## Unresolved` and `## Personal` are **mandatory even when empty** — an omitted section reads as "never checked", while an empty one reads as "checked, nothing found".
