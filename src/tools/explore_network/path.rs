@@ -19,6 +19,8 @@
 //! the lowest ids, which can hide a path, so a walk that found none says so (`frontier_truncated`), and so does one that found a path after that hop, which
 //! may not be the shortest (a path found at that hop is as short as any). A path that was found is always real. A path has at most `max_depth + 1` pages (at most 4), so it needs no cut to the character
 //! budget (#485).
+//!
+//! With the memory tools on, no path goes through a memory page (ADR-0047 point 8); either end may be one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -32,12 +34,13 @@ use crate::client::LogseqClient;
 use crate::edn::PageId;
 use crate::errors::ToolError;
 use crate::js;
+use crate::memory::Namespace;
 use crate::meta::ResultWarning;
 use crate::resolve::alias::{AliasSet, alias_set_warnings, resolve_alias_sets};
 use crate::resolve::{RETRY_ADVICE, ResolvedPage, require_page};
 use crate::tools::explore_context::resolved_from;
 
-use super::MAX_DEPTH_LIMIT;
+use super::{MAX_DEPTH_LIMIT, left_out};
 
 /// Most pages expanded in one hop. Journal pages link to almost everything, so the frontier can grow into the
 /// thousands; each hop embeds its ids in one query. The lowest ids (the oldest pages) are kept.
@@ -369,6 +372,19 @@ fn no_path_within(miss: Miss<'_>) -> ResultWarning {
 /// Fails with [`ToolError::PageNotFound`] (guidance with the closest names) if either name matches no page, and
 /// [`ToolError::AmbiguousPage`] (with the candidates) if one matches several.
 pub async fn explore_path(client: &LogseqClient, page: &str, to: &str, max_depth: u64, requested_depth: u64) -> Result<PathAnswer, ToolError> {
+    find_path(client, page, to, max_depth, requested_depth, None).await
+}
+
+/// [`explore_path`] with the memory tools' namespace (`None` when they are off): no path goes through a memory page,
+/// though it may start or end at one the call names (ADR-0047 point 8). That is 1 more call, made before the first hop.
+pub(super) async fn find_path(
+    client: &LogseqClient,
+    page: &str,
+    to: &str,
+    max_depth: u64,
+    requested_depth: u64,
+    memory: Option<&Namespace>,
+) -> Result<PathAnswer, ToolError> {
     // Resolve both pages first (exact name, alias or ISO date: one query each), together and, when both are the same
     // name, once. A page that matches none or several fails instead of quietly returning nothing.
     let (resolved_page, resolved_to) = resolve_pages(client, page, to).await?;
@@ -406,6 +422,7 @@ pub async fn explore_path(client: &LogseqClient, page: &str, to: &str, max_depth
     let targets: HashSet<i64> = set_to.members.iter().map(|member| member.id).chain([end.id]).filter(|id| !seeds.contains(id)).collect();
     let aliased = set_page.has_aliases();
     let member_ids: Vec<PageId> = set_page.ids()?;
+    let hidden = if max_depth >= 1 { left_out(client, memory, seeds.iter().chain(&targets).copied().chain([end.id])).await? } else { Vec::new() };
     let mut search = Search { start: start.clone(), seeds, targets, end, reached: HashMap::new(), links: Links::default() };
 
     let mut frontier = vec![start.id];
@@ -432,11 +449,12 @@ pub async fn explore_path(client: &LogseqClient, page: &str, to: &str, max_depth
         };
         let reply = client.execute_datalog_query(&query.text, &query.inputs).await?;
         // `null` is not "no linked pages" (BR-0011): the walk stops here instead of ending "no path"
-        let Some(rows) = connected_rows(&reply)? else {
+        let Some(mut rows) = connected_rows(&reply)? else {
             unavailable_at = Some(hop);
             break;
         };
         walked = hop;
+        rows.retain(|row| hidden.binary_search(&row.connected).is_err());
         match search.hop(rows) {
             Hop::Found { nodes, edges } => {
                 // Only a path found after the cut can be longer than another (see `path_may_not_be_shortest`)

@@ -6,17 +6,20 @@ use crate::edn::{PageId, Query, ground_ids};
 
 /// What a depth's query asks for beyond the pairs it always returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Extras {
+pub struct Extras<'a> {
     /// One more row per pair, `"degree"`: how many pages the connected page links (the roll-up rule, #498). The counts
     /// become `count-distinct`, since the extra join repeats a block.
     pub degree: bool,
     /// One more cell per row: the text of one linking block of the pair (`min` of the blocks' content), `""` on a
     /// `"degree"` row (#498)
     pub snippets: bool,
+    /// Pages a `"degree"` row does not count: the memory pages the walk leaves out (ADR-0047 point 8). The rows of the
+    /// pairs still hold them; the caller drops those.
+    pub uncounted: &'a [PageId],
 }
 
 /// The start of a query: the cells of a row, the count, and the snippet when it is asked for.
-fn find(extras: Extras, source: &str, count: &str) -> String {
+fn find(extras: Extras<'_>, source: &str, count: &str) -> String {
     let snippet = if extras.snippets { " (max ?key)" } else { "" };
     format!("[:find {source} ?connected ?name ?original-name ?journal ?rel-type ({count} ?block){snippet} ")
 }
@@ -27,13 +30,18 @@ fn find(extras: Extras, source: &str, count: &str) -> String {
 /// `((uuid))` ref is a block, and a page's link to itself is no link out. Both directions of the pair are covered, as
 /// they are for the links. A journal makes no `"degree"` row: it is a leaf already, so its count is never read, and a
 /// journal is the connected page with the most blocks and refs, so leaving it out takes most of the join's work.
-const DEGREE_BRANCHES: &str = " \
-     (and [?b1 :block/page ?source] [?b1 :block/refs ?connected] (not [?connected :block/journal? true]) \
-     [?o :block/page ?connected] [?o :block/refs ?block] \
-     [?block :block/name] [(not= ?block ?connected)] [(ground \"degree\") ?rel-type]) \
-     (and [?b1 :block/refs ?source] [?b1 :block/page ?connected] (not [?connected :block/journal? true]) \
-     [?o :block/page ?connected] [?o :block/refs ?block] \
-     [?block :block/name] [(not= ?block ?connected)] [(ground \"degree\") ?rel-type])";
+fn degree_branches(uncounted: &[PageId]) -> String {
+    let uncounted = if uncounted.is_empty() { String::new() } else { format!(" (not {})", ground_ids(uncounted, "?block")) };
+    format!(
+        " \
+         (and [?b1 :block/page ?source] [?b1 :block/refs ?connected] (not [?connected :block/journal? true]) \
+         [?o :block/page ?connected] [?o :block/refs ?block] \
+         [?block :block/name] [(not= ?block ?connected)]{uncounted} [(ground \"degree\") ?rel-type]) \
+         (and [?b1 :block/refs ?source] [?b1 :block/page ?connected] (not [?connected :block/journal? true]) \
+         [?o :block/page ?connected] [?o :block/refs ?block] \
+         [?block :block/name] [(not= ?block ?connected)]{uncounted} [(ground \"degree\") ?rel-type])"
+    )
+}
 
 /// The block's text, for the snippet, as a key that `max` takes the best of among the blocks of a pair:
 /// `[prose, length, content]`, where `prose` is 0 for a text that starts with a link or a tag (`[[` or `#`) and 1 for
@@ -52,10 +60,10 @@ const SNIPPET_CLAUSE: &str = " [(get-else $ ?block :block/content \"\") ?content
 ///
 /// The text keeps two `;;` comments. A comment runs to the end of its line,
 /// so each is followed by a real newline and can't swallow the clauses after it.
-pub fn connected_pages(frontier: &[PageId], extras: Extras) -> Query {
+pub fn connected_pages(frontier: &[PageId], extras: Extras<'_>) -> Query {
     assert!(!frontier.is_empty(), "connectedPages needs at least one frontier id");
     let count = if extras.degree { "count-distinct" } else { "count" };
-    let degree = if extras.degree { DEGREE_BRANCHES } else { "" };
+    let degree = if extras.degree { degree_branches(extras.uncounted) } else { String::new() };
     let snippet = if extras.snippets { SNIPPET_CLAUSE } else { "" };
     Query {
         text: format!(
@@ -81,10 +89,10 @@ pub fn connected_pages(frontier: &[PageId], extras: Extras) -> Query {
 /// pair folds the page `id` into the page `group` (an alias group is folded into its first page).
 /// Rows have the same shape with the group's id as the source, and each count is the number of
 /// distinct blocks across the whole group, so a block that links two names of the group counts once.
-pub fn connected_pages_grouped(pairs: &[(PageId, PageId)], extras: Extras) -> Query {
+pub fn connected_pages_grouped(pairs: &[(PageId, PageId)], extras: Extras<'_>) -> Query {
     assert!(!pairs.is_empty(), "connectedPagesGrouped needs at least one frontier id");
     let pairs: Vec<String> = pairs.iter().map(|(id, group)| format!("[{} {}]", id.get(), group.get())).collect();
-    let degree = if extras.degree { DEGREE_BRANCHES } else { "" };
+    let degree = if extras.degree { degree_branches(extras.uncounted) } else { String::new() };
     let snippet = if extras.snippets { SNIPPET_CLAUSE } else { "" };
     Query {
         text: format!(
@@ -112,9 +120,9 @@ mod tests {
         PageId::new(n).unwrap()
     }
 
-    const PLAIN: Extras = Extras { degree: false, snippets: false };
-    const DEGREE: Extras = Extras { degree: true, snippets: false };
-    const BOTH: Extras = Extras { degree: true, snippets: true };
+    const PLAIN: Extras = Extras { degree: false, snippets: false, uncounted: &[] };
+    const DEGREE: Extras = Extras { degree: true, snippets: false, uncounted: &[] };
+    const BOTH: Extras = Extras { degree: true, snippets: true, uncounted: &[] };
 
     #[test]
     fn the_frontier_is_bound_straight_to_the_source_and_nothing_is_an_input() {
@@ -156,6 +164,23 @@ mod tests {
         assert!(query.text.contains("[(ground \"inbound\") ?rel-type]) (and [?b1 :block/page ?source]"));
         assert!(query.text.contains("[(ground \"degree\") ?rel-type])) [?connected :block/name ?name]"));
         assert!(query.inputs.is_empty());
+    }
+
+    #[test]
+    fn an_uncounted_page_is_left_out_of_both_degree_branches_and_of_nothing_else() {
+        let hidden = [id(20), id(21)];
+        let extras = Extras { degree: true, snippets: false, uncounted: &hidden };
+        let clause = " (not [(ground [20 21]) [?block ...]])";
+        for (query, plain) in [
+            (connected_pages(&[id(10)], extras), connected_pages(&[id(10)], DEGREE)),
+            (connected_pages_grouped(&[(id(10), id(10))], extras), connected_pages_grouped(&[(id(10), id(10))], DEGREE)),
+        ] {
+            assert_eq!(query.text.matches(clause).count(), 2);
+            assert_eq!(query.text.replace(clause, ""), plain.text);
+        }
+        // without a degree row there is nothing to count
+        let uncounted = Extras { uncounted: &hidden, ..PLAIN };
+        assert_eq!(connected_pages(&[id(10)], uncounted), connected_pages(&[id(10)], PLAIN));
     }
 
     #[test]
