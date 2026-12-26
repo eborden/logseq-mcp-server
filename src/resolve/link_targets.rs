@@ -3,6 +3,8 @@
 //! name, then alias), with the same stub and ambiguity rules, so a file-less page counts as a page.
 //! ISO dates and namespace leaves are left out on purpose: `[[2025-01-01]]` and `[[atlas]]` link to
 //! the page with exactly that name, not to a journal or to `projects/atlas`.
+//!
+//! With the memory tools on, a memory page is found by its full name alone (ADR-0048, [`without_memory_names`]).
 
 use std::collections::HashMap;
 
@@ -11,6 +13,8 @@ use crate::client::LogseqClient;
 use crate::edn::PageName;
 use crate::errors::ToolError;
 use crate::js;
+use crate::memory::Namespace;
+use crate::memory_scope::is_marked_memory;
 
 /// What [`resolve_link_targets`] found for each name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +36,14 @@ pub fn link_key(name: &str) -> String {
 
 /// Names are trimmed and lowercased and duplicates are sent once. An empty
 /// list, or one of blank names only, costs no call. Infrastructure errors propagate.
-pub async fn resolve_link_targets(client: &LogseqClient, names: &[&str]) -> Result<LinkTargetResolutions, ToolError> {
+///
+/// `memory` is the memory tools' namespace, `None` when they are off. With it the same query pulls each page's
+/// properties, at no further call.
+pub async fn resolve_link_targets(
+    client: &LogseqClient,
+    names: &[&str],
+    memory: Option<&Namespace>,
+) -> Result<LinkTargetResolutions, ToolError> {
     let mut keys: Vec<String> = Vec::new();
     for name in names {
         let key = link_key(name);
@@ -45,7 +56,7 @@ pub async fn resolve_link_targets(client: &LogseqClient, names: &[&str]) -> Resu
         return Ok(LinkTargetResolutions { resolutions, unavailable: false });
     }
 
-    let query = queries::link_targets(&keys.iter().map(|key| PageName::new(key)).collect::<Vec<_>>());
+    let query = queries::link_targets(&keys.iter().map(|key| PageName::new(key)).collect::<Vec<_>>(), memory.is_some());
     let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
     let rows = wire::link_target_rows(&answer)?;
     let unavailable = rows.is_none();
@@ -58,10 +69,28 @@ pub async fn resolve_link_targets(client: &LogseqClient, names: &[&str]) -> Resu
     }
     for key in keys {
         // The name is the key, trimmed and lowercase already
-        let resolution = by_name.get(&key).and_then(|rows| resolve_from_rows(&key, rows)).unwrap_or(Resolution::NotFound);
+        let mut rows = by_name.remove(&key).unwrap_or_default();
+        if let Some(namespace) = memory {
+            rows = without_memory_names(namespace, rows);
+        }
+        let resolution = resolve_from_rows(&key, &rows).unwrap_or(Resolution::NotFound);
         resolutions.insert(key, resolution);
     }
     Ok(LinkTargetResolutions { resolutions, unavailable })
+}
+
+/// The rows of one name without the memory pages the name only leads to by an alias (ADR-0048): a `[[term]]` reaches a
+/// memory page by its full name alone. When a memory page declares the name, a page that is no memory and declares it
+/// too keeps it, as its own name. With no such page the name is the memory's, and only a page with a file that has
+/// that very name is left.
+fn without_memory_names(namespace: &Namespace, rows: Vec<wire::ResolverRow>) -> Vec<wire::ResolverRow> {
+    let memory = |row: &wire::ResolverRow| is_marked_memory(namespace, &row.page.lower_name(), row.page.marked);
+    let alias = |row: &wire::ResolverRow| row.via.as_deref() == Some("alias");
+    if !rows.iter().any(|row| alias(row) && memory(row)) {
+        return rows;
+    }
+    let declared_elsewhere = rows.iter().any(|row| alias(row) && row.page.has_file && !memory(row));
+    rows.into_iter().filter(|row| (!alias(row) && row.page.has_file) || (declared_elsewhere && !memory(row))).collect()
 }
 
 #[cfg(test)]

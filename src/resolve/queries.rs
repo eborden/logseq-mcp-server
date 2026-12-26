@@ -49,14 +49,17 @@ pub fn namespace_leaf_pages(leaf: &PageName) -> Query {
 /// whose `:block/alias` points at it. The name rides along so each row can be matched to the term it
 /// answers. The names go in as one string collection (`:in $ [?n ...]`), never as query text, and are
 /// lowercase by construction. `:block/file` is pulled so a file-less stub can be told from a written page.
-pub fn link_targets(names: &[PageName]) -> Query {
+/// `with_properties` pulls `:block/properties` too, which says whether a page is a memory (ADR-0048).
+pub fn link_targets(names: &[PageName], with_properties: bool) -> Query {
     assert!(!names.is_empty(), "linkTargets needs at least one page name");
+    let properties = if with_properties { " :block/properties" } else { "" };
     Query {
-        text: "[:find (pull ?page [:db/id :block/name :block/original-name :block/file]) ?via ?n :in $ [?n ...] :where \
-               (or-join [?n ?page ?via] \
-               (and [?page :block/name ?n] [(ground \"name\") ?via]) \
-               (and [?stub :block/name ?n] [?page :block/alias ?stub] [(ground \"alias\") ?via]))]"
-            .to_owned(),
+        text: format!(
+            "[:find (pull ?page [:db/id :block/name :block/original-name :block/file{properties}]) ?via ?n :in $ [?n ...] :where \
+             (or-join [?n ?page ?via] \
+             (and [?page :block/name ?n] [(ground \"name\") ?via]) \
+             (and [?stub :block/name ?n] [?page :block/alias ?stub] [(ground \"alias\") ?via]))]"
+        ),
         inputs: vec![DatalogInput::PageNames(names.to_vec())],
     }
 }
@@ -151,7 +154,9 @@ mod tests {
 
     #[test]
     fn the_link_targets_bind_the_names_as_one_collection() {
-        let query = link_targets(&[PageName::new("Alice"), PageName::new("Project \"Atlas\"")]);
+        let query = link_targets(&[PageName::new("Alice"), PageName::new("Project \"Atlas\"")], false);
+        assert!(!query.text.contains(":block/properties"));
+        assert!(link_targets(&[PageName::new("Alice")], true).text.contains(":block/file :block/properties]"));
         assert_eq!(query.inputs, vec![DatalogInput::PageNames(vec![PageName::new("alice"), PageName::new("project \"atlas\"")])]);
         assert_eq!(query.inputs[0].to_edn(), r#"["alice","project \"atlas\""]"#);
         assert!(!query.text.contains("alice"), "no name is embedded in the text");

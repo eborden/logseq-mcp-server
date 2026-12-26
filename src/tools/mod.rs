@@ -100,7 +100,7 @@ pub async fn call(
     arguments: Option<JsonObject>,
 ) -> Option<Result<CallToolResult, ToolError>> {
     match name {
-        check_links::NAME => Some(check_links::call(client, files, tips_enabled, arguments).await),
+        check_links::NAME => Some(check_links::call_with(client, files, tips_enabled, memory.map(|m| &m.namespace), arguments).await),
         explore_context::NAME => Some(explore_context::call_with(client, tips_enabled, snapshots, memory.map(|m| &m.namespace), arguments).await),
         explore_network::NAME => Some(explore_network::call_with(client, tips_enabled, snapshots, memory.map(|m| &m.namespace), arguments).await),
         explore_timeline::NAME => Some(explore_timeline::call_with(client, tips_enabled, clock, snapshots, memory.map(|m| &m.namespace), arguments).await),
