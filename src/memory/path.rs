@@ -190,6 +190,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_path_is_echoed_up_to_the_length_bound_and_no_further() {
+        // both are refused for their capital, so only the length decides what is shown
+        let value = |chars: usize| {
+            let path = format!("/memories/{}A", "a".repeat(chars - "/memories/A".len()));
+            assert_eq!(path.len(), chars);
+            (MemoryPath::parse(&path, "path").unwrap_err().value, path)
+        };
+        let (shown, path) = value(MAX_PATH_CHARS);
+        assert_eq!(shown, format!("\"{path}\""));
+        let (shown, _) = value(MAX_PATH_CHARS + 1);
+        assert_eq!(shown, format!("a string of {} characters", MAX_PATH_CHARS + 1));
+    }
+
+    #[test]
     fn a_refused_path_that_is_too_long_is_not_echoed() {
         let long = format!("/memories/{}", "a".repeat(10_000));
         let error = MemoryPath::parse(&long, "path").unwrap_err();
