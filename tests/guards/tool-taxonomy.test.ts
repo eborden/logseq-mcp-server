@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import {
   ALLOWED_PARAMETERS,
+  MEMORY_NAME_PATTERN,
+  MEMORY_PARAMETERS,
+  MEMORY_VERBS,
   taxonomyViolations,
   V1_PARAMETER_NAMES,
   TYPE_VERBS,
@@ -19,10 +22,65 @@ import {
  * landed; the list was empty and the constant removed with the v2.0.0 release prep (#499), so every recorded tool is held
  * to the rules. `taxonomyViolations` keeps its `allowances` argument, which the tests below use to prove each rule can
  * fail and a stale entry is reported.
+ *
+ * ADR-0047 adds the `memory` kind, recorded apart (tests/data/parity/tool-list-memory.json, the tools a `memory` config
+ * section adds): `logseq_memory_<command>`, the command's verb, and the parameters of its table.
  */
 
 const TOOL_LIST_FILE = new URL('../../tests/data/parity/tool-list.json', import.meta.url);
 const recorded = JSON.parse(readFileSync(TOOL_LIST_FILE, 'utf-8')) as TaxonomyTool[];
+
+const MEMORY_LIST_FILE = new URL('../../tests/data/parity/tool-list-memory.json', import.meta.url);
+const memoryRecorded = JSON.parse(readFileSync(MEMORY_LIST_FILE, 'utf-8')) as TaxonomyTool[];
+
+describe('the memory kind (ADR-0047)', () => {
+  it('holds every tool of the recorded memory list to the rules', () => {
+    expect(memoryRecorded.length).toBeGreaterThan(0);
+    expect(taxonomyViolations(memoryRecorded, [])).toEqual([]);
+  });
+
+  it('keeps the two lists apart: only memory tools are memory tools', () => {
+    for (const tool of memoryRecorded) expect(tool.name).toMatch(MEMORY_NAME_PATTERN);
+    for (const tool of recorded) expect(tool.name).not.toMatch(/^logseq_memory_/);
+  });
+
+  it('has the six commands of the ADR table, each with a verb and its parameters', () => {
+    const commands = ['view', 'create', 'str_replace', 'insert', 'delete', 'rename'];
+    expect(Object.keys(MEMORY_VERBS)).toEqual(commands);
+    expect(Object.keys(MEMORY_PARAMETERS)).toEqual(commands.map(command => `logseq_memory_${command}`));
+    // The table in the ADR itself: | `logseq_memory_<command>` | `param`, ... | hints |
+    const adr = readFileSync(new URL('../../docs/adr/0047-memory-tool-kind.md', import.meta.url), 'utf-8');
+    const table = Object.fromEntries(
+      [...adr.matchAll(/^\| `(logseq_memory_[a-z_]+)` \| ([^|]*)\|/gm)].map(row => [row[1], [...row[2].matchAll(/`([a-z_]+)`/g)].map(match => match[1])])
+    );
+    expect(table).toEqual(MEMORY_PARAMETERS);
+  });
+
+  const view: TaxonomyTool = { name: 'logseq_memory_view', description: 'View it.', inputSchema: { properties: { path: {}, view_range: {}, cursor: {} } } };
+
+  it('passes a conforming memory tool', () => {
+    expect(taxonomyViolations([view], [])).toEqual([]);
+  });
+
+  it('fails a command outside the six', () => {
+    expect(taxonomyViolations([{ ...view, name: 'logseq_memory_append' }], [])).toEqual([expect.stringContaining('the name must match')]);
+  });
+
+  it.each(Object.entries(MEMORY_VERBS))('command %s opens with %s, and no other verb', (command, verb) => {
+    const tool = (opening: string): TaxonomyTool => ({ name: `logseq_memory_${command}`, description: `${opening} it.`, inputSchema: { properties: {} } });
+    expect(taxonomyViolations([tool(verb)], [])).toEqual([]);
+    for (const other of [...Object.values(MEMORY_VERBS), ...Object.values(TYPE_VERBS)].filter(v => v !== verb)) {
+      expect(taxonomyViolations([tool(other)], [])).toEqual([expect.stringContaining(`must open with "${verb}"`)]);
+    }
+  });
+
+  it('fails a parameter the table does not give the tool', () => {
+    for (const parameter of ['file_text', 'page', 'limit']) {
+      const tool = { ...view, inputSchema: { properties: { path: {}, [parameter]: {} } } };
+      expect(taxonomyViolations([tool], []), parameter).toEqual([expect.stringContaining(`the parameter ${parameter} is not in`)]);
+    }
+  });
+});
 
 describe('tool taxonomy (ADR-0037)', () => {
   it('holds every tool of the recorded list to the naming rules', () => {

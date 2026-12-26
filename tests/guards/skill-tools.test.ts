@@ -41,6 +41,7 @@ import {
 
 const SKILLS_DIR = fileURLToPath(new URL('../../skills/logseq-skills', import.meta.url));
 const TOOL_LIST_FILE = new URL('../../tests/data/parity/tool-list.json', import.meta.url);
+const MEMORY_TOOL_LIST_FILE = new URL('../../tests/data/parity/tool-list-memory.json', import.meta.url);
 
 /** The skill's tool reference, relative to SKILLS_DIR: one file per tool type (ADR-0037), each tool a heading in its type's file. */
 const TOOL_REFERENCE_PATHS: readonly string[] = [
@@ -53,11 +54,14 @@ const TOOL_REFERENCE_PATHS: readonly string[] = [
 /** The minimum number of `json tool=<name>` examples per tool (#497: the worked examples are checked against the schema). */
 const MIN_EXAMPLES_PER_TOOL = 2;
 
-/** Tools the tool reference has no heading for yet. Empty: every tool has its section. */
-const MISSING_SECTION_ALLOWANCES: readonly string[] = [];
+/**
+ * Tools the tool reference has no heading (and so no examples) for yet. The memory tools are off unless a config turns
+ * them on (ADR-0047), and the skill describes their kind in #924, which deletes the entry.
+ */
+const MISSING_SECTION_ALLOWANCES: readonly string[] = ['logseq_memory_view'];
 
 describe('the skills name only real tools (#486)', () => {
-  const tools = JSON.parse(readFileSync(TOOL_LIST_FILE, 'utf-8')) as RecordedTool[];
+  const tools = [TOOL_LIST_FILE, MEMORY_TOOL_LIST_FILE].flatMap(file => JSON.parse(readFileSync(file, 'utf-8')) as RecordedTool[]);
   const files = markdownFiles(SKILLS_DIR)
     .sort()
     .map(full => ({ path: relative(SKILLS_DIR, full), text: readFileSync(full, 'utf-8') }));

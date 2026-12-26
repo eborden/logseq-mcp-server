@@ -418,8 +418,9 @@ export function skillViolations(files: SkillFile[], tools: RecordedTool[], optio
     if (sections.has(tool.name) && options.missingSectionAllowances.includes(tool.name)) {
       out.push(`${options.referencePaths.join(', ')}: ${tool.name} now has a heading, so delete it from MISSING_SECTION_ALLOWANCES`);
     }
+    // A tool with no section yet has nowhere to put its examples
     const count = examples.get(tool.name) ?? 0;
-    if (count < options.minExamples) {
+    if (count < options.minExamples && !options.missingSectionAllowances.includes(tool.name)) {
       out.push(`${tool.name} has ${count} "json tool=${tool.name}" examples, the minimum is ${options.minExamples}`);
     }
   }

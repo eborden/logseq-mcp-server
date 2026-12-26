@@ -6,6 +6,9 @@ import {
   approxTokens,
   DESCRIPTION_ALLOWANCES,
   DESCRIPTION_CAP,
+  MEMORY_HINTS,
+  MEMORY_TOOL_LIST_BUDGET_CHARS,
+  memoryListViolations,
   NON_IDEMPOTENT,
   PARAM_ALIASES,
   TOOL_LIST_BUDGET_CHARS,
@@ -23,6 +26,10 @@ import {
  *   3. every description says what the tool can't find (ADR-0015),
  *   4. the tool count, and read-only annotations on every tool (ADR-0008, ADR-0001).
  * A change to a name, description or schema is a change to that file, and shows up in review as a JSON diff.
+ *
+ * The tools a `memory` section adds (ADR-0047) are recorded apart, in tests/data/parity/tool-list-memory.json, with a
+ * budget of their own and the hints of the ADR's table (`memoryListViolations`). The limits above are of the tools a
+ * server without the section lists.
  */
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -35,6 +42,8 @@ type RecordedTool = {
   inputSchema?: { properties?: Record<string, { default?: unknown }>; required?: string[] };
 };
 const tools = JSON.parse(readFileSync(TOOL_LIST_FILE, 'utf-8')) as RecordedTool[];
+const MEMORY_LIST_FILE = new URL('../../tests/data/parity/tool-list-memory.json', import.meta.url);
+const memoryTools = JSON.parse(readFileSync(MEMORY_LIST_FILE, 'utf-8')) as RecordedTool[];
 
 describe('tools/list guardrails', () => {
   it('lists the 10 tools, once each, with the logseq_ prefix', () => {
@@ -152,12 +161,61 @@ describe('tools/list guardrails', () => {
     });
   });
 
+  describe('the memory tools (ADR-0047)', () => {
+    it('lists the memory tools, once each, and none of them in the other list', () => {
+      expect(memoryTools.map(t => t.name)).toEqual(['logseq_memory_view']);
+      for (const tool of memoryTools) expect(tools.map(t => t.name)).not.toContain(tool.name);
+    });
+
+    it('holds them to their budget, the description cap, the "Can\'t find" line and the hints of the ADR table', () => {
+      expect(memoryListViolations(memoryTools)).toEqual([]);
+    });
+
+    const conforming = {
+      name: 'logseq_memory_view',
+      title: 'View a memory',
+      description: "View it. Can't find: x.",
+      annotations: { title: 'View a memory', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    };
+
+    it('passes a conforming memory tool', () => {
+      expect(memoryListViolations([conforming])).toEqual([]);
+    });
+
+    it('can fail on the budget, which the other tools\' headroom does not raise', () => {
+      expect(MEMORY_TOOL_LIST_BUDGET_CHARS).toBe(6_000);
+      const padding = 'x'.repeat(MEMORY_TOOL_LIST_BUDGET_CHARS - JSON.stringify([{ ...conforming, inputSchema: '' }]).length);
+      expect(memoryListViolations([{ ...conforming, inputSchema: padding } as never])).toEqual([]);
+      expect(memoryListViolations([{ ...conforming, inputSchema: `${padding}x` } as never])).toEqual([
+        expect.stringContaining('over their budget of 6000'),
+      ]);
+    });
+
+    it('can fail on the cap, with no allowance, and on a missing "Can\'t find" line', () => {
+      const description = `View it. Can't find: ${'x'.repeat(DESCRIPTION_CAP)}`;
+      expect(memoryListViolations([{ ...conforming, description }])).toEqual([expect.stringContaining('over the cap of 400')]);
+      expect(memoryListViolations([{ ...conforming, description: 'View it.' }])).toEqual([expect.stringContaining('"Can\'t find"')]);
+    });
+
+    it.each(['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'])('can fail on %s', hint => {
+      const annotations = { ...conforming.annotations, [hint]: !conforming.annotations[hint as 'readOnlyHint'] };
+      expect(memoryListViolations([{ ...conforming, annotations }])).toEqual([expect.stringContaining(hint)]);
+    });
+
+    it('holds each command to its own row of the table, and fails a tool that has none', () => {
+      expect(Object.keys(MEMORY_HINTS)).toHaveLength(6);
+      const remove = { ...conforming, name: 'logseq_memory_delete' };
+      expect(memoryListViolations([remove])).toEqual([expect.stringContaining('readOnlyHint: false'), expect.stringContaining('destructiveHint: true')]);
+      expect(memoryListViolations([{ ...conforming, name: 'logseq_memory_append' }])).toEqual([expect.stringContaining('not a tool of')]);
+    });
+  });
+
   describe('one module per tool (ADR-0005)', () => {
-    it('has exactly one module in src/tools for each recorded tool, and no other', () => {
+    it('has exactly one module in src/tools for each recorded tool, the memory tools included, and no other', () => {
       const toolsDir = join(ROOT, 'src', 'tools');
       const modules = readdirSync(toolsDir).filter(entry => entry !== 'mod.rs').sort();
       // A second implementation of a tool (a `*_http` or `*_datalog` module, or any extra module) would be listed here
-      expect(modules).toEqual(tools.map(tool => tool.name.replace(/^logseq_/, '')).sort());
+      expect(modules).toEqual([...tools, ...memoryTools].map(tool => tool.name.replace(/^logseq_/, '')).sort());
       for (const module of modules) {
         expect(statSync(join(toolsDir, module)).isDirectory(), `${module} is a directory module`).toBe(true);
         expect(readdirSync(join(toolsDir, module)), `${module} has its mod.rs`).toContain('mod.rs');
