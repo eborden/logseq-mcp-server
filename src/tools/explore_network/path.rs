@@ -247,12 +247,17 @@ fn is_infrastructure(error: &ToolError) -> bool {
 /// Both pages resolved at once. The same name (ignoring case and surrounding whitespace) is resolved once. When both
 /// fail, the error is deterministic: a connection, timeout or auth error first, then the first page's, then the
 /// second's, whichever request happened to finish first.
-async fn resolve_pages(client: &LogseqClient, page: &str, to: &str) -> Result<(ResolvedPage, ResolvedPage), ToolError> {
+async fn resolve_pages(
+    client: &LogseqClient,
+    page: &str,
+    to: &str,
+    memory: Option<&Namespace>,
+) -> Result<(ResolvedPage, ResolvedPage), ToolError> {
     if js::trim(page).to_lowercase() == js::trim(to).to_lowercase() {
-        let resolved = require_page(client, page).await?;
+        let resolved = require_page(client, page, memory).await?;
         return Ok((resolved.clone(), resolved));
     }
-    let (first, second) = tokio::join!(require_page(client, page), require_page(client, to));
+    let (first, second) = tokio::join!(require_page(client, page, memory), require_page(client, to, memory));
     match (first, second) {
         (Ok(first), Ok(second)) => Ok((first, second)),
         (Err(first), Err(second)) => Err(if is_infrastructure(&first) || !is_infrastructure(&second) { first } else { second }),
@@ -387,7 +392,7 @@ pub(super) async fn find_path(
 ) -> Result<PathAnswer, ToolError> {
     // Resolve both pages first (exact name, alias or ISO date: one query each), together and, when both are the same
     // name, once. A page that matches none or several fails instead of quietly returning nothing.
-    let (resolved_page, resolved_to) = resolve_pages(client, page, to).await?;
+    let (resolved_page, resolved_to) = resolve_pages(client, page, to, memory).await?;
     let (start, end) = (page_node(page, &resolved_page)?, page_node(to, &resolved_to)?);
 
     // The names each page goes by (#69): one query for both, none when neither has an alias

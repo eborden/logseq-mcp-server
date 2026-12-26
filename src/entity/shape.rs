@@ -89,7 +89,8 @@ pub(crate) struct PulledPage {
     journal: Option<bool>,
     pub(crate) file: Option<EntityRef>,
     pub(crate) alias: Option<Vec<EntityRef>>,
-    properties: Option<Object>,
+    /// Read for the memory marker (ADR-0048)
+    pub(crate) properties: Option<Properties>,
     #[serde(rename = "journal-day")]
     journal_day: Option<Number>,
 }

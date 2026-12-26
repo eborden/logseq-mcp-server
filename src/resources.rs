@@ -18,7 +18,8 @@ use crate::instructions::SERVER_INSTRUCTIONS;
 use crate::markdown::{FooterMeta, PageRenderOptions, render_page, with_footer};
 use crate::mcp_error::{mcp_error, resource_not_found};
 use crate::prompts;
-use crate::tools::{self, get_page::get_page};
+use crate::memory::Namespace;
+use crate::tools::{self, get_page::get_page_in};
 
 const PAGE_URI_PREFIX: &str = "logseq://page/";
 pub const PAGE_URI_TEMPLATE: &str = "logseq://page/{name}";
@@ -149,9 +150,9 @@ fn page_name_from_uri(uri: &str) -> Result<String, ErrorData> {
 
 /// Read a page as Markdown text. A missing page is a resource-not-found error, an ambiguous name
 /// an invalid-params one, and anything else (LogSeq down, an answer it shouldn't give) an internal error.
-async fn read_page(client: &LogseqClient, uri: &str) -> Result<ReadResourceResult, ErrorData> {
+async fn read_page(client: &LogseqClient, uri: &str, memory: Option<&Namespace>) -> Result<ReadResourceResult, ErrorData> {
     let name = page_name_from_uri(uri)?;
-    let page = match get_page(client, &name, true, false).await {
+    let page = match get_page_in(client, &name, true, false, memory).await {
         Ok(page) => page,
         // rmcp rewrites -32002 to -32602 for a client that negotiated protocol 2026-07-28 or newer (SEP-2164); the
         // SDK the recorded results came from can't negotiate that version, so no result differs for a version both speak, and the rewrite stays (#299)
@@ -175,11 +176,17 @@ async fn read_page(client: &LogseqClient, uri: &str) -> Result<ReadResourceResul
 
 /// `resources/read`.
 pub async fn read(client: &LogseqClient, uri: &str) -> Result<ReadResourceResult, ErrorData> {
+    read_with(client, uri, None).await
+}
+
+/// [`read`] with the memory tools' namespace, `None` when they are off: the page is resolved as `logseq_get_page`
+/// resolves it (ADR-0048).
+pub async fn read_with(client: &LogseqClient, uri: &str, memory: Option<&Namespace>) -> Result<ReadResourceResult, ErrorData> {
     if uri == GUIDE_URI {
         return Ok(ReadResourceResult::new(vec![ResourceContents::text(build_guide(), uri).with_mime_type(MARKDOWN)]));
     }
     if uri.starts_with(PAGE_URI_PREFIX) {
-        return read_page(client, uri).await;
+        return read_page(client, uri, memory).await;
     }
     Err(resource_not_found(&format!("Unknown resource {}. Available: {AVAILABLE}.", Value::from(uri)), uri))
 }

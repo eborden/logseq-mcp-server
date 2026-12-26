@@ -324,16 +324,16 @@ async fn an_alias_that_a_listed_page_declares_too_stays_a_suggestion() {
 }
 
 #[tokio::test]
-async fn a_missed_page_or_link_name_of_find_blocks_can_still_suggest_a_memory_page() {
-    // Those suggestions are the shared page resolver's, which this exclusion does not reach (out of scope of #916)
-    for (args, suggested) in [
+async fn a_missed_page_or_link_name_of_find_blocks_suggests_no_memory_page() {
+    // the shared page resolver's suggestions (ADR-0048)
+    for (args, hidden) in [
         (json!({"page": "agent/memories/terse-pr"}), "agent/memories/terse-prs"),
         (json!({"links_to": ["terse quokk"]}), "terse quokka"),
     ] {
         let logseq = mock_logseq_answering(|request| if query_of(request).contains("ends-with?") { json!([]) } else { answer(request) }).await;
         let error = blocks_with(&logseq, &snapshots(), Some(&namespace()), args.clone()).await.unwrap_err();
         let ToolError::PageNotFound(missing) = &error else { panic!("{args}: {error}") };
-        assert!(missing.suggestions.iter().any(|name| name == suggested), "{args}: {error}");
+        assert!(!missing.suggestions.iter().any(|name| name == hidden), "{args}: {error}");
     }
 }
 

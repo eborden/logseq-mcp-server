@@ -85,7 +85,7 @@ fn mentions_unavailable_warning() -> ResultWarning {
 /// except the page named (ADR-0047 point 8): 1 more query, when something mentions the page.
 pub async fn fetch(client: &LogseqClient, name: &str, period: Option<Period>, with_refs: bool, memory: Option<&Namespace>) -> Result<Found, ToolError> {
     // Resolve the name first (exact name, alias or ISO date, in one query)
-    let resolved = require_page(client, name).await?;
+    let resolved = require_page(client, name, memory).await?;
     let lookup_name = resolved.lookup_name.clone();
 
     // The names this page goes by (#69): a page with no `alias::` costs no call here

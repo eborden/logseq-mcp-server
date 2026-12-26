@@ -879,7 +879,7 @@ fn backlinks_unavailable_warning(page: &str) -> ResultWarning {
 /// [`ToolError::AmbiguousPage`] (with the candidates) if several do.
 async fn read_context(client: &LogseqClient, page_name: &str, memory: Option<&Namespace>) -> Result<ContextList, ToolError> {
     // Query 1: resolve the main page (exact name, alias or ISO date, in one query)
-    let resolved = require_page(client, page_name).await?;
+    let resolved = require_page(client, page_name, memory).await?;
     let main_page = resolved.page.raw.clone();
 
     // The names this page goes by (#69): a page with no `alias::` costs no call here

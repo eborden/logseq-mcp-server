@@ -516,7 +516,7 @@ async fn listing_of(
     clock: Clock,
 ) -> Result<Listing, ToolError> {
     // The pages, resolved after every argument is checked, so a refusal makes no call
-    let scope = resolve_scope(client, args.page.as_deref(), args.links_to.as_deref().unwrap_or_default()).await?;
+    let scope = resolve_scope(client, args.page.as_deref(), args.links_to.as_deref().unwrap_or_default(), memory).await?;
     let filters = filters.clone().scoped(scope);
     let mut left_out = LeftOut::new(memory);
     let Some(query) = filters.query.as_deref() else { return read_listing(client, &filters, &mut left_out).await };

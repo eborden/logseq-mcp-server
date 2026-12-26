@@ -9,6 +9,8 @@ use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde_json::Value;
 
 use crate::entity::shape;
+use crate::memory::{Namespace, is_memory};
+use crate::memory_scope::{ListedName as NameOfPage, hidden_name_ids, is_memory_page};
 use crate::wire::{DATALOG_METHOD, Id, ResponseError, entity_id, items, parse};
 
 /// A page as a Datalog pull answers it, with the fields the tools read.
@@ -24,6 +26,8 @@ pub struct PulledPage {
     /// The page has at least one `:block/alias` link. LogSeq stores each alias
     /// in both directions, so a page without any has no aliases and the alias lookup is skipped.
     pub has_alias_links: bool,
+    /// The pull holds the memory marker (`agent-memory:: true`); `false` for a pull with no properties
+    pub marked: bool,
     /// The entity as LogSeq sent it, whole (`pull [*]`), for a tool whose result carries the page
     /// (BR-0004). `Null` for a page built without one.
     pub raw: Value,
@@ -39,6 +43,7 @@ impl PulledPage {
             original_name: shape.original_name,
             has_file: shape.file.is_some(),
             has_alias_links: shape.alias.is_some_and(|links| !links.is_empty()),
+            marked: is_memory(shape.properties.as_ref()),
             raw: raw.cloned().unwrap_or(Value::Null),
         }
     }
@@ -191,6 +196,30 @@ struct ListedName {
 /// `originalName` is absent is `None`.
 pub fn page_names(answer: &Value, method: &str) -> Result<Option<Vec<Option<String>>>, ResponseError> {
     Ok(parse::<Option<Vec<ListedName>>>(method, answer)?.map(|pages| pages.into_iter().map(|page| page.original_name).collect()))
+}
+
+/// [`page_names`] without the memory pages of `namespace` and the names only they go by
+/// ([`hidden_name_ids`]). It reads each page's id, name, file, alias links and properties too.
+pub fn page_names_without_memories(
+    answer: &Value,
+    method: &str,
+    namespace: &Namespace,
+) -> Result<Option<Vec<Option<String>>>, ResponseError> {
+    let Some(pages) = parse::<Option<Vec<shape::EditorPage>>>(method, answer)? else { return Ok(None) };
+    let alias_ids: Vec<Vec<i64>> =
+        pages.iter().map(|page| page.alias.iter().flatten().filter_map(|link| link.id).collect()).collect();
+    let listed: Vec<NameOfPage<'_>> = pages
+        .iter()
+        .zip(&alias_ids)
+        .map(|(page, alias_ids)| NameOfPage {
+            id: page.id.0,
+            written: page.file.is_some(),
+            memory: is_memory_page(namespace, &page.name, page.properties.as_ref()),
+            alias_ids,
+        })
+        .collect();
+    let hidden = hidden_name_ids(&listed);
+    Ok(Some(pages.into_iter().filter(|page| !hidden.contains(&page.id.0)).map(|page| page.original_name).collect()))
 }
 
 #[cfg(test)]
