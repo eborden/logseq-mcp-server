@@ -26,8 +26,9 @@ pub const PAGE_URI_TEMPLATE: &str = "logseq://page/{name}";
 /// Longest page name accepted in a resource URI, in characters, matching the prompt topic limit.
 const MAX_PAGE_NAME_LENGTH: usize = 200;
 
-/// Most characters of a page's properties and blocks returned in one read. A page can be far larger
-/// than a context window; the cut is announced at the end of the text, never silent (BR-0006).
+/// Most characters of a page's properties and blocks returned in one read, less the status line under the title
+/// when the page is cut or carries a warning. A page can be far larger than a context window; the cut is announced
+/// there and at the end of the text, never silent (BR-0006, BR-0013).
 pub const MAX_PAGE_CHARS: usize = 50_000;
 
 const MARKDOWN: &str = "text/markdown";
@@ -166,7 +167,8 @@ async fn read_page(client: &LogseqClient, uri: &str) -> Result<ReadResourceResul
         PageRenderOptions { blocks_fetched: true, max_chars: Some(MAX_PAGE_CHARS), cut_notice: Some(&cut_notice), fallback_title: Some(&name) },
     );
     // A page carries `warnings` only when LogSeq gave no answer for its blocks (`page_blocks_unavailable`, BR-0011). The
-    // footer is then the same one `logseq_get_page` renders; with no warning the text is the page alone.
+    // footer is then the same one `logseq_get_page` renders. A page that is warned or cut also says so under its title
+    // (BR-0013); any other is the page alone.
     let text = with_footer(text, &FooterMeta::of_result(&page, &[]));
     Ok(ReadResourceResult::new(vec![ResourceContents::text(text, uri).with_mime_type(MARKDOWN)]))
 }

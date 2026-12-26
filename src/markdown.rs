@@ -1001,6 +1001,17 @@ mod tests {
     }
 
     #[test]
+    fn a_warned_page_that_fits_its_cap_exactly_is_cut_to_make_room_for_the_line_380() {
+        // ten bullets of 33 characters with the line break: 330, which fits the cap until the warning brings the line
+        let bullet = format!("- {}", "x".repeat(30));
+        let blocks: Vec<Value> = (0..10).map(|_| json!({"content": "x".repeat(30)})).collect();
+        let alice = json!({"originalName": "Alice", "children": blocks, "warnings": [{"message": "m"}]});
+        let options = PageRenderOptions { blocks_fetched: true, max_chars: Some(330), cut_notice: Some("[Cut here.]"), ..Default::default() };
+        let text = with_footer(render_page(&alice, options), &FooterMeta::of_result(&alice, &[]));
+        assert_eq!(text, format!("# Alice\n\n{LINE}\n\n{}\n\n[Cut here.]\n\n---\nWarnings:\n- m\n", vec![bullet; 8].join("\n")));
+    }
+
+    #[test]
     fn a_page_cut_at_its_cap_says_so_after_its_title_and_the_line_counts_against_the_cap_380() {
         // ten bullets of 32 characters, 33 with the line break: 330 in all
         let bullet = format!("- {}", "x".repeat(30));
