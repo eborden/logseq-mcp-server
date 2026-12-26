@@ -16,6 +16,8 @@ use crate::block_tree::{build_block_trees, camelize_keys};
 use crate::client::LogseqClient;
 use crate::entity::id_of;
 use crate::errors::ToolError;
+use crate::memory::Namespace;
+use crate::memory_scope::memory_page_ids;
 use crate::meta::ResultWarning;
 use crate::period::Period;
 use crate::resolve::RETRY_ADVICE;
@@ -103,7 +105,10 @@ fn trees_of(blocks: Vec<Map<String, Value>>, page_ids: &[i64]) -> (HashMap<i64, 
 
 /// The days of a period as entries: the journal pages in it (every one, with no block or with some) and the blocks on
 /// them as trees, oldest day first or newest first.
-pub async fn fetch(client: &LogseqClient, period: Period, newest_first: bool) -> Result<Found, ToolError> {
+///
+/// With `memory`, the memory tools' namespace, a memory page is no concept (ADR-0047 point 8): 1 more query, when a block
+/// links a page. The blocks are all the user's own, on journal pages, so none is left out.
+pub async fn fetch(client: &LogseqClient, period: Period, newest_first: bool, memory: Option<&Namespace>) -> Result<Found, ToolError> {
     // Query 1: journal pages (may be empty). A `null` answer is not an empty one (BR-0011, #269): it reads as no journals
     // here, and a warning says it was no answer.
     let mut unavailable: Vec<ResultWarning> = Vec::new();
@@ -133,6 +138,11 @@ pub async fn fetch(client: &LogseqClient, period: Period, newest_first: bool) ->
         (trees, refs_by_block) = trees_of(rows.unwrap_or_default(), &page_ids);
     }
 
+    let not_concepts = match memory.filter(|_| refs_by_block.values().any(|concepts| !concepts.is_empty())) {
+        Some(namespace) => memory_page_ids(client, namespace).await?,
+        None => Default::default(),
+    };
+
     let entries = journals
         .into_iter()
         .map(|journal| {
@@ -141,5 +151,5 @@ pub async fn fetch(client: &LogseqClient, period: Period, newest_first: bool) ->
             Entry { date: Some(journal.day), page: Value::Object(journal.page), blocks }
         })
         .collect();
-    Ok(Found { entries, refs_by_block, warnings: unavailable, answered: Vec::new(), span: None, group: Default::default() })
+    Ok(Found { entries, refs_by_block, warnings: unavailable, answered: Vec::new(), span: None, not_concepts })
 }
