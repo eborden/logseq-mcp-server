@@ -8,6 +8,7 @@
 //!   index" is a fact of the types and of SQLite (`SQLITE_OPEN_READ_ONLY`), not a promise (BR-0002).
 //! - **One writer.** A lease row in the file names the process that may write. A second server on the same file gets
 //!   [`StoreError::LeaseHeld`] and reads. A lease that is not renewed runs out, so a crashed writer does not hold it for ever.
+//!   [`inspect`] answers whether it is held, and for which model the index is built, without writing anything (#893).
 //! - **A page is one transaction.** [`IndexWriter::replace_page`] swaps a page's chunks and its row together, so a reader
 //!   sees the page old or new, and a failure midway leaves the old page. Doing it twice with the same record leaves the same state.
 //! - **A page's name, and a move.** A page row carries the page's lowercase name ([`PageLabel`]) beside its uuid, so the reconciler can tell a page it
@@ -28,6 +29,7 @@
 //!
 //! Vectors are stored as unit vectors in half precision (see `vector`), so a cosine is a dot product.
 
+mod inspect;
 mod path;
 mod read;
 mod reader;
@@ -46,6 +48,7 @@ use std::time::Duration;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, InterruptHandle};
 
+pub use inspect::{Inspection, inspect};
 pub use path::{INDEX_FILE_NAME, IndexPath, PathRefusal, default_index_path, repository_root};
 pub use reader::IndexReader;
 pub use schema::SCHEMA_VERSION;
