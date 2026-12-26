@@ -1,5 +1,5 @@
 //! What the memory tools are built on (#905, ADR-0046, ADR-0047): the path a memory is named by, the namespace
-//! it maps into, and what makes a page a memory. Pure: nothing here calls LogSeq.
+//! it maps into, what makes a page a memory, and how its text reads as lines. Pure: nothing here calls LogSeq.
 
 use serde_json::Value;
 
@@ -9,6 +9,7 @@ use crate::wire::{Properties, PropertyValue};
 // A module of its own, so nothing else here (the write code to come included) can reach the private fields of
 // `MemoryPath` and `Namespace` and build one without parsing (ADR-0046 point 4).
 mod path;
+pub mod lines;
 
 pub use path::{DEFAULT_NAMESPACE, MAX_NAMESPACE_CHARS, MAX_PATH_CHARS, MAX_SEGMENTS, MemoryPath, Namespace};
 
