@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use crate::block_tree::build_block_trees_ordered;
 use crate::entity::id_of;
 use crate::js;
-use crate::markdown::{Body, OutlineOptions, page_link, page_title, property_lines, render_outline, resolved_from_line};
+use crate::markdown::{Body, NO_BLOCKS_LINE, OutlineOptions, has_warning, page_link, page_title, property_lines, render_outline, resolved_from_line};
+use crate::meta::PAGE_BLOCKS_UNAVAILABLE;
 
 /// What [`render_topic_context`] takes (`ContextRenderOptions`).
 #[derive(Debug, Clone, Copy)]
@@ -132,10 +133,13 @@ pub fn render_topic_context(context: &Value, options: ContextRenderOptions) -> B
 
     let section = heading_level + 1;
 
-    // Blocks
+    // Blocks. None sent here is not none there: an earlier page of a cursor read or `max_blocks` may account for them,
+    // and LogSeq may not have answered (BR-0011). The page has none only when the read was answered and counted none
     if blocks.is_empty() {
-        lines.push("(this page has no blocks)".to_owned());
-        lines.push(String::new());
+        if total_of(context, "blocks") == Some(0) && !has_warning(context, PAGE_BLOCKS_UNAVAILABLE) {
+            lines.push(NO_BLOCKS_LINE.to_owned());
+            lines.push(String::new());
+        }
     } else {
         // Properties are rendered above, so the block that holds them is not repeated
         let outline = render_outline(&own, OutlineOptions { compact, skip_pre_blocks: props.from_pre_block, ..Default::default() });
@@ -397,7 +401,7 @@ mod tests {
             "page": "2025-01-01",
             "resolvedFrom": {"name": "2025-01-01", "matchedBy": "journal-date", "resolvedTo": "Jan 1st, 2025"},
             "mainPage": {"id": 1, "name": "jan 1st, 2025", "original-name": "Jan 1st, 2025"},
-            "directBlocks": [], "relatedPages": [], "references": [],
+            "totals": {"blocks": 0}, "directBlocks": [], "relatedPages": [], "references": [],
             "temporalContext": {"isJournal": true, "date": 20250101},
         });
         assert_eq!(
@@ -406,6 +410,21 @@ mod tests {
         );
         // no mainPage name: the topic is the title
         assert!(text(render_topic_context(&json!({"page": "atlas", "directBlocks": []}), ContextRenderOptions::default())).starts_with("# atlas\n"));
+    }
+
+    #[test]
+    fn a_context_with_no_block_to_show_says_the_page_has_none_only_when_the_read_counted_none_908() {
+        let text_of = |extra: Value| {
+            let mut context = json!({"page": "atlas", "directBlocks": []});
+            context.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            text(render_topic_context(&context, ContextRenderOptions::default()))
+        };
+        assert_eq!(text_of(json!({"totals": {"blocks": 0}})), format!("# atlas\n\n{NO_BLOCKS_LINE}\n"));
+        // blocks that were sent earlier or left out, a total that isn't there, and a read LogSeq did not answer
+        assert_eq!(text_of(json!({"totals": {"blocks": 2}})), "# atlas\n");
+        assert_eq!(text_of(json!({})), "# atlas\n");
+        let unanswered = text_of(json!({"totals": {"blocks": 0}, "warnings": [{"code": PAGE_BLOCKS_UNAVAILABLE, "message": "m"}]}));
+        assert!(!unanswered.contains(NO_BLOCKS_LINE), "{unanswered}");
     }
 
     #[test]

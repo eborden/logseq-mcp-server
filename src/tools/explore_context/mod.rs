@@ -63,7 +63,7 @@ use crate::entity::{id_of, journal_day_of, journal_flag};
 use crate::errors::{InvalidParameter, MatchedBy, ToolError};
 use crate::markdown::{FooterMeta, with_footer};
 use crate::markdown_context::{ContextRenderOptions, render_topic_context};
-use crate::meta::ResultWarning;
+use crate::meta::{PAGE_BLOCKS_UNAVAILABLE, ResultWarning};
 use crate::output_format::OutputFormat;
 use crate::paging::{Cut, NEXT_PAGE, PagedCut, Resumed, Stale, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::params::{ParamAliases, resolve_param_aliases};
@@ -816,7 +816,7 @@ fn temporal_context(page: &Value) -> TemporalContext {
 /// LogSeq answered `null` to the query for the blocks of the page (or of its alias group).
 fn page_blocks_unavailable(page: &str) -> ResultWarning {
     ResultWarning::new(
-        "page_blocks_unavailable",
+        PAGE_BLOCKS_UNAVAILABLE,
         format!(
             "LogSeq returned no answer when looking up the blocks of \"{page}\" (possibly no graph open or a re-index in progress), \
              so the empty directBlocks may not mean the page has none. {RETRY_ADVICE}"
