@@ -80,7 +80,8 @@ Date: 2026-12-26
 
 - test: `tests/guards/tool-taxonomy.test.ts` (a tool of a fifth kind, or a new parameter, fails until the rules file names it)
 - test: `tests/guards/tool-taxonomy.test.ts` (the taxonomy rules in `tests/guards/tool-taxonomy-rules.ts` hold the `memory` kind, its verbs and the parameters above)
-- test: `tests/rust-guards/tool-list-live.test.ts` (with the feature off the live tool list equals the recorded one and a memory tool's name is unknown; with it on the live list adds the memory tools)
-- test: `tests/guards/tool-list.test.ts` (the memory tools fit 6,000 characters, measured apart from the other tools)
+- test: `tests/parity.rs` (with the feature off the server's `tools/list` equals the recorded one, `tests/data/parity/tool-list.json`)
+- test: `tests/rust-guards/tool-list-live.test.ts` (with the feature off no memory tool is listed and a memory tool's name is unknown; with it on the live list adds the memory tools, leaves every other tool as it was, and the added ones fit 6,000 characters)
+- test: `tests/guards/tool-list.test.ts` (the recorded memory tools fit 6,000 characters, measured apart from the other tools)
 - none-yet: #905 (integration tests for each command and a repeat of each write; `find`, `explore` and semantic results hold no memory page and their counts agree)
 - reviewer: a new memory tool or parameter is added to this kind's table by a new ADR
