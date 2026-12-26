@@ -625,16 +625,16 @@ async fn an_inspection_says_who_holds_the_lease_and_what_the_index_was_built_wit
 
     let (writer, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000)).unwrap();
     let digest = embedder().identity().digest;
-    let held = Inspection { lease_held: true, digest: Some(digest.clone()), last_reconciled_ms: None };
+    let held = Inspection { lease_held: true, digest: Some(digest.clone()) };
     assert_eq!(inspect(&scratch.index(), 1_000 + 29_999, BUSY), Ok(held.clone()));
     // Run out by the time asked about, as `IndexWriter::open` judges it, and asking took nothing.
-    assert_eq!(inspect(&scratch.index(), 1_000 + 30_000, BUSY), Ok(Inspection { lease_held: false, ..held }));
+    assert_eq!(inspect(&scratch.index(), 1_000 + 30_000, BUSY), Ok(Inspection { lease_held: false, ..held.clone() }));
     writer.mark_reconciled().unwrap();
     let finished = inspect(&scratch.index(), 1_000, BUSY).unwrap();
-    assert_eq!((finished.lease_held, finished.last_reconciled_ms), (true, Some(1_000)));
+    assert_eq!(finished, held);
     writer.heartbeat().expect("the lease is still the writer's");
     drop(writer);
-    assert_eq!(inspect(&scratch.index(), 1_000, BUSY), Ok(Inspection { lease_held: false, digest: Some(digest), last_reconciled_ms: Some(1_000) }), "a released lease");
+    assert_eq!(inspect(&scratch.index(), 1_000, BUSY), Ok(Inspection { lease_held: false, digest: Some(digest) }), "a released lease");
 }
 
 #[test]

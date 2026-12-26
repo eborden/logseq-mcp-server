@@ -229,6 +229,7 @@ impl Graph {
 type FailRule = Box<dyn Fn(&[String], usize) -> Option<EmbedError> + Send + Sync>;
 /// What a test hangs on the n-th `embed_documents` call.
 type Hook = Box<dyn Fn() + Send + Sync>;
+type Once = Box<dyn FnOnce() + Send>;
 
 /// Its counters and cues are shared with the embedders it reconnects to (#893), so a test reads them all in one place.
 struct Recording {
@@ -249,6 +250,8 @@ struct Recording {
     /// How many times a replaced model was connected to (#893), and what that fails with while it can't be.
     reconnects: Arc<AtomicUsize>,
     reconnect_down: Arc<Mutex<Option<EmbedError>>>,
+    /// Run once, on the next connect to a replaced model.
+    on_reconnect: Arc<Mutex<Option<Once>>>,
 }
 
 impl Recording {
@@ -266,6 +269,7 @@ impl Recording {
             digest_down: Arc::default(),
             reconnects: Arc::default(),
             reconnect_down: Arc::default(),
+            on_reconnect: Arc::default(),
         })
     }
 
@@ -338,6 +342,9 @@ impl Embedder for Recording {
 
     async fn reconnect(&self, digest: String) -> Result<Recording, EmbedError> {
         self.reconnects.fetch_add(1, Ordering::SeqCst);
+        if let Some(hook) = self.on_reconnect.lock().unwrap().take() {
+            hook();
+        }
         let down = self.reconnect_down.lock().unwrap().clone();
         if let Some(error) = down {
             return Err(error);
@@ -355,6 +362,7 @@ impl Embedder for Recording {
             digest_down: Arc::clone(&self.digest_down),
             reconnects: Arc::clone(&self.reconnects),
             reconnect_down: Arc::clone(&self.reconnect_down),
+            on_reconnect: Arc::clone(&self.on_reconnect),
         })
     }
 }
@@ -2869,6 +2877,141 @@ async fn an_index_deleted_after_the_model_was_replaced_is_built_with_the_new_mod
     assert_eq!((world.embedder.digest_checks(), world.embedder.reconnects()), (1, 1));
     stop(task).await;
     assert_eq!(read_as(&world, &new_manifest(&world)), Ok((5, 7)), "never written under the old digest");
+}
+
+// ---- what may pass, and what cannot, while a rebuild is pending (#893) ----
+
+/// How many `getCurrentGraph` calls LogSeq has had.
+fn graph_calls(world: &World) -> usize {
+    world.graph.lock().unwrap().graph_calls
+}
+
+/// LogSeq fails the next ten `getCurrentGraph` calls: two whole tries of a boot's attempts.
+fn fail_the_next_two_tries(graph: &mut Graph) {
+    graph.graph_outage = Some(GraphOutage { calls: graph.graph_calls + 1..=graph.graph_calls + 2 * Start::default().attempts as usize, null: false });
+}
+
+#[tokio::test]
+async fn a_locked_index_and_then_a_logseq_that_does_not_answer_do_not_end_a_pending_rebuild() {
+    let world = World::stalling().await;
+    standard(&world);
+    let mut setup = refreshing_every(&world, 20);
+    setup.writer.busy_timeout = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world)).await;
+    // As the new model is connected, something else locks the index file, so the open that follows finds it busy; and LogSeq stops answering.
+    let locked: Arc<Mutex<Option<Connection>>> = Arc::default();
+    let (holder, graph, path) = (Arc::clone(&locked), Arc::clone(&world.graph), world.index_path());
+    *world.embedder.on_reconnect.lock().unwrap() = Some(Box::new(move || {
+        let connection = Connection::open(path.as_path()).unwrap();
+        connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+        *holder.lock().unwrap() = Some(connection);
+        fail_the_next_two_tries(&mut graph.lock().unwrap());
+    }));
+    pull_a_new_model(&world);
+    until("the change is found", || locked.lock().unwrap().is_some()).await;
+    let calls = graph_calls(&world);
+    until("LogSeq answers again", || graph_calls(&world) > calls + 2 * Start::default().attempts as usize + 1).await;
+    assert!(!task.is_finished(), "{:?}", world.status.snapshot());
+    assert!(world.status.snapshot().model_changed);
+    drop(locked.lock().unwrap().take());
+    until("the index is built again", || rested(&world) && world.embedder.texts_asked() == 14).await;
+    stop(task).await;
+    assert_eq!(read_as(&world, &new_manifest(&world)), Ok((5, 7)));
+}
+
+#[tokio::test]
+async fn an_index_deleted_while_logseq_does_not_answer_is_built_once_it_does_and_nothing_says_to_restart() {
+    let world = World::stalling().await;
+    standard(&world);
+    let mut setup = refreshing_every(&world, 3_600_000);
+    setup.settings.heartbeat = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world)).await;
+    let seen: Arc<Mutex<Vec<Option<PassEnd>>>> = Arc::default();
+    {
+        let mut graph = world.graph.lock().unwrap();
+        let (record, status) = (Arc::clone(&seen), Arc::clone(&world.status));
+        graph.on_each_graph_call = Some(Box::new(move |_| record.lock().unwrap().push(status.snapshot().last_pass)));
+        fail_the_next_two_tries(&mut graph);
+    }
+    std::fs::remove_file(world.index_path().as_path()).unwrap();
+    until("it is built again", || rested(&world) && world.embedder.texts_asked() == 14).await;
+    stop(task).await;
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() > 2 * Start::default().attempts as usize);
+    assert_eq!(seen.iter().take(2 * Start::default().attempts as usize).filter(|end| end.is_some()).count(), 0, "no stopped writer is left to be reported: {seen:?}");
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_be_connected_as_things_are_is_asked_about_once_an_interval_and_again_for_another_index() {
+    let world = World::new().await;
+    standard(&world);
+    let (keeper, task) = waiting_behind_another_server(&world).await;
+    *world.embedder.reconnect_down.lock().unwrap() = Some(EmbedError::Permanent("vectors of another length".to_owned()));
+    pull_a_new_model(&world);
+    // The keeper stops, and the takeover cannot connect the new model.
+    drop(keeper);
+    until("it tries", || world.embedder.reconnects() == 1).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!((world.embedder.digest_checks(), world.embedder.reconnects()), (1, 1), "not at every poll: nothing has changed that could let it work");
+    assert!(!inspect(&world.index_path(), Clock::System.now_ms(), Duration::from_secs(5)).unwrap().lease_held);
+    // Another server can: the index is another one, which is asked about at once, and again not at every poll.
+    let builder = another_server_builds_it_again(&world).await;
+    until("it asks about the new index", || world.embedder.reconnects() == 2).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(world.embedder.reconnects(), 2);
+    assert!(world.status.snapshot().model_changed && !task.is_finished());
+    stop(task).await;
+    drop(builder);
+}
+
+#[tokio::test]
+async fn a_server_that_let_the_lease_go_sees_another_one_rebuild_long_before_its_own_next_try() {
+    let world = World::new().await;
+    standard(&world);
+    let mut setup = refreshing_every(&world, 3_600_000);
+    setup.settings.heartbeat = Duration::from_millis(20);
+    setup.start.lease_poll = Duration::from_millis(10);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world)).await;
+    *world.embedder.reconnect_down.lock().unwrap() = Some(EmbedError::Permanent("vectors of another length".to_owned()));
+    pull_a_new_model(&world);
+    std::fs::remove_file(world.index_path().as_path()).unwrap();
+    until("it tries, and fails", || world.embedder.reconnects() == 1).await;
+    says_it_is_being_rebuilt(&world).await;
+    // Its next try is an hour off. Another server takes the index over and builds it meanwhile.
+    *world.embedder.reconnect_down.lock().unwrap() = None;
+    let builder = another_server_builds_it_again(&world).await;
+    until("it searches that server's index", || !world.status.snapshot().model_changed).await;
+    assert_eq!(world.status.snapshot().state, State::OtherWriter);
+    assert!(search(&world).prepare("alpha").await.is_ok());
+    stop(task).await;
+    drop(builder);
+}
+
+#[tokio::test]
+async fn a_rebuild_for_a_new_model_waits_for_the_graph_the_index_is_for() {
+    let world = World::new().await;
+    standard(&world);
+    let task = keep(&world, refreshing_every(&world, 20));
+    until("the first pass", || rested(&world)).await;
+    let entries = entries_as(&world, &world.manifest());
+    *world.embedder.reconnect_down.lock().unwrap() = Some(EmbedError::Transient("down".to_owned()));
+    pull_a_new_model(&world);
+    until("the change is found", || world.embedder.reconnects() >= 1).await;
+    // The user switches graph before the new model can be connected.
+    world.graph.lock().unwrap().other_graph_after = Some(0);
+    *world.embedder.reconnect_down.lock().unwrap() = None;
+    let calls = graph_calls(&world);
+    until("it looks again, several times", || graph_calls(&world) >= calls + 10).await;
+    assert_eq!(world.embedder.texts_asked(), 7, "nothing of the other graph is embedded");
+    assert_eq!(entries_as(&world, &world.manifest()), entries, "and the index is as it was");
+    assert!(world.status.snapshot().model_changed && !task.is_finished());
+    world.graph.lock().unwrap().other_graph_after = None;
+    until("the index is built again", || rested(&world) && world.embedder.texts_asked() == 14).await;
+    stop(task).await;
+    assert_eq!(read_as(&world, &new_manifest(&world)), Ok((5, 7)));
 }
 
 // ---- the whole path, through the HTTP embedder ----
