@@ -45,7 +45,7 @@ The skeleton (#87) and its content:
 
 | Page | Exists to test |
 |---|---|
-| `logseq-mcp-fixture-sentinel` | `requireFixtureGraph` (`tests/integration/helpers/fixture-graph.ts`) checks for it and its `fixture-version:: 1` property, so a test run fails loud against any other graph. |
+| `logseq-mcp-fixture-sentinel` | `requireFixtureGraph` (`tests/integration/helpers/fixture-graph.ts`) checks for it and its `fixture-version:: 2` property, so a test run fails loud against any other graph. |
 
 `fixture-version` and `FIXTURE_VERSION` in the helper change together. Bump both when the tests
 start depending on content an older copy of the fixture doesn't have.
@@ -156,7 +156,7 @@ the page and finds nothing. The page-level properties the integration tests (`fi
 | `project borealis` | `alias` (`roadmap`), `type`, `status` (`planning`) | `type` = `project` finds all three project pages |
 | `project cascade` | `alias` (`roadmap`), `type`, `status` (`active`), `tags` (`planning`, a set) | `tags` = `planning` finds it |
 | `property types` | `type` (`reference`), `category` (`[[test data]]`, a set), `created-by` (`Alice`, camelCase `createdBy` on the entity) | `created-by`, `createdBy` or `CREATED_BY` = `Alice` finds it; `category` = `test data` finds it |
-| `logseq-mcp-fixture-sentinel` | `fixture-version` (the number `1`) | `fixture-version` = `1` or `"1"` finds it |
+| `logseq-mcp-fixture-sentinel` | `fixture-version` (the number `2`) | `fixture-version` = `2` or `"2"` finds it |
 
 `names` answers against the same pages: `alice`, `carol` and `archive` are pages (the last two have no file), `atlas`
 is the alias of `project atlas`, `roadmap` is declared by two pages and so names no one page, and `dave` has no page

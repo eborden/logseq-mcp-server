@@ -32,7 +32,7 @@ function fakeLogseq(open: () => string, pages: string[] = ['alice', 'logseq-mcp-
       return method === 'logseq.App.getCurrentGraph' ? { path: open() } : null;
     },
     async executeDatalogQuery(query: string) {
-      if (query.includes('pull')) return [[{ properties: { 'fixture-version': 1 } }]];
+      if (query.includes('pull')) return [[{ properties: { 'fixture-version': 2 } }]];
       if (query.includes(BLOCK_OF_FIXTURE_PAGE)) return query.includes('?b :block/uuid') ? [['alice']] : [];
       if (query.includes(BLOCK_OF_PROBE_PAGE)) return query.includes('?b :block/uuid') ? [[`${PROBE_PREFIX} page`]] : [];
       if (query.includes('#uuid')) return [];
@@ -68,7 +68,7 @@ beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), 'probe-write-')));
   copy = instancePaths(root).graph;
   await mkdir(join(copy, 'pages'), { recursive: true });
-  await writeFile(join(copy, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'fixture-version:: 1\n');
+  await writeFile(join(copy, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'fixture-version:: 2\n');
   await record();
 });
 
@@ -117,7 +117,7 @@ describe('the write gate', () => {
   it('refuses another open graph, even one with the same folder names and sentinel', async () => {
     const other = join(await mkdtemp(join(root, 'other-')), '.logseq-instance', 'graph');
     await mkdir(join(other, 'pages'), { recursive: true });
-    await writeFile(join(other, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'fixture-version:: 1\n');
+    await writeFile(join(other, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'fixture-version:: 2\n');
     const { client, writes } = fakeLogseq(() => other);
     await expect(open(client)).rejects.toThrow(/does not have .* open/);
     expect(writes()).toEqual([]);
@@ -227,7 +227,7 @@ describe('the write gate', () => {
     const { client } = fakeLogseq(() => copy);
     const writer = await open(client);
     await expect(writer.appendToPageFile('alice', 'x')).rejects.toThrow(WriteRefused);
-    expect(await readFile(join(copy, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'utf-8')).toBe('fixture-version:: 1\n');
+    expect(await readFile(join(copy, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'utf-8')).toBe('fixture-version:: 2\n');
   });
 
   it('knows a probe page by its prefix, in any case', () => {

@@ -16,7 +16,7 @@ import { getPageQuery } from './page-queries.js';
 export const FIXTURE_SENTINEL_PAGE = 'logseq-mcp-fixture-sentinel';
 
 /** The `fixture-version` the tests expect. Bump it with the property on the sentinel page. */
-export const FIXTURE_VERSION = 1;
+export const FIXTURE_VERSION = 2;
 
 const SETUP_POINTER =
   'Open tests/fixtures/graph as its own graph in LogSeq and make it the current graph. ' +

@@ -80,7 +80,7 @@ How it differs from the other suites (`helpers/semantic-setup.ts`):
 1. **Open the folder as its own graph.** In LogSeq desktop, open the graph menu (top of the left sidebar), choose **Add new graph** (or **Open a local directory**), and pick `tests/fixtures/graph` inside your checkout. LogSeq names the graph after the folder (`graph`). Your own graph stays where it is.
 2. **Make it the current graph in the window that runs the HTTP API server**, and keep a single LogSeq window open while testing. Graph switching can't be scripted: the plugin API cannot list or switch graphs, and the `logseq://graph/<name>` deep link opens the graph in a *new window* while the API keeps serving the window that started the server. A second window looks right on screen but is not what the API serves; the guard catches that.
 3. **Enable the HTTP API on a port other than 12315** (Settings → Features → API, then the server's host and port), and write a config file for it somewhere other than `~/.logseq-mcp/` (see "Server configuration" below).
-4. **Check it.** Search for the page `logseq-mcp-fixture-sentinel`. It should exist and show `fixture-version: 1`. If it is missing, re-index the graph (graph menu → **Re-index**).
+4. **Check it.** Search for the page `logseq-mcp-fixture-sentinel`. It should exist and show `fixture-version: 2`. If it is missing, re-index the graph (graph menu → **Re-index**).
 5. **Run** `LOGSEQ_MCP_CONFIG=/absolute/path/to/that/config.json npm run test:integration`.
 6. **Restore the fixture.** That LogSeq rewrites the committed `logseq/config.edn` and adds `logseq/bak/`: run `git checkout -- tests/fixtures/graph`, delete `tests/fixtures/graph/logseq/bak/`, and check that `git status` shows nothing under `tests/fixtures/graph/`.
 

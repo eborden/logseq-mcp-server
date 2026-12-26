@@ -132,9 +132,9 @@ describe('logseq_find_pages names and page properties, against the fixture graph
     });
 
     it('matches a number as the text JavaScript writes it', async () => {
-      // `fixture-version:: 1` on the sentinel page
-      expect(await withProperty('fixture-version', 1)).toEqual(['logseq-mcp-fixture-sentinel']);
-      expect(await withProperty('fixture-version', '1')).toEqual(['logseq-mcp-fixture-sentinel']);
+      // `fixture-version:: 2` on the sentinel page
+      expect(await withProperty('fixture-version', 2)).toEqual(['logseq-mcp-fixture-sentinel']);
+      expect(await withProperty('fixture-version', '2')).toEqual(['logseq-mcp-fixture-sentinel']);
     });
 
     it('matches the exact value, and finds nothing for a part of it, another case, or a block property', async () => {
