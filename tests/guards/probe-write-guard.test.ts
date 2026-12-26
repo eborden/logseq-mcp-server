@@ -1,0 +1,226 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LogseqClient } from '../../scripts/lib/logseq-api.js';
+import { GATED_METHODS, isProbePage, openWriteGate, PROBE_PREFIX, WriteRefused } from '../../scripts/lib/write-target.js';
+import { instancePaths } from '../../scripts/logseq-instance/instance.js';
+
+// The write probes (#906) are the only tooling that writes to a graph. These tests pin the gate they go through:
+// no write without PROBE_WRITE=1, none to anything but this checkout's instance copy, and none to a page the probe
+// did not make. They run on a fake LogSeq and a temporary folder.
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const API = 'http://127.0.0.1:12345';
+const BLOCK_OF_FIXTURE_PAGE = '11111111-1111-4111-8111-111111111111';
+const BLOCK_OF_PROBE_PAGE = '22222222-2222-4222-8222-222222222222';
+
+let root: string;
+let copy: string;
+
+/** A fake LogSeq: the open graph, the pages it holds and every API method it was asked for. */
+function fakeLogseq(open: () => string, pages: string[] = ['alice', 'logseq-mcp-fixture-sentinel']) {
+  const calls: string[] = [];
+  const client = {
+    async callAPI(method: string) {
+      calls.push(method);
+      return method === 'logseq.App.getCurrentGraph' ? { path: open() } : null;
+    },
+    async executeDatalogQuery(query: string) {
+      if (query.includes('pull')) return [[{ properties: { 'fixture-version': 1 } }]];
+      if (query.includes(BLOCK_OF_FIXTURE_PAGE)) return query.includes('?b :block/uuid') ? [['alice']] : [];
+      if (query.includes(BLOCK_OF_PROBE_PAGE)) return query.includes('?b :block/uuid') ? [[`${PROBE_PREFIX} page`]] : [];
+      if (query.includes('#uuid')) return [];
+      return pages.map(name => [name]);
+    }
+  };
+  const writes = () => calls.filter(method => method !== 'logseq.App.getCurrentGraph');
+  return { client: client as unknown as LogseqClient, calls, writes };
+}
+
+async function record(overrides: Record<string, unknown> = {}) {
+  const paths = instancePaths(root);
+  await writeFile(
+    paths.record,
+    JSON.stringify({
+      pid: 4321,
+      port: 12345,
+      apiUrl: API,
+      graphDir: copy,
+      profileDir: paths.profile,
+      configPath: paths.config,
+      logPath: paths.log,
+      startedAt: '2025-01-01T00:00:00.000Z',
+      ...overrides
+    })
+  );
+}
+
+const on = { PROBE_WRITE: '1' };
+const open = (client: LogseqClient, env: Record<string, string> = on, apiUrl = API) => openWriteGate(client, apiUrl, root, env);
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'probe-write-')));
+  copy = instancePaths(root).graph;
+  await mkdir(join(copy, 'pages'), { recursive: true });
+  await writeFile(join(copy, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'fixture-version:: 1\n');
+  await record();
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+describe('the write gate', () => {
+  it('opens on this checkout’s instance copy', async () => {
+    const { client } = fakeLogseq(() => copy);
+    await expect(open(client)).resolves.toMatchObject({ graphDir: copy });
+  });
+
+  it('makes no call at all without PROBE_WRITE=1', async () => {
+    for (const env of [{}, { PROBE_WRITE: '0' }, { PROBE_WRITE: 'true' }, { PROBE_EDIT: '1' }] as Record<string, string>[]) {
+      const { client, calls } = fakeLogseq(() => copy);
+      await expect(open(client, env)).rejects.toThrow(/PROBE_WRITE is not 1/);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('refuses a config that is not the recorded instance’s, without a call', async () => {
+    for (const apiUrl of ['http://127.0.0.1:12315', 'http://127.0.0.1:12346', 'http://localhost:12345']) {
+      const { client, calls } = fakeLogseq(() => copy);
+      await expect(open(client, on, apiUrl)).rejects.toThrow(/apiUrl is not the recorded instance/);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('refuses a recorded address outside the instance ports', async () => {
+    for (const apiUrl of ['http://127.0.0.1:12315', 'http://example.com:12345', 'http://127.0.0.1']) {
+      await record({ apiUrl });
+      const { client, writes } = fakeLogseq(() => copy);
+      await expect(open(client, on, apiUrl)).rejects.toThrow(/not an instance address/);
+      expect(writes()).toEqual([]);
+    }
+  });
+
+  it('refuses when no instance is recorded', async () => {
+    await rm(instancePaths(root).record);
+    const { client, calls } = fakeLogseq(() => copy);
+    await expect(open(client)).rejects.toThrow(/no instance is recorded/);
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses another open graph, even one with the same folder names and sentinel', async () => {
+    const other = join(await mkdtemp(join(root, 'other-')), '.logseq-instance', 'graph');
+    await mkdir(join(other, 'pages'), { recursive: true });
+    await writeFile(join(other, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'fixture-version:: 1\n');
+    const { client, writes } = fakeLogseq(() => other);
+    await expect(open(client)).rejects.toThrow(/does not have .* open/);
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses a copy that is a link to another folder', async () => {
+    const elsewhere = await mkdtemp(join(root, 'elsewhere-'));
+    await rm(copy, { recursive: true });
+    await symlink(elsewhere, copy);
+    await record({ graphDir: elsewhere });
+    const { client, writes } = fakeLogseq(() => elsewhere);
+    await expect(open(client)).rejects.toThrow(/is not a directory of this checkout/);
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses a graph that already holds a probe page', async () => {
+    const { client } = fakeLogseq(() => copy, [`${PROBE_PREFIX} left over`]);
+    await expect(open(client)).rejects.toThrow(/already holds 1/);
+  });
+
+  it('acts only on pages the probe made', async () => {
+    const { client, writes } = fakeLogseq(() => copy);
+    const writer = await open(client);
+    for (const [method, args] of [
+      ['logseq.Editor.deletePage', ['alice']],
+      ['logseq.Editor.renamePage', [`${PROBE_PREFIX} a`, 'alice']],
+      ['logseq.Editor.renamePage', ['alice', `${PROBE_PREFIX} a`]],
+      ['logseq.Editor.createPage', ['my page']],
+      ['logseq.Editor.removeBlock', [BLOCK_OF_FIXTURE_PAGE]],
+      ['logseq.Editor.updateBlock', [BLOCK_OF_FIXTURE_PAGE, 'x']],
+      ['logseq.Editor.removeBlock', []],
+      ['logseq.App.quit', []]
+    ] as [string, unknown[]][]) {
+      await expect(writer.call(method, args), `${method} ${JSON.stringify(args)}`).rejects.toThrow(WriteRefused);
+    }
+    expect(writes()).toEqual([]);
+
+    await writer.call('logseq.Editor.deletePage', [`${PROBE_PREFIX} a`]);
+    await writer.call('logseq.Editor.removeBlock', [BLOCK_OF_PROBE_PAGE]);
+    expect(writes()).toEqual(['logseq.Editor.deletePage', 'logseq.Editor.removeBlock']);
+  });
+
+  it('never claims a page that existed when it opened', async () => {
+    const { client, writes } = fakeLogseq(() => copy);
+    const writer = await open(client);
+    expect(writer.claim('Alice')).toBe(false);
+    await expect(writer.call('logseq.Editor.deletePage', ['Alice'])).rejects.toThrow(WriteRefused);
+    expect(writer.claim('Jan 1st, 2025')).toBe(true);
+    await writer.call('logseq.Editor.createPage', ['Jan 1st, 2025']);
+    expect(writes()).toEqual(['logseq.Editor.createPage']);
+  });
+
+  it('stops writing when LogSeq opens another graph', async () => {
+    let current = copy;
+    const { client, writes } = fakeLogseq(() => current);
+    const writer = await open(client);
+    current = root;
+    await expect(writer.call('logseq.Editor.createPage', [`${PROBE_PREFIX} a`])).rejects.toThrow(/no longer has/);
+    expect(writes()).toEqual([]);
+  });
+
+  it('appends only to the file of a probe page', async () => {
+    const { client } = fakeLogseq(() => copy);
+    const writer = await open(client);
+    await expect(writer.appendToPageFile('alice', 'x')).rejects.toThrow(WriteRefused);
+    expect(await readFile(join(copy, 'pages', 'logseq-mcp-fixture-sentinel.md'), 'utf-8')).toBe('fixture-version:: 1\n');
+  });
+
+  it('knows a probe page by its prefix, in any case', () => {
+    expect(isProbePage(`${PROBE_PREFIX}/a`)).toBe(true);
+    expect(isProbePage(PROBE_PREFIX.toUpperCase())).toBe(true);
+    expect(isProbePage(`a ${PROBE_PREFIX}`)).toBe(false);
+  });
+});
+
+// The gate is only worth something if the probe writes through it and nowhere else
+describe('the write probes', () => {
+  const code = (path: string) =>
+    readFileSync(join(repoRoot, path), 'utf-8')
+      .split('\n')
+      .filter(line => !/^\s*(\/\/|\/\*\*|\*)/.test(line))
+      .join('\n');
+  const probe = code('scripts/lib/probe-write.ts');
+  const entry = code('scripts/probe-constraints.ts');
+
+  it('run only with PROBE_WRITE=1', () => {
+    expect(entry).toMatch(/if \(process\.env\[WRITE_ENV\] === '1'\) \{\s*await probeWrites\(/);
+    expect(entry.split('probeWrites(').length - 1).toBe(1);
+  });
+
+  it('open the gate before anything else, and reach LogSeq’s writes only through it', () => {
+    expect(probe).toMatch(/await openWriteGate\(client, apiUrl, root\)/);
+    expect(probe).toContain('await writer.call(method, args)');
+    // The client is used twice: for Datalog reads and for the reads named in READS
+    expect(probe.match(/client\.\w+[<(]/g)).toEqual(['client.executeDatalogQuery<', 'client.callAPI<']);
+    const reads = probe.match(/const READS = new Set\(\[([^\]]*)\]\)/)?.[1] ?? '';
+    expect(reads).toContain('logseq.Editor.getPage');
+    for (const method of Object.keys(GATED_METHODS)) expect(reads, `${method} writes`).not.toContain(`'${method}'`);
+  });
+
+  it('are the only code in the repo’s tooling that names a LogSeq write method', () => {
+    const writes = Object.keys(GATED_METHODS).map(method => method.replaceAll('.', '\\.'));
+    const named = new RegExp(`['"](${writes.join('|')})['"]`);
+    expect(entry).not.toMatch(named);
+    for (const path of ['scripts/measure-api-calls.ts', 'scripts/measure-output-size.ts', 'scripts/lib/logseq-api.ts']) {
+      expect(code(path), path).not.toMatch(named);
+    }
+  });
+});
