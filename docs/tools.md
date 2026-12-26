@@ -42,7 +42,7 @@ Listed only when the config has a `memory` section ([configuration.md](configura
 
 The line format, the limits and the errors are in [tool-behaviour.md](tool-behaviour.md).
 
-With a `memory` section, `find_pages` and `find_blocks` leave memory pages and their blocks out, so the model's own notes are not taken for yours ([ADR-0047](adr/0047-memory-tool-kind.md), point 8). This narrows what they search: lists and totals count what is left, and no warning says it. A page the call itself names is still read: a memory page listed in `find_pages` `names`, or given as `find_blocks` `page`. A memory page given as `links_to` names only the link's target, so memory blocks that link to it stay out. Not yet left out: the explore tools, and a `query` ranked by meaning with no other filter.
+With a `memory` section, the `find` and `explore` tools leave memory pages and their blocks out, so the model's own notes are not taken for yours ([ADR-0047](adr/0047-memory-tool-kind.md), point 8). This narrows what they search: lists, paths and totals count what is left, and no warning says it. A page the call itself names is still read: a memory page listed in `find_pages` `names`, given as `find_blocks` `page`, or as `page` (or `to`) of an `explore` tool. A memory page given as `links_to` names only the link's target, so memory blocks that link to it stay out. A walk or a path does not go through a memory page. Not yet left out: a `query` ranked by meaning with no other filter.
 
 ## Long results
 
