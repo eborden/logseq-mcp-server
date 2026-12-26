@@ -32,13 +32,12 @@ use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::edn::BlockUuid;
 use crate::errors::ToolError;
-use crate::memory::Namespace;
 use crate::meta::ResultWarning;
 use crate::semantic::search::{Cause, Fallback, LIMITED_CODE, NOT_RANKED_CODE, RANK_K, Ready, STALE_INDEX_CODE, SemanticSearch, partial_warning};
 use crate::semantic::status::State;
 use crate::semantic::store::MAX_CANDIDATE_BLOCKS;
 
-use super::{Filters, find, queries, wire};
+use super::{Filters, LeftOut, find, queries, wire};
 
 /// What a search by meaning came to.
 pub(super) enum Outcome {
@@ -66,7 +65,7 @@ pub(super) async fn rank(
     search: Option<&SemanticSearch>,
     query: &str,
     filters: &Filters,
-    memory: Option<&Namespace>,
+    left_out: &mut LeftOut<'_>,
     clock: Clock,
 ) -> Result<Outcome, ToolError> {
     let Some(search) = search else { return Ok(Outcome::Literal(Fallback::not_configured().warning())) };
@@ -78,7 +77,7 @@ pub(super) async fn rank(
     // The blocks the other filters leave, in hand with their entities, so no second lookup is needed
     let mut candidates: Option<Vec<Value>> = None;
     if filters.has_other_filters() {
-        let Some(found) = find(client, filters, memory).await? else { return Ok(Outcome::Unanswered) };
+        let Some(found) = find(client, filters, left_out).await? else { return Ok(Outcome::Unanswered) };
         candidates = Some(found);
     }
     let candidate_uuids: Option<Vec<BlockUuid>> = candidates.as_ref().map(|blocks| blocks.iter().filter_map(uuid_of).collect());

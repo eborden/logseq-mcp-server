@@ -382,6 +382,33 @@ async fn with_the_memory_tools_on_a_filtered_ranking_holds_no_block_of_a_memory_
 }
 
 #[tokio::test]
+async fn a_fallback_to_the_literal_search_asks_which_pages_are_memories_once() {
+    // The index holds none of the `doing` blocks, so the filtered list is read, found unrankable, and the literal search runs
+    let graph = main_graph();
+    let logseq = mock_logseq_answering(move |request| {
+        if request["args"][0].as_str().is_some_and(|query| query.contains("clojure.string/starts-with?")) {
+            json!([[{"id": 6, "properties": {"agent-memory": true}}]])
+        } else {
+            answer(&graph, request)
+        }
+    })
+    .await;
+    let index = index_of(&[(1, 5, "the importer crashes on large files"), (4, 6, "garden tomatoes need watering every morning")], "graph alpha").await;
+    let search = index.search();
+    let args = arguments(json!({"query": "importer", "property": "status", "value": "doing"}));
+    let result = find_blocks::call_with(&client(&logseq), false, NOW, &snapshots(), Some(&search), Some(&Namespace::default()), args).await.unwrap();
+    let content = serde_json::to_value(&result).unwrap()["content"].clone();
+    let results: Vec<Value> = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let meta = serde_json::from_str::<Value>(content[1]["text"].as_str().unwrap()).unwrap()["meta"].clone();
+
+    assert_eq!(codes(&meta), ["semantic_unavailable"]);
+    // block 3, on the memory page, is in neither search's answer
+    assert_eq!(ids(&results), [uuid(5), uuid(1)]);
+    let asked: Vec<bool> = logseq.seen.lock().unwrap().iter().map(|request| request["args"][0].as_str().unwrap().contains("starts-with?")).collect();
+    assert_eq!(asked, [false, true, false], "the filtered list, the memory pages once, the literal search");
+}
+
+#[tokio::test]
 async fn any_of_is_applied_before_the_ranking_and_stays_on_every_page_of_its_cursor() {
     // The mock answers a property search with the `doing` blocks (2, 3 and 5); block 1, the nearest to the query, has no such property.
     let filtered = json!({"property": "status", "any_of": ["doing", "waiting"]});
