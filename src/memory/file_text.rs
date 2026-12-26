@@ -1,19 +1,19 @@
 //! `file_text` and `insert_text` (ADR-0047 point 4): text parsed into page properties and blocks that LogSeq stores
 //! as written, or refused. Pure: nothing here calls LogSeq.
 //!
-//! What LogSeq does to text is recorded in the "Writing" section of `docs/logseq-behaviour.md`; where that says
-//! nothing, the rules here follow mldoc 1.5.x, the parser LogSeq reads a block with. A rule that is in doubt refuses or
-//! splits, since LogSeq drops what it cuts without an error.
+//! What is accepted is a narrow subset, and everything else is refused: LogSeq drops what it cuts without an error, so
+//! a list of things to refuse is never long enough. Widen it only on evidence from the fixture instance.
 //!
+//! - **Characters.** Spaces, tabs, newlines and visible characters. No other space or control character, CR included.
 //! - **Outline.** A `- ` line starts a block and its indentation nests it (a tab counts as two spaces). A heading line
 //!   (`## x`) also starts one, the sibling of the deepest block indented no more than it. Every other line continues
 //!   the block before it. Blank lines at either end of a block are not stored.
-//! - **Code fences.** LogSeq opens one at a line that starts with three backticks or tildes, and closes it at the next
-//!   line that does, of either kind. Nothing inside starts a block or is refused.
-//! - **Other markup that spans lines** (`#+BEGIN_`, `$$`, `\begin{`, HTML) takes the fence lines inside it, and in a
-//!   file it takes the blocks after it too. So it closes within its block and holds no fence. A definition list
-//!   (`: ` under another line) takes the blocks after it as well, so it is refused.
-//! - **Lists.** After a `* `, `+ ` or `1. ` line, LogSeq reads a fence of the same block as part of the list item.
+//! - **A line** is plain text, a heading (on a block's first line), a simple list item (`* `, `+ `, `1. `) or part of a
+//!   code fence. Text starts with a letter, digit, non-ASCII character, link, tag, bracket, quote or inline formatting.
+//! - **Code fences** hold anything. They open with a language word at most, close with their own fence, and do not
+//!   follow a list item in their block.
+//! - **Refused outside a fence**, wherever it sits: `{{`, `((`, `#+`, `$$`, `\begin`, `\[`, `\(`, `[#`, `[^`, `[:`,
+//!   an HTML tag, and a schedule. Also property lines and, at the start of a block, task markers.
 
 use std::fmt;
 
@@ -25,9 +25,17 @@ pub const MAX_BLOCKS: usize = 200;
 pub const MAX_DEPTH: usize = 8;
 /// The most characters a line holds.
 pub const MAX_LINE_CHARS: usize = 2_000;
+/// The most properties a text gives, `agent-memory` aside: LogSeq makes a page for each new key (ADR-0046 point 2).
+pub const MAX_PROPERTIES: usize = 20;
 
 /// The property a memory carries. `create` writes it, so [`FileText::properties`] does not hold it.
 const MARKER_KEY: &str = "agent-memory";
+
+/// The blanks of a line, which are also all the white space a content may hold besides its newlines.
+const BLANKS: [char; 2] = [' ', '\t'];
+
+/// What is trimmed from the ends of a block's content.
+const PADDING: [char; 3] = [' ', '\t', '\n'];
 
 /// The property keys LogSeq uses itself, from its source (logseq/og 1.0.0, the same file as logseq/logseq 0.10.15):
 /// `hidden-built-in-properties`, `editable-built-in-properties`, `editable-linkable-built-in-properties` and
@@ -58,6 +66,20 @@ pub const BUILT_IN_KEYS: [&str; 57] = [
 const TASK_MARKERS: [&str; 11] =
     ["TODO", "DOING", "DONE", "NOW", "LATER", "WAITING", "WAIT", "CANCELED", "CANCELLED", "STARTED", "IN-PROGRESS"];
 
+/// What LogSeq reads as more than text wherever it sits in a line.
+const MARKUP: [(&str, Reason); 10] = [
+    ("{{", Reason::Macro),
+    ("((", Reason::BlockReference),
+    ("#+", Reason::Directive),
+    ("$$", Reason::Latex),
+    ("\\begin", Reason::Latex),
+    ("\\[", Reason::Latex),
+    ("\\(", Reason::Latex),
+    ("[#", Reason::Priority),
+    ("[^", Reason::Footnote),
+    ("[:", Reason::Hiccup),
+];
+
 /// Why a text was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -65,6 +87,7 @@ pub enum Reason {
     TooManyBlocks,
     TooDeep,
     LineTooLong,
+    TooManyProperties,
     /// A `---` line opens the properties and none closes them
     UnclosedProperties,
     /// A line between the `---` lines is not `key: value`
@@ -75,27 +98,29 @@ pub enum Reason {
     RepeatedKey,
     /// `agent-memory` with a value other than `true`
     MarkerValue,
+    /// A space or control character other than a space, a tab and a newline
+    Character,
+    /// A content that starts or ends with a blank, which LogSeq drops
+    Padded,
+    /// A later line of a block that LogSeq would split off into its own
+    Cut,
+    /// A line that starts with something outside the subset
+    LineStart,
     /// A property line in the body
     PropertyLine,
-    UnclosedFence,
-    /// LogSeq closes the fence at a line that is not its own closing line, so it would not stay whole
-    FenceClosedByAnother,
-    /// A fence line right after a quote or a footnote, which LogSeq reads as part of it
-    FenceAfterQuote,
-    /// A multi-line block of LogSeq's parser (`#+BEGIN_`, `$$`, `\begin{`, HTML) that does not close in its block or
-    /// holds a fence line
-    UnclosedMarkup,
-    /// More than plain text after a closed `$$`, `\begin{` or HTML block, which LogSeq reads as a new line
-    AfterMarkup,
-    /// A `- ` line in a code fence that follows a list in its block: LogSeq does not read that fence as one
-    FenceAfterList,
-    /// A `: ` line under another line, which LogSeq reads as a definition list that takes the blocks after it
-    Definition,
-    BlockReference,
-    Macro,
-    Query,
     TaskMarker,
     Schedule,
+    /// A fence line that would not open or close a fence as it looks
+    Fence,
+    UnclosedFence,
+    Macro,
+    BlockReference,
+    Directive,
+    Latex,
+    Priority,
+    Footnote,
+    Hiccup,
+    Html,
 }
 
 /// A refused text. It holds no part of the text.
@@ -122,6 +147,7 @@ impl fmt::Display for Refusal {
             Reason::TooManyBlocks => return write!(f, "a text holds at most {MAX_BLOCKS} blocks"),
             Reason::TooDeep => return write!(f, "blocks nest at most {MAX_DEPTH} deep"),
             Reason::LineTooLong => return write!(f, "a line holds at most {MAX_LINE_CHARS} characters"),
+            Reason::TooManyProperties => return write!(f, "a memory holds at most {MAX_PROPERTIES} properties"),
             Reason::UnclosedProperties => "the properties that open with --- are not closed by a --- line",
             Reason::NotAProperty => "between the --- lines every line is \"key: value\", on one line",
             Reason::PropertyKey => "a property key is lowercase letters, digits and -, and starts with a letter or digit",
@@ -129,37 +155,32 @@ impl fmt::Display for Refusal {
             Reason::EmptyValue => "a property needs a value on its own line",
             Reason::RepeatedKey => "the same property key is given twice",
             Reason::MarkerValue => "agent-memory may only be true",
-            Reason::PropertyLine => {
-                "a property or drawer line (\"key:: value\", \"#+key:\", \":PROPERTIES:\" or \":END:\") is not stored as text here; \
-                 properties go at the top of a new memory"
+            Reason::Character => {
+                "only spaces, tabs, newlines and visible characters are stored; remove the control character (a CR too) \
+                 or unusual space"
+            }
+            Reason::Padded => "a block does not start or end with a space, tab or newline",
+            Reason::Cut => "LogSeq splits a block at a later line that starts with - or #",
+            Reason::LineStart => {
+                "a line starts with text, a link, a tag, inline formatting, a list mark (* + 1.) or, on a block's first \
+                 line, a heading; put anything else in a code fence"
+            }
+            Reason::PropertyLine => "a key:: value line is a property; properties go at the top of a new memory",
+            Reason::TaskMarker => "a block that starts with a task marker (TODO, DONE and so on) becomes a task",
+            Reason::Schedule => "SCHEDULED: and DEADLINE: schedule the block; write the date another way",
+            Reason::Fence => {
+                "a code fence opens with ``` or ~~~ and at most a language word, closes with its own fence line, and \
+                 does not follow a list item in the same block"
             }
             Reason::UnclosedFence => "this code fence is not closed",
-            Reason::FenceClosedByAnother => {
-                "LogSeq closes a code fence at any line that starts with ``` or ~~~, and this one is not the fence's \
-                 own closing line"
-            }
-            Reason::FenceAfterQuote => "a code fence right after a quote or footnote line is read as part of it; put a blank line before the fence",
-            Reason::UnclosedMarkup => {
-                "a #+BEGIN_, $$, \\begin{ or HTML block here does not close within its own block, or holds a code fence, so \
-                 LogSeq would not store the text as written; close it, or put it in a code fence"
-            }
-            Reason::AfterMarkup => {
-                "LogSeq reads what follows a closed $$, \\begin{ or HTML block as a new line; put it on a line of its own, \
-                 or put the whole in a code fence"
-            }
-            Reason::FenceAfterList => {
-                "after a list line (\"* \", \"+ \", \"1. \") LogSeq does not read a code fence in the same block as one, and \
-                 cuts at this line; put the code fence in a block of its own"
-            }
-            Reason::Definition => {
-                "a line that starts with \": \" right under another line makes a definition list, which takes the blocks \
-                 after it; put a blank line before it"
-            }
-            Reason::BlockReference => "a block reference ((uuid)) is not stored as text; leave it out or put it in a code fence",
-            Reason::Macro => "a {{...}} macro is not stored as text; leave it out or put it in a code fence",
-            Reason::Query => "a #+BEGIN_QUERY block is run, not stored as text; put it in a code fence",
-            Reason::TaskMarker => "a block that starts with a task marker (TODO, DONE and so on) becomes a task; start it with another word",
-            Reason::Schedule => "SCHEDULED: and DEADLINE: schedule the block; write the date another way or put it in a code fence",
+            Reason::Macro => "{{ starts a macro; put it in a code fence",
+            Reason::BlockReference => "(( starts a block reference; put it in a code fence",
+            Reason::Directive => "#+ starts a directive or a query; put it in a code fence",
+            Reason::Latex => "LaTeX ($$, \\begin, \\[, \\() is not accepted; put it in a code fence",
+            Reason::Priority => "[# starts a priority; put it in a code fence",
+            Reason::Footnote => "footnotes ([^) are not accepted; put it in a code fence",
+            Reason::Hiccup => "[: starts a hiccup form; put it in a code fence",
+            Reason::Html => "HTML is not accepted (< before a letter, /, ! or ?); put it in a code fence",
         };
         f.write_str(message)
     }
@@ -231,126 +252,150 @@ pub fn parse_blocks(text: &str) -> Result<Vec<Block>, Refusal> {
     outline(&bounded_lines(text)?, 0)
 }
 
-/// Something in a block that LogSeq acts on instead of storing as text.
+/// Why a block's content would not be stored as it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Finding<'a> {
-    /// The line of the block it is on, counted from 1
+    /// The line of the content it is on, counted from 1
     pub line: usize,
     pub reason: Reason,
-    /// The part of the block that was found
+    /// That line, or all from it on for an unclosed fence, so that an edit's change there shows as a new finding
     pub text: &'a str,
 }
 
-/// What LogSeq would act on, or would not read as it looks, in a block's content, in order: what the parser refuses in
-/// a block, apart from the size caps, outside its code fences (a fence after a list is not one). An edit compares these
-/// before and after, so it refuses only what it adds. A property line is one of them: the first block of a page holds
-/// the page's properties there.
+/// Everything in `content`, the exact string that would be sent, that LogSeq would not store as written, including where
+/// it would split the block ([`Reason::Cut`]). The parser refuses any of it. An edit compares these before and after,
+/// so it refuses only what it adds. A property line is one of them: the first block of a page holds the page's
+/// properties there.
 pub fn findings(content: &str) -> Vec<Finding<'_>> {
-    read_content(content).found
-}
-
-/// The first line, counted from 1, at which LogSeq would split a block that holds `content`: a later line that starts
-/// with `-` or a run of `#` and then a blank or nothing, outside a closed code fence. LogSeq also splits after closed
-/// markup on its line, which [`findings`] reports as [`Reason::AfterMarkup`], so an edit checks both.
-pub fn split_line(content: &str) -> Option<usize> {
-    let read = read_content(content);
-    (1..read.lines.len())
-        .find(|&index| {
-            let rest = unindented(read.lines[index]);
-            match read.read_as[index] {
-                Line::Code => false,
-                Line::ListedCode => bullet(rest).is_some(),
-                Line::Text => bullet(rest).is_some() || heading(rest).is_some(),
-            }
-        })
-        .map(|index| index + 1)
-}
-
-/// A block's content, read whole.
-struct Content<'a> {
-    lines: Vec<&'a str>,
-    /// How LogSeq reads each line
-    read_as: Vec<Line>,
-    found: Vec<Finding<'a>>,
-}
-
-fn read_content(content: &str) -> Content<'_> {
-    let lines = split_lines(content);
-    let mut read_as = vec![Line::Text; lines.len()];
     let mut found = Vec::new();
-    let mut open = Open::default();
-    for (index, line) in lines.iter().copied().enumerate() {
-        match open.read(line, index == 0, index + 1) {
-            Ok(how) => {
-                read_as[index] = how;
-                if how != Line::Code {
-                    let acted = acted_on(line, index == 0);
-                    found.extend(acted.into_iter().map(|(reason, text)| Finding { line: index + 1, reason, text }));
-                }
+    if content.trim_matches(PADDING) != content {
+        found.push(Finding { line: 1, reason: Reason::Padded, text: content });
+    }
+    // the open fence: its run, its line and where that line starts
+    let mut fence: Option<(&str, usize, usize)> = None;
+    let mut listed = false;
+    let mut at = 0;
+    for (index, line) in content.split('\n').enumerate() {
+        let open = fence.map(|(run, ..)| run);
+        let mut now = open;
+        let reason = if line.chars().any(unusual) {
+            Some(Reason::Character)
+        } else {
+            judge(line, index == 0, &mut now, &mut listed)
+        };
+        found.extend(reason.map(|reason| Finding { line: index + 1, reason, text: line }));
+        if now != open {
+            fence = now.map(|run| (run, index + 1, at));
+        }
+        at += line.len() + 1;
+    }
+    if let Some((_, line, at)) = fence {
+        found.push(Finding { line, reason: Reason::UnclosedFence, text: &content[at..] });
+    }
+    found
+}
+
+/// Why one line of a block is refused, `fence` and `listed` being what the lines before it leave open.
+fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, listed: &mut bool) -> Option<Reason> {
+    let rest = line.trim_start_matches(BLANKS);
+    if let Some(run) = *fence {
+        // LogSeq closes a fence at any fence line, so another than its own would not keep it whole
+        fence_run(rest)?;
+        *fence = None;
+        let own = rest.trim_end_matches(BLANKS);
+        let closes = own.starts_with(run) && own.trim_start_matches(&run[..1]).is_empty();
+        return (!closes).then_some(Reason::Fence);
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    if !first && (bullet(rest).is_some() || hashed(rest)) {
+        return Some(Reason::Cut);
+    }
+    if let Some(run) = fence_run(rest) {
+        let language = rest[run.len()..].trim_matches(BLANKS);
+        // after a list item LogSeq does not read a fence as one
+        if *listed || !language.chars().all(|c| c.is_ascii_alphanumeric() || "+-_.#".contains(c)) {
+            return Some(Reason::Fence);
+        }
+        *fence = Some(run);
+        return None;
+    }
+    // one mark may come before the text: a heading's on the first line, or a list item's
+    let text = match heading(rest).filter(|_| first) {
+        Some(title) => title,
+        None => match list_item(rest) {
+            Some(item) => {
+                *listed = true;
+                item
             }
-            Err(reason) => found.push(Finding { line: index + 1, reason, text: line.trim() }),
-        }
-    }
-    let unclosed = [
-        open.fence.map(|(_, line)| (line, Reason::UnclosedFence)),
-        open.markup.map(|(_, line)| (line, Reason::UnclosedMarkup)),
-    ];
-    for (line, reason) in unclosed.into_iter().flatten() {
-        if reason == Reason::UnclosedFence {
-            read_as[line - 1..].fill(Line::Text);
-        }
-        let at = found.partition_point(|finding| finding.line <= line);
-        found.insert(at, Finding { line, reason, text: lines[line - 1].trim() });
-    }
-    Content { lines, read_as, found }
-}
-
-/// The lines of a text, ended where LogSeq's parser ends one: at LF, CRLF or a lone CR.
-fn split_lines(text: &str) -> Vec<&str> {
-    text.split('\n').flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r')).collect()
-}
-
-/// The lines of a text within the size caps.
-fn bounded_lines(text: &str) -> Result<Vec<&str>, Refusal> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.chars().nth(MAX_TEXT_CHARS).is_some() {
-        return Err(Refusal { line: None, reason: Reason::TooManyChars });
-    }
-    let lines = split_lines(text);
-    match lines.iter().position(|line| line.chars().nth(MAX_LINE_CHARS).is_some()) {
-        Some(index) => Err(Refusal::at(index + 1, Reason::LineTooLong)),
-        None => Ok(lines),
+            None => rest,
+        },
+    };
+    let word = text.split(BLANKS).next().unwrap_or(text);
+    if fence_run(text).is_some() {
+        Some(Reason::Fence)
+    } else if !starts_text(text) {
+        Some(Reason::LineStart)
+    } else if word.ends_with("::") {
+        Some(Reason::PropertyLine)
+    } else if first && TASK_MARKERS.contains(&word) {
+        Some(Reason::TaskMarker)
+    } else {
+        inline(line)
     }
 }
 
-/// A blank that mldoc takes as indentation, and the columns it counts for here.
-fn columns(c: char) -> Option<usize> {
-    match c {
-        '\t' => Some(2),
-        ' ' | '\x0c' | '\x1a' => Some(1),
-        _ => None,
+/// Why something in a line or a property value is refused wherever it sits.
+fn inline(line: &str) -> Option<Reason> {
+    if let Some((_, reason)) = MARKUP.iter().find(|(mark, _)| line.contains(mark)) {
+        return Some(*reason);
     }
+    let tag = |after: &str| after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+    if line.split('<').skip(1).any(tag) {
+        return Some(Reason::Html);
+    }
+    // LogSeq schedules on a line that starts with the word, or mid-line, in any case, when a date follows
+    let start = line.trim_start_matches(BLANKS);
+    let lower = line.to_ascii_lowercase();
+    let date = |after: &str| {
+        let date = after.trim_start_matches(BLANKS).strip_prefix(['<', '[']);
+        date.is_some_and(|date| date.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let dated = |word| lower.split(word).skip(1).any(date);
+    (start.starts_with("SCHEDULED:") || start.starts_with("DEADLINE:") || dated("scheduled:") || dated("deadline:"))
+        .then_some(Reason::Schedule)
 }
 
-fn unindented(line: &str) -> &str {
-    line.trim_start_matches(|c| columns(c).is_some())
+/// Whether the character is a space or control character that is not stored as it looks.
+fn unusual(c: char) -> bool {
+    let invisible = matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    !BLANKS.contains(&c) && (c.is_whitespace() || c.is_control() || invisible)
 }
 
-/// `line` without up to `column` columns of its indentation.
-fn dedented(line: &str, column: usize) -> &str {
-    let mut width = 0;
-    let end = line.char_indices().find(|&(_, c)| {
-        columns(c).is_none_or(|columns| {
-            width += columns;
-            width > column
-        })
-    });
-    end.map_or("", |(at, _)| &line[at..])
+/// Whether the text of a line starts in a way that is only text.
+fn starts_text(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else { return false };
+    let second = chars.next();
+    let followed = second.is_some_and(|c| !BLANKS.contains(&c));
+    match first {
+        '(' | '"' | '\'' | '[' | '`' | '.' | '/' | '@' | '$' => true,
+        // a tag
+        '#' => second.is_some_and(|c| c.is_alphanumeric() || !c.is_ascii() || c == '['),
+        '*' => followed && !text.starts_with("***"),
+        '_' => followed && !text.starts_with("___"),
+        '~' => followed,
+        '!' => second == Some('['),
+        '^' => second == Some('^'),
+        '=' => second == Some('=') && !text.starts_with("==="),
+        _ => first.is_alphanumeric() || !first.is_ascii(),
+    }
 }
 
 /// Whether what follows a `-` or a run of `#` makes it a marker: a blank, or nothing.
 fn ends_marker(after: &str) -> bool {
-    after.chars().next().is_none_or(|c| columns(c).is_some() || c == '\r' || c == '\n')
+    after.is_empty() || after.starts_with(BLANKS)
 }
 
 /// What follows the `-` of a bullet line, given the line without its indentation.
@@ -358,16 +403,24 @@ fn bullet(rest: &str) -> Option<&str> {
     rest.strip_prefix('-').filter(|after| ends_marker(after))
 }
 
-/// What follows the `#`s of a heading line, given the line without its indentation.
-fn heading(rest: &str) -> Option<&str> {
+/// Whether the line, without its indentation, starts with a run of `#` that LogSeq splits a block at.
+fn hashed(rest: &str) -> bool {
     let after = rest.trim_start_matches('#');
-    (after.len() < rest.len() && ends_marker(after)).then_some(after)
+    after.len() < rest.len() && ends_marker(after)
 }
 
-/// What the first line of a block says, past a heading's `#`s.
-fn title(line: &str) -> &str {
-    let rest = unindented(line);
-    heading(rest).map_or(rest, unindented)
+/// The title of a heading line, `#` to `######`.
+fn heading(rest: &str) -> Option<&str> {
+    let after = rest.trim_start_matches('#');
+    let level = rest.len() - after.len();
+    ((1..=6).contains(&level) && after.starts_with(BLANKS)).then(|| after.trim_start_matches(BLANKS))
+}
+
+/// The text of a `* `, `+ ` or `1. ` list item.
+fn list_item(rest: &str) -> Option<&str> {
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let after = if digits > 0 { rest[digits..].strip_prefix('.') } else { rest.strip_prefix(['*', '+']) }?;
+    after.starts_with(BLANKS).then(|| after.trim_start_matches(BLANKS))
 }
 
 /// The backticks or tildes a fence line starts with.
@@ -377,318 +430,65 @@ fn fence_run(text: &str) -> Option<&str> {
     (length >= 3).then(|| &text[..length])
 }
 
-/// Whether the line that ends the fence `run` opened is its own closing line, not only one LogSeq takes as it.
-fn closes_own(run: &str, line: &str) -> bool {
-    let line = line.trim();
-    line.starts_with(run) && line.trim_start_matches(&run[..1]).is_empty()
-}
-
-/// The HTML tags mldoc 1.5 reads a block of HTML from (`lib/syntax/raw_html.ml`).
-const HTML_TAGS: &str = " a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption \
-    cite code col colgroup data datalist dd del details dfn div dl dt em embed fieldset figcaption figure footer form \
-    h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd keygen label legend li link main map mark meta \
-    meter nav noscript object ol optgroup option output p param pre progress q rb rp rt rtc ruby s samp script section \
-    select small source span strong style sub summary sup table tbody td template textarea tfoot th thead time title tr \
-    track u ul var video wbr ";
-
-/// What ends a multi-line block of markup. The text is matched in ASCII lowercase.
-enum Closer {
-    /// A later line that starts with this
-    LineStart(String),
-    Anywhere(String),
-    /// The HTML tag's closing tag, once every tag of the name opened since is closed
-    Tag { name: String, depth: usize },
-    /// The `]` that matches a hiccup form's `[`
-    Hiccup { depth: usize },
-}
-
-impl Closer {
-    /// The markup a line starting with `start` opens, with what follows its opening on that line, in ASCII lowercase.
-    fn opened(start: &str) -> Option<(Closer, String)> {
-        let mut lower = start.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix("#+begin_") {
-            let name = rest.split(char::is_whitespace).next().filter(|name| !name.is_empty())?;
-            return Some((Closer::LineStart(format!("#+end_{name}")), String::new()));
-        }
-        let anywhere = |end: &str| Closer::Anywhere(end.to_owned());
-        let (closer, opening) = if lower.starts_with("$$") {
-            (anywhere("$$"), 2)
-        } else if let Some(rest) = lower.strip_prefix("\\begin{") {
-            let (name, after) = rest.split_once('}')?;
-            (Closer::Anywhere(format!("\\end{{{name}}}")), lower.len() - after.len())
-        } else if lower.starts_with("<!--") {
-            (anywhere("-->"), 4)
-        } else if lower.starts_with("<![cdata[") {
-            (anywhere("]]"), 9)
-        } else if lower.starts_with("<?") {
-            (anywhere("?>"), 2)
-        } else if lower.starts_with("<!") {
-            (anywhere(">"), 2)
-        } else if lower.starts_with("[:") {
-            (Closer::Hiccup { depth: 0 }, 0)
-        } else {
-            let rest = lower.strip_prefix('<')?;
-            let name = &rest[..rest.find(|c: char| c == '>' || columns(c).is_some()).unwrap_or(rest.len())];
-            // `<br/>` and `<br />` close themselves, at their first `>`
-            let bare = name.trim_end_matches('/');
-            let closes_itself = rest.split_once('>').is_some_and(|(tag, _)| tag.ends_with('/'));
-            if bare.is_empty() || !HTML_TAGS.split_whitespace().any(|tag| tag == bare) {
-                return None;
-            }
-            if closes_itself {
-                (anywhere(">"), 1)
-            } else {
-                // the opening tag counts itself
-                (Closer::Tag { name: name.to_owned(), depth: 0 }, 0)
-            }
-        };
-        Some((closer, lower.split_off(opening)))
+/// The lines of a text within the size caps.
+fn bounded_lines(text: &str) -> Result<Vec<&str>, Refusal> {
+    if text.chars().nth(MAX_TEXT_CHARS).is_some() {
+        return Err(Refusal { line: None, reason: Reason::TooManyChars });
     }
-
-    /// Reads a lowercased line, or what follows the opening of the markup on its own line. When the markup ends on it,
-    /// what follows the end.
-    fn closed_by<'a>(&mut self, line: &'a str) -> Option<&'a str> {
-        let after = |end: &str| line.find(end).map(|at| &line[at + end.len()..]);
-        match self {
-            // LogSeq takes the whole closing line
-            Closer::LineStart(end) => line.trim_start().starts_with(end.as_str()).then_some(""),
-            Closer::Anywhere(end) => after(end),
-            Closer::Tag { name, depth } => {
-                *depth += line.matches(&format!("<{name}>")).count() + line.matches(&format!("<{name} ")).count();
-                let end = format!("</{name}>");
-                let closed = line.matches(&end).count();
-                let done = closed > 0 && closed >= *depth;
-                *depth = depth.saturating_sub(closed);
-                line.rfind(&end).filter(|_| done).map(|at| &line[at + end.len()..])
-            }
-            Closer::Hiccup { depth } => line.char_indices().find_map(|(at, c)| {
-                match c {
-                    '[' => *depth += 1,
-                    ']' => *depth = depth.saturating_sub(1),
-                    _ => return None,
-                }
-                (*depth == 0).then(|| &line[at + 1..])
-            }),
-        }
+    let lines: Vec<&str> = text.split('\n').collect();
+    match lines.iter().position(|line| line.chars().nth(MAX_LINE_CHARS).is_some()) {
+        Some(index) => Err(Refusal::at(index + 1, Reason::LineTooLong)),
+        None => Ok(lines),
     }
 }
 
-/// Whether what follows closed markup on its line is safe: LogSeq reads it as a new line, so nothing, or text that
-/// can't start a block.
-fn plain(after: &str) -> bool {
-    let first = after.trim_start().chars().next();
-    first.is_none_or(|c| c.is_alphabetic() || ",.;!?)'\"".contains(c))
+/// The columns a blank counts for.
+fn columns(blank: char) -> usize {
+    if blank == '\t' { 2 } else { 1 }
 }
 
-/// Whether the line opens a footnote definition, `[^name]:`.
-fn opens_footnote(start: &str) -> bool {
-    let name = start.strip_prefix("[^").and_then(|rest| rest.split_once("]:"));
-    name.is_some_and(|(name, _)| !name.is_empty() && !name.contains(|c| columns(c).is_some()))
+/// `line` without up to `column` columns of its indentation.
+fn dedented(line: &str, column: usize) -> &str {
+    let mut width = 0;
+    let end = line.char_indices().find(|&(_, c)| {
+        width += columns(c);
+        !BLANKS.contains(&c) || width > column
+    });
+    end.map_or("", |(at, _)| &line[at..])
 }
 
-/// Whether the line starts a list item: `* `, `+ ` or `1. `.
-fn list_item(rest: &str) -> bool {
-    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let after = if digits > 0 { rest[digits..].strip_prefix('.') } else { rest.strip_prefix(['*', '+']) };
-    after.is_some_and(|after| after.starts_with(|c| columns(c).is_some()))
-}
-
-/// How LogSeq reads a line of a block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Line {
-    Text,
-    /// Part of a code fence: nothing in it is cut or acted on
-    Code,
-    /// Part of a fence that follows a list in its block, which LogSeq reads as more of the list item: it acts on what is
-    /// there, and cuts at a `- ` line
-    ListedCode,
-}
-
-/// What the lines of a block read so far leave open, as mldoc reads them.
-#[derive(Default)]
-struct Open<'a> {
-    /// The run of the open code fence and the line it opened on
-    fence: Option<(&'a str, usize)>,
-    /// What closes the open markup and the line it opened on
-    markup: Option<(Closer, usize)>,
-    /// A quote or a footnote definition takes the lines after it, to the next blank one
-    quoting: bool,
-    /// The line before is not blank
-    after_text: bool,
-    /// A list item has started on a line after the first
-    listed: bool,
-}
-
-impl<'a> Open<'a> {
-    /// Reads one line of a block, `first` being the block's first and `number` its number. An error is a line that
-    /// LogSeq would not read as it looks.
-    fn read(&mut self, line: &'a str, first: bool, number: usize) -> Result<Line, Reason> {
-        let rest = unindented(line);
-        let after_text = std::mem::replace(&mut self.after_text, !rest.trim().is_empty());
-        if let Some((run, _)) = self.fence {
-            // LogSeq ends the fence at any fence line
-            if fence_run(rest).is_some() {
-                self.fence = None;
-                if !closes_own(run, line) {
-                    return Err(Reason::FenceClosedByAnother);
-                }
-            }
-            if !self.listed {
-                return Ok(Line::Code);
-            }
-            return match bullet(rest) {
-                Some(_) => Err(Reason::FenceAfterList),
-                None => Ok(Line::ListedCode),
-            };
-        }
-        if rest.trim().is_empty() {
-            self.quoting = false;
-        }
-        if let Some((closer, _)) = &mut self.markup {
-            if let Some(after) = closer.closed_by(&line.to_ascii_lowercase()) {
-                self.markup = None;
-                if !plain(after) {
-                    return Err(Reason::AfterMarkup);
-                }
-            } else if fence_run(rest).is_some() {
-                return Err(Reason::UnclosedMarkup);
-            }
-            return Ok(Line::Text);
-        }
-        // the first line of a block may open one after a heading's `#`s and a `[#A]` priority too
-        let mut start = if first { title(line) } else { rest };
-        if let Some((_, after)) = start.strip_prefix("[#").filter(|_| first).and_then(|rest| rest.split_once(']')) {
-            start = unindented(after);
-        }
-        if let Some(run) = fence_run(start) {
-            if self.quoting {
-                return Err(Reason::FenceAfterQuote);
-            }
-            self.fence = Some((run, number));
-            return Ok(if self.listed { Line::ListedCode } else { Line::Code });
-        }
-        self.listed |= !first && list_item(rest);
-        if after_text && start.strip_prefix(':').is_some_and(|after| after.starts_with(|c| columns(c).is_some())) {
-            return Err(Reason::Definition);
-        }
-        if let Some((mut closer, after)) = Closer::opened(start) {
-            match closer.closed_by(&after) {
-                Some(after) if !plain(after) => return Err(Reason::AfterMarkup),
-                Some(_) => {}
-                None => self.markup = Some((closer, number)),
-            }
-        }
-        self.quoting |= start.starts_with('>') || opens_footnote(start);
-        Ok(Line::Text)
-    }
-}
-
-/// The key and the trimmed value of a line mldoc reads as a property: a key with no blank and no colon, `::`, then a
-/// blank or nothing.
+/// The key and the value of a `key:: value` line: a key with no blank and no colon, `::`, then a blank or nothing.
 fn property_line(line: &str) -> Option<(&str, &str)> {
-    let rest = unindented(line);
-    let (key, after) = rest.split_at(rest.find(|c| c == ':' || columns(c).is_some())?);
-    let value = after.strip_prefix("::").filter(|value| value.chars().next().is_none_or(char::is_whitespace))?;
-    (!key.is_empty()).then(|| (key, value.trim()))
-}
-
-/// Whether LogSeq reads properties from the line, or hides it: a property line, an org `#+key:` line, or a line of a
-/// drawer. No drawer closes without its `:END:`.
-fn holds_property(line: &str) -> bool {
-    let directive = line.strip_prefix("#+").is_some_and(|rest| {
-        rest.find(|c| c == ':' || columns(c).is_some()).is_some_and(|end| end > 0 && rest[end..].starts_with(':'))
-    });
-    let drawer = [":PROPERTIES:", ":END:"].iter().any(|mark| line.trim_end().eq_ignore_ascii_case(mark));
-    directive || drawer || property_line(line).is_some()
-}
-
-/// What LogSeq would act on in a line outside a code fence, by where it starts. `first` is the first line of a block.
-fn acted_on(line: &str, first: bool) -> Vec<(Reason, &str)> {
-    let start = if first { title(line) } else { unindented(line) };
-    let mut found = Vec::new();
-    if holds_property(start) {
-        found.push((Reason::PropertyLine, start.trim_end()));
-    }
-    let marker = TASK_MARKERS.iter().find(|marker| {
-        start.strip_prefix(**marker).is_some_and(|after| after.chars().next().is_none_or(char::is_whitespace))
-    });
-    if let Some(marker) = marker.filter(|_| first) {
-        found.push((Reason::TaskMarker, &start[..marker.len()]));
-    }
-    found.extend(acted_on_inline(line));
-    found.sort_by_key(|(_, text)| text.as_ptr());
-    found
-}
-
-/// What LogSeq would act on wherever it sits, in a line or a property value: block references, macros, queries and
-/// schedules.
-fn acted_on_inline(line: &str) -> Vec<(Reason, &str)> {
-    let mut found = Vec::new();
-
-    for (at, _) in line.char_indices().filter(|&(at, _)| line[at..].starts_with("((")) {
-        let id = line[at + 2..].trim_start();
-        let is_uuid = id.len() >= 36
-            && id.bytes().take(36).enumerate().all(|(index, b)| match index {
-                8 | 13 | 18 | 23 => b == b'-',
-                _ => b.is_ascii_hexdigit(),
-            });
-        if let Some(after) = is_uuid.then(|| id[36..].trim_start()).and_then(|rest| rest.strip_prefix("))")) {
-            found.push((Reason::BlockReference, &line[at..line.len() - after.len()]));
-        }
-    }
-
-    let mut from = 0;
-    while let Some(open) = line[from..].find("{{").map(|at| from + at) {
-        let Some(close) = line[open + 2..].find("}}") else { break };
-        from = open + 2 + close + 2;
-        found.push((Reason::Macro, &line[open..from]));
-    }
-
-    // ASCII lowercasing keeps every byte where it was
-    let lower = line.to_ascii_lowercase();
-    found.extend(lower.match_indices("#+begin_query").map(|(at, word)| (Reason::Query, &line[at..at + word.len()])));
-
-    let rest = unindented(line);
-    if rest.starts_with("SCHEDULED:") || rest.starts_with("DEADLINE:") {
-        found.push((Reason::Schedule, rest.trim_end()));
-    } else {
-        // mid-line, LogSeq schedules the block when a date follows, in any case
-        for word in ["scheduled:", "deadline:"] {
-            for (at, _) in lower.match_indices(word) {
-                let date = unindented(&lower[at + word.len()..]);
-                if date.strip_prefix(['<', '[']).is_some_and(|date| date.starts_with(|c: char| c.is_ascii_digit())) {
-                    let end = line[at..].find(['>', ']']).map_or(line.len(), |end| at + end + 1);
-                    found.push((Reason::Schedule, &line[at..end]));
-                }
-            }
-        }
-    }
-    found
+    let rest = line.trim_start_matches(BLANKS);
+    let (key, after) = rest.split_at(rest.find([':', ' ', '\t'])?);
+    let value = after.strip_prefix("::").filter(|value| ends_marker(value))?;
+    (!key.is_empty()).then(|| (key, value.trim_matches(BLANKS)))
 }
 
 /// The properties a text opens with, in either form, and the index of the line the body starts at.
 fn read_properties(lines: &[&str]) -> Result<(Vec<Property>, usize), Refusal> {
     let mut properties = Properties::default();
-    let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) else {
+    let blank = |line: &str| line.trim_matches(BLANKS).is_empty();
+    let Some(first) = lines.iter().position(|line| !blank(line)) else {
         return Ok((Vec::new(), lines.len()));
     };
-    let is_rule = |line: &str| line.trim_end() == "---";
+    let is_rule = |line: &str| line.trim_end_matches(BLANKS) == "---";
 
     let body = if is_rule(lines[first]) {
         let close = lines[first + 1..].iter().position(|line| is_rule(line)).map(|at| first + 1 + at);
         let close = close.ok_or(Refusal::at(first + 1, Reason::UnclosedProperties))?;
         for (index, line) in lines.iter().enumerate().take(close).skip(first + 1) {
-            if line.trim().is_empty() {
+            if blank(line) {
                 continue;
             }
             // an indented line is more of a YAML value, which is one line here
             let (key, value) = line
                 .split_once(':')
-                .filter(|_| unindented(line).len() == line.len())
+                .filter(|_| !line.starts_with(BLANKS))
                 .ok_or(Refusal::at(index + 1, Reason::NotAProperty))?;
             // `key:: value` between the rules says the same
             let value = value.strip_prefix(':').unwrap_or(value);
-            properties.add(key.trim_end(), value.trim(), index + 1)?;
+            properties.add(key.trim_end_matches(BLANKS), value.trim_matches(BLANKS), index + 1)?;
         }
         close + 1
     } else {
@@ -696,7 +496,7 @@ fn read_properties(lines: &[&str]) -> Result<(Vec<Property>, usize), Refusal> {
         while let Some(line) = lines.get(index) {
             if let Some((key, value)) = property_line(line) {
                 properties.add(key, value, index + 1)?;
-            } else if !line.trim().is_empty() {
+            } else if !blank(line) {
                 break;
             }
             index += 1;
@@ -726,8 +526,11 @@ impl Properties {
         if value.is_empty() {
             return refused(Reason::EmptyValue);
         }
-        if let Some((reason, _)) = acted_on_inline(value).first() {
-            return refused(*reason);
+        if value.chars().any(unusual) {
+            return refused(Reason::Character);
+        }
+        if let Some(reason) = inline(value) {
+            return refused(reason);
         }
         if key == MARKER_KEY {
             if value != "true" {
@@ -738,6 +541,8 @@ impl Properties {
             }
         } else if self.list.iter().any(|property| property.key == key) {
             return refused(Reason::RepeatedKey);
+        } else if self.list.len() == MAX_PROPERTIES {
+            return refused(Reason::TooManyProperties);
         } else {
             self.list.push(Property { key: key.to_owned(), value: value.to_owned() });
         }
@@ -750,95 +555,78 @@ struct Draft<'a> {
     depth: usize,
     /// The columns of indentation its later lines lose
     column: usize,
+    /// The index in the text of its first line
+    start: usize,
     lines: Vec<&'a str>,
 }
 
-/// The blocks of the lines from `start` on.
+/// The blocks of the lines from `start` on. Where a block starts is decided here; whether its content is stored as it
+/// stands is for [`findings`], on the exact string that is kept.
 fn outline(lines: &[&str], start: usize) -> Result<Vec<Block>, Refusal> {
     let mut drafts: Vec<Draft> = Vec::new();
     // the indentation of the open blocks, outermost first
     let mut open: Vec<usize> = Vec::new();
-    // what the block being read leaves open
-    let mut reading = Open::default();
+    // inside a fence no line starts a block
+    let mut fenced = false;
 
     for (index, &line) in lines.iter().enumerate().skip(start) {
-        let number = index + 1;
-        let rest = unindented(line);
-        // inside a fence no line starts a block
-        if let (Some(_), Some(draft)) = (reading.fence, drafts.last_mut()) {
-            let text = dedented(line, draft.column);
-            draft.lines.push(text);
-            let how = reading.read(text, false, number).map_err(|reason| Refusal::at(number, reason))?;
-            if let Some((reason, _)) = acted_on(text, false).first().filter(|_| how != Line::Code) {
-                return Err(Refusal::at(number, *reason));
-            }
-            continue;
-        }
-
-        let indent = line[..line.len() - rest.len()].chars().filter_map(columns).sum();
+        let rest = line.trim_start_matches(BLANKS);
+        let indent = line[..line.len() - rest.len()].chars().map(columns).sum();
         // the column of the block this line starts, and the line without the outline's marks
-        let started = if rest.trim().is_empty() {
-            if let Some(draft) = drafts.last_mut() {
-                draft.lines.push(dedented(line, draft.column));
-                reading.read(line, false, number).map_err(|reason| Refusal::at(number, reason))?;
+        let started = match bullet(rest) {
+            Some(after) if !fenced => {
+                while open.last().is_some_and(|&top| top >= indent) {
+                    open.pop();
+                }
+                open.push(indent);
+                Some((indent + 2, after.trim_start_matches(BLANKS)))
             }
-            continue;
-        } else if let Some(after) = bullet(rest) {
-            while open.last().is_some_and(|&top| top >= indent) {
-                open.pop();
+            _ if !fenced && hashed(rest) => {
+                while open.last().is_some_and(|&top| top > indent) {
+                    open.pop();
+                }
+                // in the place of the block it follows
+                let place = open.pop().unwrap_or(indent);
+                open.push(place);
+                Some((indent, rest))
             }
-            open.push(indent);
-            Some((indent + 2, after.trim_start()))
-        } else if heading(rest).is_some() {
-            while open.last().is_some_and(|&top| top > indent) {
-                open.pop();
+            _ if drafts.is_empty() && !rest.is_empty() => {
+                open.push(indent);
+                Some((indent, rest))
             }
-            // in the place of the block it follows
-            let place = open.pop().unwrap_or(indent);
-            open.push(place);
-            Some((indent, rest))
-        } else if drafts.is_empty() {
-            open.push(indent);
-            Some((indent, rest))
-        } else {
-            None
+            _ => None,
         };
 
         let text = match started {
             Some((column, text)) => {
-                // markup does not reach past its block
-                if let Some((_, opened)) = std::mem::take(&mut reading).markup {
-                    return Err(Refusal::at(opened, Reason::UnclosedMarkup));
-                }
                 if drafts.len() == MAX_BLOCKS {
-                    return Err(Refusal::at(number, Reason::TooManyBlocks));
+                    return Err(Refusal::at(index + 1, Reason::TooManyBlocks));
                 }
                 if open.len() > MAX_DEPTH {
-                    return Err(Refusal::at(number, Reason::TooDeep));
+                    return Err(Refusal::at(index + 1, Reason::TooDeep));
                 }
-                drafts.push(Draft { depth: open.len(), column, lines: Vec::new() });
+                drafts.push(Draft { depth: open.len(), column, start: index, lines: Vec::new() });
                 text
             }
             None => dedented(line, drafts.last().map_or(0, |draft| draft.column)),
         };
+        // only blank lines come before the first block
         let Some(draft) = drafts.last_mut() else { continue };
-        // blank lines before it are not stored, so this can be the block's first line
-        let first = draft.lines.iter().all(|line| line.trim().is_empty());
         draft.lines.push(text);
-        let how = reading.read(text, first, number).map_err(|reason| Refusal::at(number, reason))?;
-        if let Some((reason, _)) = acted_on(text, first).first().filter(|_| how != Line::Code) {
-            return Err(Refusal::at(number, *reason));
-        }
+        fenced ^= fence_run(text.trim_start_matches(BLANKS)).is_some();
     }
 
-    if let Some((_, opened)) = reading.fence {
-        return Err(Refusal::at(opened, Reason::UnclosedFence));
+    let mut blocks = Vec::new();
+    for draft in drafts {
+        let joined = draft.lines.join("\n");
+        let content = joined.trim_matches(PADDING);
+        if let Some(finding) = findings(content).first() {
+            let skipped = joined[..joined.len() - joined.trim_start_matches(PADDING).len()].matches('\n').count();
+            return Err(Refusal::at(draft.start + skipped + finding.line, finding.reason));
+        }
+        blocks.push((draft.depth, content.to_owned()));
     }
-    if let Some((_, opened)) = reading.markup {
-        return Err(Refusal::at(opened, Reason::UnclosedMarkup));
-    }
-    let mut blocks = drafts.into_iter().map(|draft| (draft.depth, draft.lines.join("\n").trim().to_owned())).peekable();
-    Ok(nested(&mut blocks, 1))
+    Ok(nested(&mut blocks.into_iter().peekable(), 1))
 }
 
 /// The blocks at `depth` from the front of `blocks`, each with those under it.
@@ -912,16 +700,25 @@ mod tests {
     }
 
     #[test]
-    fn a_value_is_kept_as_written() {
+    fn a_value_is_one_line_kept_as_written() {
         for (text, value) in [
             ("learned:: [[Jan 1st, 2025]]", "[[Jan 1st, 2025]]"),
             ("learned:: a :: b", "a :: b"),
             ("---\nlearned: a: b\n---", "a: b"),
             ("---\nlearned: \"Alice\"\n---", "\"Alice\""),
             ("learned:: #project", "#project"),
-            ("learned:: ```", "```"),
         ] {
             assert_eq!(properties(text), pairs(&[("learned", value)]), "{text:?}");
+        }
+        for (value, reason) in [
+            (format!("(({UUID}))"), Reason::BlockReference),
+            ("{{x}}".to_owned(), Reason::Macro),
+            ("<br>".to_owned(), Reason::Html),
+            ("a\u{a0}b".to_owned(), Reason::Character),
+            ("x\r".to_owned(), Reason::Character),
+        ] {
+            assert_eq!(refused(&format!("description:: {value}")), (Some(1), reason), "{value:?}");
+            assert_eq!(refused(&format!("---\ndescription: {value}\n---")), (Some(2), reason), "{value:?}");
         }
     }
 
@@ -990,36 +787,113 @@ mod tests {
     }
 
     #[test]
-    fn a_property_line_in_the_body_is_refused_in_every_place_logseq_reads_one() {
+    fn the_number_of_properties_is_capped() {
+        let most: String = (0..MAX_PROPERTIES).map(|n| format!("k{n}:: v\n")).collect();
+        assert_eq!(parsed(&format!("agent-memory:: true\n{most}")).properties().len(), MAX_PROPERTIES);
+        assert_eq!(refused(&format!("{most}one-more:: v")), (Some(MAX_PROPERTIES + 1), Reason::TooManyProperties));
+    }
+
+    #[test]
+    fn a_property_line_in_the_body_is_refused() {
         for (text, line) in [
             ("- body\ndescription:: d", 2),
             ("body\n  description:: d", 2),
             ("- body\n- description:: d", 2),
-            ("- ## description:: d", 1),
             ("## description:: d", 1),
             ("description:: d\ntext\nmore:: m", 3),
             ("---\ndescription: d\n---\nmemory-type:: user", 4),
             ("- a\n  id:: 12345678-9abc-4def-8123-456789abcdef", 2),
-            ("- a\n  Note:: x", 2),
+            ("- a\n  * Note:: x", 2),
             ("- a\n  a.b:: x", 2),
             ("- a\n  key::", 2),
             ("- a\n  key::\tvalue", 2),
-            ("- a\n  :PROPERTIES:", 2),
-            ("- a\n  :properties:", 2),
-            ("- a\n  #+title: x", 2),
-            ("- a\n  :END:", 2),
-            ("- #+title: x", 1),
         ] {
             assert_eq!(refused(text), (Some(line), Reason::PropertyLine), "{text:?}");
+        }
+        assert_eq!(parse_blocks("agent-memory:: true").unwrap_err().reason, Reason::PropertyLine);
+    }
+
+    #[test]
+    fn plain_text_links_tags_lists_and_inline_formatting_are_stored_as_written() {
+        for line in [
+            "Alice likes short notes.",
+            "Ünïcode: naïve café, 日本語, “quotes” — and emoji 👩‍💻",
+            "「かぎ括弧」",
+            "[[project atlas]] and [a link](https://example.com/a_(b)) and ![an image](u.png)",
+            "#tag #[[two words]] C# a|b a > b, a < b, x <= y, 5 < 6",
+            "**bold** *italic* _also_ __strong__ ~~struck~~ ^^marked^^ ==marked== `code`",
+            "(an aside) \"said\" 'said' .env /etc/hosts @alice $5 ~/notes",
+            "2025 was fine, 1) one, 1.5 hours, $x^2$",
+            "std::fmt is used, a :: b, see note:: here",
+            "TODOs are tracked, a TODO later",
+            "Scheduled: Friday, Deadline: [[Jan 1st, 2025]]",
+        ] {
+            assert_eq!(blocks(&format!("- {line}")), expected(&[(1, line)]), "{line:?}");
+        }
+        for text in ["Steps:\n1. build\n2. test", "* [ ] a\n* [x] b\n+ c", "Why: x\n\nHow: y", "a\n  b\n#tag\n* c"] {
+            assert_eq!(blocks(text), expected(&[(1, text)]), "{text:?}");
         }
     }
 
     #[test]
-    fn what_only_looks_like_a_property_is_body_text() {
-        for text in ["std::fmt is used", "a :: b", "see note:: here", "`a::` b", ":: x", "- uses std::fmt", "#+BEGIN alone"] {
-            assert_eq!(properties(text), pairs(&[]), "{text:?}");
-            assert_eq!(blocks(text).len(), 1, "{text:?}");
+    fn a_line_outside_the_subset_is_refused_with_its_reason() {
+        let reference = format!("(({UUID}))");
+        for (line, reason) in [
+            // where a line starts
+            ("> quoted", Reason::LineStart),
+            ("| a | b |", Reason::LineStart),
+            (": definition", Reason::LineStart),
+            (":PROPERTIES:", Reason::LineStart),
+            (":END:", Reason::LineStart),
+            ("---", Reason::LineStart),
+            ("***", Reason::LineStart),
+            ("___", Reason::LineStart),
+            ("===", Reason::LineStart),
+            ("-b", Reason::LineStart),
+            ("\\alpha", Reason::LineStart),
+            ("<T> is the type", Reason::LineStart),
+            ("{x}", Reason::LineStart),
+            ("] a", Reason::LineStart),
+            ("* - x", Reason::LineStart),
+            ("1. > x", Reason::LineStart),
+            // wherever it sits
+            ("x {{embed [[project atlas]]}}", Reason::Macro),
+            ("`{{x}}`", Reason::Macro),
+            (&reference, Reason::BlockReference),
+            ("f((x))", Reason::BlockReference),
+            ("x #+BEGIN_QUERY", Reason::Directive),
+            ("x $$y$$", Reason::Latex),
+            ("x \\begin{equation}", Reason::Latex),
+            ("x \\(y\\)", Reason::Latex),
+            ("x [#A]", Reason::Priority),
+            ("x[^1]", Reason::Footnote),
+            ("x [:div]", Reason::Hiccup),
+            ("a <br> b", Reason::Html),
+            ("a <br/> b", Reason::Html),
+            ("<!-- a note -->x", Reason::LineStart),
+            ("x <!-- a note -->", Reason::Html),
+            ("see <https://example.com>", Reason::Html),
+            ("x <<target>>", Reason::Html),
+            // schedules
+            ("SCHEDULED: <2025-01-01 Wed>", Reason::Schedule),
+            ("DEADLINE:", Reason::Schedule),
+            ("due deadline: <2025-01-01 Wed>", Reason::Schedule),
+            ("x Scheduled: [2025-01-01 Wed]", Reason::Schedule),
+        ] {
+            assert_eq!(refused(&format!("- a\n  {line}")), (Some(2), reason), "continuation {line:?}");
+            assert_eq!(refused(&format!("- {line}")), (Some(1), reason), "bullet {line:?}");
+            assert_eq!(parsed(&format!("```\n{line}\n```")).blocks().len(), 1, "fenced {line:?}");
         }
+    }
+
+    #[test]
+    fn a_space_or_control_character_that_is_not_plain_is_refused_even_in_a_fence() {
+        for c in ['\r', '\u{b}', '\u{c}', '\u{1a}', '\0', '\u{85}', '\u{a0}', '\u{2003}', '\u{2028}', '\u{3000}', '\u{200b}', '\u{202e}', '\u{feff}'] {
+            for text in [format!("a{c}b"), format!("{c}a"), format!("a\n{c}"), format!("```\n{c}\n```")] {
+                assert_eq!(refused(&text).1, Reason::Character, "{text:?}");
+            }
+        }
+        assert_eq!(refused("a\r\nb"), (Some(1), Reason::Character));
     }
 
     #[test]
@@ -1032,46 +906,39 @@ mod tests {
         assert_eq!(blocks("Intro:\n- a\n- b"), expected(&[(1, "Intro:"), (1, "a"), (1, "b")]));
         assert_eq!(blocks("Intro:\n  - a"), expected(&[(1, "Intro:"), (2, "a")]));
         assert_eq!(blocks("-\n- \n-\ta\n-    b"), expected(&[(1, ""), (1, ""), (1, "a"), (1, "b")]));
-        assert_eq!(blocks("- - a"), expected(&[(1, "- a")]));
     }
 
     #[test]
     fn other_lines_continue_a_block() {
         assert_eq!(blocks("- a\n  b\nc\n      d"), expected(&[(1, "a\nb\nc\n    d")]));
         assert_eq!(blocks("- a\n  - b\n  c"), expected(&[(1, "a"), (2, "b\nc")]));
-        assert_eq!(blocks("Why: x\n\nHow: y"), expected(&[(1, "Why: x\n\nHow: y")]));
-        // blank lines at the ends of a block are not stored, so they separate blocks and are not lines of one
-        assert_eq!(blocks("\n- a\n\n- b\n\n\n"), expected(&[(1, "a"), (1, "b")]));
+        // blank lines and blanks at the ends of a block are not stored
+        assert_eq!(blocks("\n- a  \n\n- b\n\n\n"), expected(&[(1, "a"), (1, "b")]));
         assert_eq!(blocks("-\n  text"), expected(&[(1, "text")]));
+        assert_eq!(blocks("-\n      text"), expected(&[(1, "text")]));
         assert_eq!(blocks("- a  \n  b  "), expected(&[(1, "a  \nb")]));
-        // lines that are not cut-shaped stay
-        for line in ["-b", "#tag", "* b", "+ b", "1. b", "> - b", "---", "#!x", "-- b", "\u{a0}- b"] {
-            assert_eq!(blocks(&format!("- a\n  {line}")), expected(&[(1, &format!("a\n{line}"))]), "{line:?}");
-        }
     }
 
     #[test]
     fn a_line_logseq_would_cut_at_starts_a_new_block() {
         // every cut shape of the probe: `-` or a run of `#`, indented or not, before a space, a tab or the end
-        for marker in ["#", "##", "###", "######", "#######"] {
-            for line in [format!("{marker} h"), marker.to_owned(), format!("{marker}\th")] {
+        for marker in ["#", "##", "###", "######"] {
+            for line in [format!("{marker} h"), format!("{marker}\th")] {
                 for indent in ["", "  ", "\t"] {
                     let text = format!("a\n{indent}{line}\nafter");
-                    let want = line.trim_end();
-                    assert_eq!(blocks(&text), expected(&[(1, "a"), (1, &format!("{want}\nafter"))]), "{text:?}");
+                    assert_eq!(blocks(&text), expected(&[(1, "a"), (1, &format!("{line}\nafter"))]), "{text:?}");
                 }
             }
         }
-        for line in ["- b", "-", "-\tb"] {
-            let content = line[1..].trim();
-            assert_eq!(blocks(&format!("a\n{line}")), expected(&[(1, "a"), (1, content)]), "{line:?}");
-            assert_eq!(blocks(&format!("a\n    {line}")), expected(&[(1, "a"), (2, content)]), "{line:?}");
+        for line in ["- b", "-\tb"] {
+            assert_eq!(blocks(&format!("a\n{line}")), expected(&[(1, "a"), (1, "b")]), "{line:?}");
+            assert_eq!(blocks(&format!("a\n    {line}")), expected(&[(1, "a"), (2, "b")]), "{line:?}");
         }
-        // line endings: LogSeq's parser ends a line at CR too
-        for text in ["a\r\n- b", "a\r- b"] {
-            assert_eq!(blocks(text), expected(&[(1, "a"), (1, "b")]), "{text:?}");
+        assert_eq!(blocks("a\n-"), expected(&[(1, "a"), (1, "")]));
+        // a heading with no title, or of more than six, is outside the subset
+        for text in ["a\n##", "a\n####### h"] {
+            assert_eq!(refused(text), (Some(2), Reason::LineStart), "{text:?}");
         }
-        assert_eq!(blocks("a\r\nb\r\n"), expected(&[(1, "a\nb")]));
     }
 
     #[test]
@@ -1081,19 +948,17 @@ mod tests {
         assert_eq!(blocks("- a\n  - b\n    ## h"), expected(&[(1, "a"), (2, "b"), (2, "## h")]));
         assert_eq!(blocks("- a\n  ## h\n  - b"), expected(&[(1, "a"), (1, "## h"), (2, "b")]));
         assert_eq!(blocks("## h\ntext\n- a"), expected(&[(1, "## h\ntext"), (1, "a")]));
-        assert_eq!(blocks("- ## h"), expected(&[(1, "## h")]));
+        assert_eq!(blocks("- ## 1. Intro"), expected(&[(1, "## 1. Intro")]));
     }
 
     #[test]
     fn a_code_fence_stays_whole() {
         for fence in ["```", "~~~", "````"] {
-            let text = format!("- a\n  {fence}rust\n  - not a block\n  # nor this\n\n  key:: v\n  {{{{x}}}} (({UUID}))\n  SCHEDULED: <2025-01-01 Wed>\n  {fence}\n- b");
-            let code = format!("a\n{fence}rust\n- not a block\n# nor this\n\nkey:: v\n{{{{x}}}} (({UUID}))\nSCHEDULED: <2025-01-01 Wed>\n{fence}");
+            let text = format!("- a\n  {fence}rust\n  - not a block\n  # nor this\n\n  key:: v\n  {{{{x}}}} (({UUID})) <div>\n  {fence}\n- b");
+            let code = format!("a\n{fence}rust\n- not a block\n# nor this\n\nkey:: v\n{{{{x}}}} (({UUID})) <div>\n{fence}");
             assert_eq!(blocks(&text), expected(&[(1, &code), (1, "b")]), "{text:?}");
         }
-        // the fence may open on the bullet line, after a heading marker, and hold code indented further than the block
-        assert_eq!(blocks("- ```\n  - x\n      y\n  ```"), expected(&[(1, "```\n- x\n    y\n```")]));
-        assert_eq!(blocks("- ## ```\n  - x\n  ```"), expected(&[(1, "## ```\n- x\n```")]));
+        assert_eq!(blocks("- ``` c++\n  - x\n      y\n  ```"), expected(&[(1, "``` c++\n- x\n    y\n```")]));
         // a line indented less than the block stays in the fence
         assert_eq!(blocks("- a\n  ```\n- x\n  ```"), expected(&[(1, "a\n```\n- x\n```")]));
         // a longer closing fence closes a shorter one
@@ -1101,192 +966,40 @@ mod tests {
     }
 
     #[test]
-    fn an_unclosed_fence_is_refused_naming_the_line_that_opens_it() {
-        for (text, line) in [("```", 1), ("a\n```\n- b", 2), ("- a\n- ~~~\n  code", 2), ("```\n```\n```", 3), ("## ```", 1)] {
-            assert_eq!(refused(text), (Some(line), Reason::UnclosedFence), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_fence_that_logseq_closes_at_another_fence_line_is_refused() {
-        // LogSeq's parser closes a fence at any line that starts with ``` or ~~~, so these would not stay whole
-        for (text, line) in [("```\n~~~\n```", 2), ("~~~\n```\n~~~", 2), ("````\n```\n````", 2), ("```\n```rust\n```", 2)] {
-            assert_eq!(refused(text), (Some(line), Reason::FenceClosedByAnother), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn markup_that_takes_lines_closes_within_its_block_and_holds_no_fence() {
-        // each of these, unrefused, lost the `- x` below the fence on the fixture instance, or merged two blocks on re-read
-        for (text, line) in [
-            ("$$\n```\n$$\n- x\n```", 2),
-            ("<div>\n```\n</div>\n- x\n```", 2),
-            ("#+BEGIN_SRC\n```\n#+END_SRC\n- x\n```", 2),
-            ("#+BEGIN_EXAMPLE\n```\n#+END_EXAMPLE\n- x\n```", 2),
-            ("<!--\n```\n-->\n- x\n```", 2),
-            ("\\begin{equation}\n```\n\\end{equation}\n- x\n```", 2),
-            ("- a\n  $$\n  - b\n  $$", 2),
-            ("- a\n  #+BEGIN_QUOTE\n  - q\n  #+END_QUOTE", 2),
-            ("#+begin_quote\nq\n- b", 1),
-            ("- ## <div>\n  text", 1),
-            ("<div><div>\n</div>", 1),
-            ("<br>", 1),
-            ("<img src=x>\n- b", 1),
-            ("a\n<!DOCTYPE html", 2),
+    fn a_fence_that_would_not_stay_whole_is_refused() {
+        for (text, line, reason) in [
+            ("```", 1, Reason::UnclosedFence),
+            ("a\n```\n- b", 2, Reason::UnclosedFence),
+            ("- a\n- ~~~\n  code", 2, Reason::UnclosedFence),
+            ("```\n```\n```", 3, Reason::UnclosedFence),
+            // LogSeq closes a fence at any line that starts with ``` or ~~~
+            ("```\n~~~\n```", 2, Reason::Fence),
+            ("~~~\n```\n~~~", 2, Reason::Fence),
+            ("````\n```\n````", 2, Reason::Fence),
+            ("```\n```rust\n```", 2, Reason::Fence),
+            // only a language word opens one, and only at the start of a line
+            ("```x``` is code", 1, Reason::Fence),
+            ("``` {.a}\n```", 1, Reason::Fence),
+            ("## ```\n```", 1, Reason::Fence),
+            ("* ```\n```", 1, Reason::Fence),
+            // after a list item LogSeq does not read it as a fence
+            ("x\n+ p\n```\n- y\n```", 3, Reason::Fence),
+            ("* p\n\nz\n\n```\n- y\n```", 5, Reason::Fence),
+            ("x\n10. p\n~~~\n~~~", 3, Reason::Fence),
         ] {
-            assert_eq!(refused(text), (Some(line), Reason::UnclosedMarkup), "{text:?}");
-        }
-        for text in [
-            "#+BEGIN_QUOTE\nq\n#+END_QUOTE",
-            "$$x^2$$",
-            "$$\nx^2\n$$",
-            "\\begin{equation}\nx\n\\end{equation}",
-            "<!-- a note -->",
-            "<div>a <div>b</div></div>",
-            "<br />",
-            "<br/>",
-            "<kbd>x</kbd> to quit",
-            "<https://example.com>",
-            "<T> is the type",
-            "a <div> mid-line, and $$ mid-line",
-            "```\n$$\n<div>\n```",
-        ] {
-            assert_eq!(blocks(text), expected(&[(1, text)]), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn what_follows_closed_markup_on_its_line_is_plain_text_or_nothing() {
-        // LogSeq reads the rest of the line as a new line: each of these lost the `- x` on the fixture instance
-        for (text, line) in [
-            ("<br /> - x", 1),
-            ("<img/> - x", 1),
-            ("$$a$$ - x", 1),
-            ("$$a$$- x", 1),
-            ("$$\na\n$$ - x", 3),
-            ("<!-- a --> - x", 1),
-            ("<!--\n--> # x", 2),
-            ("<!x\n  > ```", 2),
-            ("<? a ?> - x", 1),
-            ("<span>a</span> - x", 1),
-            ("<div>\n</div> - x", 2),
-            ("\\begin{a}x\\end{a} - x", 1),
-            ("[:div] - x", 1),
-            ("t\n[:div x] ## x", 2),
-            ("## <br /> - x", 1),
-            ("[#A] <br /> - x", 1),
-        ] {
-            assert_eq!(refused(text), (Some(line), Reason::AfterMarkup), "{text:?}");
-        }
-        for text in ["<kbd>x</kbd> to quit", "$$a$$, then", "<!-- a -->  ", "<br />\ntext", "[:div \"a\" [:b]]", "* <br /> - x", "`a` <br /> - x"] {
-            assert_eq!(blocks(text), expected(&[(1, text.trim_end())]), "{text:?}");
-        }
-        assert_eq!(refused("[:div\nx"), (Some(1), Reason::UnclosedMarkup));
-    }
-
-    #[test]
-    fn a_fence_right_after_a_quote_or_a_footnote_is_refused() {
-        // LogSeq takes the lines after `>` or `[^1]:` as theirs, and cut the `- x` inside such a fence
-        for (text, line) in [("> q\n```\n- x\n```", 2), ("[^1]: foot\n```\n- x\n```", 2), ("a\n> q\nmore\n```\n```", 4)] {
-            assert_eq!(refused(text), (Some(line), Reason::FenceAfterQuote), "{text:?}");
-        }
-        for text in ["> q\n\n```\n- x\n```", "[^1]: foot\n\n```\n- x\n```", "```\n> q\n```\n```\nx\n```"] {
-            assert_eq!(blocks(text), expected(&[(1, text)]), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_fence_after_a_list_in_one_block_protects_nothing_that_logseq_cuts() {
-        // LogSeq reads the fence as part of the list item: each of these lost the `- y` on the fixture instance
-        for (text, line) in [
-            ("x\n+ p\n```\n- y\n```", 4),
-            ("x\n* p\n\nz\n\n```\n- y\n```", 7),
-            ("x\n10. p\n~~~\n  -\n~~~", 4),
-            ("- ## h\n  * [x] p\n  ```\n  - y\n  ```", 4),
-        ] {
-            assert_eq!(refused(text), (Some(line), Reason::FenceAfterList), "{text:?}");
-        }
-        // what LogSeq acts on is no safer there
-        assert_eq!(refused("x\n+ p\n```\n{{y}}\n```"), (Some(4), Reason::Macro));
-        // a fence with none of that, a list in the title or in a fence, and lines that only look like list items are fine
-        for text in [
-            "Steps:\n1. build\n2. test\n```\n# a comment\ncargo test\n```",
-            "+ p\n```\n- y\n```",
-            "x\n```\n* p\n```\n```\n- y\n```",
-            "x\n+p\n1) p\n```\n- y\n```",
-        ] {
-            let text_in_a_block = text.replace('\n', "\n  ");
-            assert_eq!(blocks(&format!("- {text_in_a_block}")), expected(&[(1, text)]), "{text:?}");
-        }
-        assert_eq!(split_line("x\n+ p\n```\n- y\n```"), Some(4));
-        assert_eq!(split_line("x\n+ p\n```\n# y\n```"), None);
-    }
-
-    #[test]
-    fn a_definition_line_under_another_line_is_refused() {
-        // LogSeq reads it as a definition list, and on re-read took the blocks after it into this one
-        for (text, line) in [("a\nx\n: def", 3), ("a\n: def", 2), ("- a\n  x\n   :\tdef", 3), ("a\n```\n```\n: def", 4), ("term\n: def\n- b", 2)] {
-            assert_eq!(refused(text), (Some(line), Reason::Definition), "{text:?}");
-        }
-        for text in [": x", "a\n\n: def", "a\nx\n:def", "a\nx\n::def", "```\nx\n: def\n```", "- : x"] {
-            assert_eq!(blocks(text).len(), 1, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn what_the_app_acts_on_is_refused_outside_a_fence_naming_the_line() {
-        let reference = format!("(({UUID}))");
-        let upper = format!("(({}))", UUID.to_uppercase());
-        for (line, reason) in [
-            (reference.as_str(), Reason::BlockReference),
-            (upper.as_str(), Reason::BlockReference),
-            (&format!("see [this](({reference})) "), Reason::BlockReference),
-            (&format!("`{reference}`"), Reason::BlockReference),
-            (&format!("(( {UUID} ))"), Reason::BlockReference),
-            ("{{embed [[project atlas]]}}", Reason::Macro),
-            ("x {{query (todo now)}} y", Reason::Macro),
-            ("{{renderer :linkpreview}}", Reason::Macro),
-            ("{{{macro}}}", Reason::Macro),
-            ("`{{x}}`", Reason::Macro),
-            ("#+BEGIN_QUERY", Reason::Query),
-            ("> #+begin_query", Reason::Query),
-            ("SCHEDULED: <2025-01-01 Wed>", Reason::Schedule),
-            ("DEADLINE: <2025-01-01 Wed>", Reason::Schedule),
-            ("SCHEDULED:", Reason::Schedule),
-            ("due deadline: <2025-01-01 Wed>", Reason::Schedule),
-            ("x Scheduled: [2025-01-01 Wed]", Reason::Schedule),
-        ] {
-            assert_eq!(refused(&format!("- a\n  {line}")), (Some(2), reason), "continuation {line:?}");
-            assert_eq!(refused(&format!("- {line}")), (Some(1), reason), "bullet {line:?}");
-            assert_eq!(refused(&format!("```\n```\n{line}")), (Some(3), reason), "after a fence {line:?}");
-            assert_eq!(parsed(&format!("```\n{line}\n```")).blocks().len(), 1, "fenced {line:?}");
-        }
-        for reason_and_value in [(&reference[..], Reason::BlockReference), ("{{x}}", Reason::Macro)] {
-            let (value, reason) = reason_and_value;
-            assert_eq!(refused(&format!("description:: {value}")), (Some(1), reason), "{value}");
-            assert_eq!(refused(&format!("---\ndescription: {value}\n---")), (Some(2), reason), "{value}");
-        }
-    }
-
-    #[test]
-    fn what_only_resembles_those_is_text() {
-        for line in [
-            "((not a uuid))", "f((x))", "(( ))", "{x}", "{{ unclosed", "}} {{", "Scheduled: Friday", "Deadline: [[Jan 1st, 2025]]",
-            "the SCHEDULED: keyword", "#+BEGIN_ alone", "TODOs are tracked", "todo: x", "Now what", "a TODO later",
-        ] {
-            assert_eq!(blocks(&format!("- {line}")), expected(&[(1, line)]), "{line:?}");
+            assert_eq!(refused(text), (Some(line), reason), "{text:?}");
         }
     }
 
     #[test]
     fn a_task_marker_at_the_start_of_a_block_is_refused() {
-        for marker in ["TODO", "DOING", "DONE", "NOW", "LATER", "WAITING", "WAIT", "CANCELED", "CANCELLED", "STARTED", "IN-PROGRESS"] {
+        for marker in TASK_MARKERS {
             for (text, line) in [
                 (format!("- {marker} call Bob"), 1),
                 (format!("- {marker}"), 1),
                 (format!("{marker} call Bob"), 1),
                 (format!("- a\n## {marker} call Bob"), 2),
-                (format!("- ## {marker} x"), 1),
+                (format!("- * {marker} x"), 1),
                 (format!("-\n\n  {marker} x"), 3),
             ] {
                 assert_eq!(refused(&text), (Some(line), Reason::TaskMarker), "{text:?}");
@@ -1294,6 +1007,85 @@ mod tests {
             // only the start of a block makes a task
             assert_eq!(blocks(&format!("- a\n  {marker} x")), expected(&[(1, &format!("a\n{marker} x"))]));
         }
+    }
+
+    /// Each was accepted by the parser that listed what to refuse, and cut, merged or made a task by LogSeq (PR #931).
+    #[test]
+    fn what_logseq_was_seen_to_cut_merge_or_act_on_is_refused() {
+        let mut texts: Vec<String> = [
+            // blanks that were trimmed away after the checks, and a BOM that LogSeq drops
+            "\u{a0}TODO x",
+            "\u{3000}TODO x",
+            "\u{b}TODO x",
+            "\u{a0}SCHEDULED:",
+            "a\n-\u{a0}",
+            "a\n-\u{b}",
+            "a\n##\u{3000}",
+            "\u{a0}```\nfoo",
+            "- a\n- \u{feff}TODO x",
+            // a priority of more than one byte opens no fence
+            "[#abc] ```\n- x\n```",
+            "[#AB] ```\n- x\n```",
+            "## [#abc] ```\n- x\n```",
+            "[#] ```\n- x\n```",
+            "[#é] ```\n- x\n```",
+            // a marker right after a priority
+            "[#A]- lost",
+            "[#A]# lost",
+            "## [#A]- lost",
+            "- [#A]-\nnext line",
+            // a line of blanks that are not LogSeq's ends no quote or paragraph
+            "> q\n\u{a0}\n```\n- x\n```",
+            "a\n\u{a0}\n: def",
+            // a hiccup form that LogSeq does not read as one
+            "[:div\n* p\n]\n```\n- y\n```",
+            "[:x\n> q\n]\n```\n- y\n```",
+            "<div />\n- middle\n- </div>",
+            "<br />\n- middle\n- </br>",
+            "x Scheduled: [2025-01-01 Wed]",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        // tags that only look as if they close themselves
+        for (tag, name) in [
+            ("<br />", "br"),
+            ("<img />", "img"),
+            ("<div />", "div"),
+            ("<img src=x />", "img"),
+            ("<img src=\"https://example.com/a.png\" />", "img"),
+            ("<br a />", "br"),
+            ("<a href=https://example.com/>", "a"),
+        ] {
+            texts.push(format!("{tag}\n```\n</{name}>\n- x\n```"));
+        }
+        for text in texts {
+            assert!(FileText::parse(&text).is_err(), "{text:?}");
+            assert_ne!(findings(&text), vec![], "{text:?}");
+        }
+        // the content an edit would send is judged as it is, not as trimmed
+        assert_ne!(findings("\nTODO y"), vec![]);
+        assert_ne!(findings("\u{a0}TODO y"), vec![]);
+    }
+
+    #[test]
+    fn every_block_of_an_accepted_text_has_no_finding() {
+        let fragments = ["a", "- a", "  - b", "\t", "", "## h", "* c", "```", "~~~", "-", "- x  ", "  TODO", "[#A]", "\u{a0}", "> q", "#t"];
+        let mut accepted = 0;
+        for a in fragments {
+            for b in fragments {
+                for c in fragments {
+                    for d in fragments {
+                        if let Ok(parsed) = FileText::parse(&[a, b, c, d].join("\n")) {
+                            accepted += 1;
+                            for (_, content) in self::outline(parsed.blocks()) {
+                                assert_eq!(findings(&content), vec![], "{content:?} from {:?}", [a, b, c, d]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(accepted > 1_000, "{accepted}");
     }
 
     #[test]
@@ -1320,7 +1112,7 @@ mod tests {
     #[test]
     fn no_line_of_an_accepted_text_is_lost() {
         let text = "description:: d\n\nIntro of the note\nsecond line\n- alpha\n    - beta\n      gamma\n  ## Delta\n  epsilon\n\n\
-            \t- zeta\n```\n- eta\n# theta\n\n  iota\n```\n-\n- kappa\n-b lambda\n#mu\n* nu\n1. xi\n> - omicron\n---\npi";
+            \t- zeta\n```\n- eta\n# theta\n\n  iota\n```\n-\n- kappa\nlambda\n#mu\n* nu\n1. xi\npi";
         let body: Vec<&str> = text.lines().skip(1).filter(|line| !line.trim().is_empty()).collect();
         let stored: Vec<String> = blocks(text).iter().flat_map(|(_, content)| content.lines().map(str::to_owned).collect::<Vec<_>>()).collect();
         let mut rest = stored.iter();
@@ -1332,19 +1124,12 @@ mod tests {
                 assert!(rest.any(|kept| kept.trim() == whole || Some(kept.trim()) == unmarked), "{line:?} is in no block, in order: {stored:?}");
             }
         }
-        for (_, content) in blocks(text) {
-            assert_eq!(split_line(&content), None, "{content:?}");
-            assert_eq!(findings(&content), vec![], "{content:?}");
-        }
     }
 
     #[test]
     fn a_refusal_says_the_line_and_the_reason_and_none_of_the_text() {
         let refusal = FileText::parse("- a\n- TODO Alice's secret").unwrap_err();
-        assert_eq!(
-            refusal.to_string(),
-            "line 2: a block that starts with a task marker (TODO, DONE and so on) becomes a task; start it with another word"
-        );
+        assert_eq!(refusal.to_string(), "line 2: a block that starts with a task marker (TODO, DONE and so on) becomes a task");
         let refusal = FileText::parse(&"a ".repeat(MAX_TEXT_CHARS)).unwrap_err();
         assert_eq!(refusal.to_string(), "the text has more than 16000 characters");
     }
@@ -1356,6 +1141,7 @@ mod tests {
             (Reason::TooManyBlocks, MAX_BLOCKS),
             (Reason::TooDeep, MAX_DEPTH),
             (Reason::LineTooLong, MAX_LINE_CHARS),
+            (Reason::TooManyProperties, MAX_PROPERTIES),
         ] {
             let message = Refusal { line: None, reason }.to_string();
             assert!(message.contains(&limit.to_string()), "{message}");
@@ -1363,47 +1149,32 @@ mod tests {
     }
 
     #[test]
-    fn added_blocks_hold_no_property() {
+    fn added_blocks_are_parsed_as_the_body_is() {
         assert_eq!(outline(&parse_blocks("- a\n  - b").unwrap()), expected(&[(1, "a"), (2, "b")]));
-        for text in ["description:: d\n- a", "agent-memory:: true"] {
-            let refusal = parse_blocks(text).unwrap_err();
-            assert_eq!(refusal.reason, Reason::PropertyLine, "{text:?}");
-        }
-        // a rule at the top is text, not the start of a property block
-        assert_eq!(outline(&parse_blocks("---\nafter").unwrap()), expected(&[(1, "---\nafter")]));
+        assert_eq!(parse_blocks("description:: d\n- a").unwrap_err().reason, Reason::PropertyLine);
     }
 
     #[test]
-    fn findings_name_each_thing_a_block_holds_that_logseq_acts_on() {
-        let content = format!("TODO x {{{{a}}}} (({UUID}))\nkey:: v\n```\n{{{{fenced}}}}\n```\n{{{{b}}}} {{{{c}}}}");
-        let found: Vec<(usize, Reason, &str)> = findings(&content).iter().map(|f| (f.line, f.reason, f.text)).collect();
+    fn findings_say_everything_a_content_holds_that_would_not_be_stored() {
+        let found = |content| findings(content).iter().map(|f| (f.line, f.reason, f.text.to_owned())).collect::<Vec<_>>();
+        let want = |found: &[(usize, Reason, &str)]| found.iter().map(|(l, r, t)| (*l, *r, (*t).to_owned())).collect::<Vec<_>>();
         assert_eq!(
-            found,
-            [
-                (1, Reason::TaskMarker, "TODO"),
-                (1, Reason::Macro, "{{a}}"),
-                (1, Reason::BlockReference, &format!("(({UUID}))")[..]),
+            found("TODO x\nkey:: v\n```\n{{fenced}}\n```\nb {{c}}\n- d\n  ## e"),
+            want(&[
+                (1, Reason::TaskMarker, "TODO x"),
                 (2, Reason::PropertyLine, "key:: v"),
-                (6, Reason::Macro, "{{b}}"),
-                (6, Reason::Macro, "{{c}}"),
-            ]
+                (6, Reason::Macro, "b {{c}}"),
+                (7, Reason::Cut, "- d"),
+                (8, Reason::Cut, "  ## e"),
+            ])
         );
-        assert_eq!(findings("a\n```\nb"), vec![Finding { line: 2, reason: Reason::UnclosedFence, text: "```" }]);
-        assert_eq!(findings("plain\n\ntext"), vec![]);
-        assert_eq!(findings("a\n$$\nb"), vec![Finding { line: 2, reason: Reason::UnclosedMarkup, text: "$$" }]);
-        assert_eq!(findings("> q\n```"), vec![Finding { line: 2, reason: Reason::FenceAfterQuote, text: "```" }]);
-    }
-
-    #[test]
-    fn a_block_would_split_at_a_later_cut_shaped_line_outside_a_closed_fence() {
-        assert_eq!(split_line("a\nb\n- c"), Some(3));
-        assert_eq!(split_line("a\r\n  ## c"), Some(2));
-        assert_eq!(split_line("a\n```\n- c"), Some(3));
-        assert_eq!(split_line("a\n```\nx\n~~~\n- c"), Some(5));
-        assert_eq!(split_line("$$\n```\n$$\n- c\n```"), Some(4));
-        assert_eq!(split_line("> q\n```\n- c\n```"), Some(3));
-        for content in ["- first", "## first\ntext", "a\n```\n- c\n```", "a\n~~~\n# c\n~~~", "```\n- c\n```", "a\n-b\n#tag\n> - d", ""] {
-            assert_eq!(split_line(content), None, "{content:?}");
+        // all of an unclosed fence, so that a change anywhere after it shows
+        assert_eq!(found("a\n```\nb\n- c"), want(&[(2, Reason::UnclosedFence, "```\nb\n- c")]));
+        // LogSeq drops the blanks at the ends, so what it would read is not this
+        assert_eq!(found("a\n"), want(&[(1, Reason::Padded, "a\n")]));
+        assert_eq!(found(" a"), want(&[(1, Reason::Padded, " a")]));
+        for content in ["", "- ", "## first\ntext", "a\n```\n- c\n```", "a\n#tag"] {
+            assert_eq!(findings(content).iter().filter(|f| f.reason == Reason::Cut).count(), 0, "{content:?}");
         }
     }
 }
