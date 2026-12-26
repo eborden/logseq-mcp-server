@@ -304,6 +304,40 @@ async fn a_name_that_misses_is_never_answered_with_a_memory_page_as_a_suggestion
 }
 
 #[tokio::test]
+async fn an_alias_that_a_listed_page_declares_too_stays_a_suggestion() {
+    // `shared nickname` is an alias of a memory page and of Alice, `private nickname` of the memory page alone
+    const SHARED: &[Page] = &[
+        Page { alias: &[16], ..page(2, "Alice") },
+        Page { alias: &[16, 17], ..memory(10, "agent/memories/terse-prs") },
+        Page { alias: &[2, 10], written: false, ..page(16, "shared nickname") },
+        Page { alias: &[10], written: false, ..page(17, "private nickname") },
+    ];
+    let logseq = mock_logseq_answering(|_| all_pages(SHARED)).await;
+    let asked = json!({"names": ["shared nicknam", "private nicknam"]});
+    let body = pages_with(&logseq, &snapshots(), Some(&namespace()), asked).await;
+    let suggested = |at: usize| body["names"][at]["suggestions"].as_array().cloned().unwrap_or_default();
+    assert!(suggested(0).contains(&json!("shared nickname")), "{body}");
+    for at in 0..2 {
+        assert!(!suggested(at).contains(&json!("private nickname")), "{body}");
+        assert!(!suggested(at).contains(&json!("agent/memories/terse-prs")), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_missed_page_or_link_name_of_find_blocks_can_still_suggest_a_memory_page() {
+    // Those suggestions are the shared page resolver's, which this exclusion does not reach (out of scope of #916)
+    for (args, suggested) in [
+        (json!({"page": "agent/memories/terse-pr"}), "agent/memories/terse-prs"),
+        (json!({"links_to": ["terse quokk"]}), "terse quokka"),
+    ] {
+        let logseq = mock_logseq_answering(|request| if query_of(request).contains("ends-with?") { json!([]) } else { answer(request) }).await;
+        let error = blocks_with(&logseq, &snapshots(), Some(&namespace()), args.clone()).await.unwrap_err();
+        let ToolError::PageNotFound(missing) = &error else { panic!("{args}: {error}") };
+        assert!(missing.suggestions.iter().any(|name| name == suggested), "{args}: {error}");
+    }
+}
+
+#[tokio::test]
 async fn a_configured_namespace_is_the_one_left_out() {
     let logseq = logseq().await;
     let notes = Namespace::parse("notes").unwrap();
