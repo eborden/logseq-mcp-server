@@ -8,6 +8,7 @@ mod common;
 
 use common::{args_of, client, methods, mock_logseq, uuid};
 use logseq_mcp_server::budget::{BUDGET_CHARS, size};
+use logseq_mcp_server::markdown::STATUS_LINE;
 use logseq_mcp_server::snapshots::Snapshots;
 use std::time::Duration;
 
@@ -87,6 +88,7 @@ async fn a_full_page_in_markdown_is_cut_to_the_budget_with_the_warning_in_its_fo
     assert_eq!(methods(&logseq), [PAGE, TREE]);
     let text = text_of(&result, 0);
     assert!(size(&text) <= BUDGET_CHARS, "{}", size(&text));
+    assert!(text.starts_with(&format!("# Project Atlas\n\n{STATUS_LINE}\n\n")), "{}", &text[..200]);
     assert!(text.contains("result_size_truncated: Showing "), "{}", &text[text.len().saturating_sub(700)..]);
     // Markdown writes no `childrenTruncated` marker, so its warning names none
     assert!(!text.contains("childrenTruncated"), "{}", &text[text.len().saturating_sub(700)..]);
@@ -214,6 +216,7 @@ async fn a_page_in_markdown_and_compact_is_measured_as_sent() {
     let result = explore_context::call(&client(&logseq), true, &Snapshots::new(1), arguments(json!({"page": "Project Atlas", "format": "markdown"}))).await.unwrap();
     let text = text_of(&result, 0);
     assert!(size(&text) <= BUDGET_CHARS, "{}", size(&text));
+    assert!(text.starts_with(&format!("# Project Atlas\n\n{STATUS_LINE}\n\n")), "{}", &text[..200]);
     assert!(text.contains("result_size_truncated: Showing "), "{}", &text[text.len().saturating_sub(500)..]);
     // compact blocks are short, so the same page fits whole
     let logseq = mock_logseq(vec![explored_page(), json!(blocks), json!([])]).await;
@@ -352,6 +355,7 @@ async fn a_block_with_children_in_markdown_is_cut_with_the_warning_in_its_footer
     let result = get_block::call(&client(&logseq), true, &Snapshots::new(1), arguments(json!({"uuid": uuid(5), "include_children": true, "format": "markdown"}))).await.unwrap();
     let text = text_of(&result, 0);
     assert!(size(&text) <= BUDGET_CHARS, "{}", size(&text));
+    assert!(text.starts_with(&format!("# Block (({}))\n\n{STATUS_LINE}\n\n", uuid(5))), "{}", &text[..200]);
     assert!(text.contains("result_size_truncated: Showing "), "{}", &text[text.len().saturating_sub(500)..]);
     // Markdown writes no `childrenTruncated` marker, so its warning names none
     assert!(!text.contains("childrenTruncated"), "{}", &text[text.len().saturating_sub(500)..]);

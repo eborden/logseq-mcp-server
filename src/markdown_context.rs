@@ -1,8 +1,8 @@
 //! Markdown for the context tools (#43), built on
 //! the shared pieces in `crate::markdown`: `explore_context` here, and
 //! the concept network (`render_network`, #313). Same conventions: `[[Page]]` links, `- ` bullets,
-//! `((uuid))` refs untouched. Warnings, `hasMore` and tips are not rendered here; the tool adds
-//! them with `with_footer`.
+//! `((uuid))` refs untouched. Warnings, `hasMore`, tips and the status line are not rendered here; the tool
+//! adds them with `with_footer`.
 
 use std::collections::HashMap;
 
@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::block_tree::build_block_trees_ordered;
 use crate::entity::id_of;
 use crate::js;
-use crate::markdown::{OutlineOptions, page_link, page_title, property_lines, render_outline, resolved_from_line};
+use crate::markdown::{Body, OutlineOptions, page_link, page_title, property_lines, render_outline, resolved_from_line};
 
 /// What [`render_topic_context`] takes (`ContextRenderOptions`).
 #[derive(Debug, Clone, Copy)]
@@ -98,7 +98,7 @@ fn group_by_source(references: &[Value]) -> Vec<(Value, Vec<Value>)> {
 
 /// A topic's context: title, page properties, its blocks, related pages, and
 /// the blocks that reference it grouped by source page.
-pub fn render_topic_context(context: &Value, options: ContextRenderOptions) -> String {
+pub fn render_topic_context(context: &Value, options: ContextRenderOptions) -> Body {
     let ContextRenderOptions { compact, heading_level } = options;
     let main = context.get("mainPage").filter(|page| page.is_object()).cloned().unwrap_or_else(|| json!({}));
     let topic = context.get("page").and_then(Value::as_str);
@@ -108,6 +108,7 @@ pub fn render_topic_context(context: &Value, options: ContextRenderOptions) -> S
         lines.push(note);
         lines.push(String::new());
     }
+    let head = lines.clone();
     if let Some(temporal) = context.get("temporalContext") {
         if temporal.get("isJournal") == Some(&Value::Bool(true)) {
             if let Some(date) = temporal.get("date").and_then(crate::wire::whole_number) {
@@ -180,7 +181,7 @@ pub fn render_topic_context(context: &Value, options: ContextRenderOptions) -> S
         }
     }
 
-    format!("{}\n", js::trim_end(&lines.join("\n")))
+    Body::new(&head, format!("{}\n", js::trim_end(&lines.join("\n"))))
 }
 
 /// One line per linked pair of `edges`, by the names of `nodes`. `A -> B` means blocks on A reference B, `A <- B`
@@ -216,7 +217,7 @@ fn link_lines(nodes: &[Value], edges: &[Value]) -> Vec<String> {
 /// linked pair. `A -> B` means blocks on A reference B, `A <- B` that blocks on B reference A, and
 /// `A <-> B (out/in)` both; the number is the reference count. `A` is always the page closer to the
 /// root.
-pub fn render_network(network: &Value) -> String {
+pub fn render_network(network: &Value) -> Body {
     let nodes = array(network, "nodes");
     let depth_of = |node: &Value| node.get("depth").and_then(Value::as_i64);
     let name_of = |node: &Value| node.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -227,6 +228,7 @@ pub fn render_network(network: &Value) -> String {
         lines.push(note);
         lines.push(String::new());
     }
+    let head = lines.clone();
 
     // The pages by depth, each depth's pages in the order of `nodes`
     let mut by_depth: Vec<(i64, Vec<String>)> = Vec::new();
@@ -258,12 +260,12 @@ pub fn render_network(network: &Value) -> String {
         lines.push(String::new());
     }
 
-    format!("{}\n", js::trim_end(&lines.join("\n")))
+    Body::new(&head, format!("{}\n", js::trim_end(&lines.join("\n"))))
 }
 
 /// The path of `explore_network` with `to`: the pages in order, then one line per link as in a network. Without a path
 /// it says so, and the warnings in the footer say why.
-pub fn render_path(path: &Value) -> String {
+pub fn render_path(path: &Value) -> Body {
     let nodes = array(path, "nodes");
     let name_of = |node: &Value| node.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
     let asked = |key: &str| path.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -281,6 +283,7 @@ pub fn render_path(path: &Value) -> String {
             lines.push(String::new());
         }
     }
+    let head = lines.clone();
     if nodes.is_empty() {
         lines.push("(no path)".to_owned());
         lines.push(String::new());
@@ -292,12 +295,18 @@ pub fn render_path(path: &Value) -> String {
         lines.extend(link_lines(nodes, array(path, "edges")));
         lines.push(String::new());
     }
-    format!("{}\n", js::trim_end(&lines.join("\n")))
+    Body::new(&head, format!("{}\n", js::trim_end(&lines.join("\n"))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::markdown::{FooterMeta, with_footer};
+
+    /// The text of a body with no footer to add.
+    fn text(body: Body) -> String {
+        with_footer(body, &FooterMeta::default())
+    }
 
     /// A flat pulled block: id, parent, left, content.
     fn block(id: i64, page: i64, parent: i64, left: i64, content: &str) -> Value {
@@ -351,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_topic_is_a_title_properties_blocks_related_pages_and_references_by_source_page() {
-        let text = render_topic_context(&context(), ContextRenderOptions::default());
+        let text = text(render_topic_context(&context(), ContextRenderOptions::default()));
         assert_eq!(
             text,
             "# Atlas\n\
@@ -392,11 +401,11 @@ mod tests {
             "temporalContext": {"isJournal": true, "date": 20250101},
         });
         assert_eq!(
-            render_topic_context(&context, ContextRenderOptions::default()),
+            text(render_topic_context(&context, ContextRenderOptions::default())),
             "# Jan 1st, 2025\n\n(resolved from \"2025-01-01\", matched by journal-date)\n\nJournal: 20250101\n\n(this page has no blocks)\n"
         );
         // no mainPage name: the topic is the title
-        assert!(render_topic_context(&json!({"page": "atlas", "directBlocks": []}), ContextRenderOptions::default()).starts_with("# atlas\n"));
+        assert!(text(render_topic_context(&json!({"page": "atlas", "directBlocks": []}), ContextRenderOptions::default())).starts_with("# atlas\n"));
     }
 
     #[test]
@@ -404,7 +413,7 @@ mod tests {
         let mut pre = block(1, 10, 10, 10, "type:: project\nstatus:: active");
         pre["pre-block?"] = json!(true);
         let context = json!({"page": "atlas", "mainPage": {"id": 10, "name": "atlas", "properties": {"type": "project"}}, "directBlocks": [pre, block(2, 10, 10, 1, "body")]});
-        let text = render_topic_context(&context, ContextRenderOptions::default());
+        let text = text(render_topic_context(&context, ContextRenderOptions::default()));
         assert_eq!(text, "# atlas\n\ntype:: project\nstatus:: active\n\n## Blocks (2)\n\n- body\n");
     }
 
@@ -422,7 +431,7 @@ mod tests {
             "mainPage": {"id": 10, "name": "atlas", "properties": {"type": "project"}},
             "directBlocks": [block(2, 10, 10, 10, "body"), pre_block(5, 11, "status:: retired")],
         });
-        let text = render_topic_context(&context, ContextRenderOptions::default());
+        let text = text(render_topic_context(&context, ContextRenderOptions::default()));
         assert_eq!(text, "# atlas\n\ntype:: project\n\n## Blocks (2)\n\n- body\n- status:: retired\n");
     }
 
@@ -433,20 +442,20 @@ mod tests {
             "mainPage": {"id": 10, "name": "atlas", "properties": {"type": "project"}},
             "directBlocks": [pre_block(1, 10, "type:: project"), block(2, 10, 10, 1, "body"), pre_block(5, 11, "status:: retired")],
         });
-        let text = render_topic_context(&context, ContextRenderOptions::default());
+        let text = text(render_topic_context(&context, ContextRenderOptions::default()));
         assert_eq!(text, "# atlas\n\ntype:: project\n\n## Blocks (3)\n\n- body\n- status:: retired\n");
     }
 
     #[test]
     fn a_main_page_with_no_properties_takes_none_from_an_alias_page_804() {
         let context = json!({"page": "atlas", "mainPage": {"id": 10, "name": "atlas"}, "directBlocks": [pre_block(5, 11, "status:: retired")]});
-        let text = render_topic_context(&context, ContextRenderOptions::default());
+        let text = text(render_topic_context(&context, ContextRenderOptions::default()));
         assert_eq!(text, "# atlas\n\n## Blocks (1)\n\n- status:: retired\n");
     }
 
     #[test]
     fn compact_shows_a_snippet_and_the_uuid_and_a_heading_level_moves_the_sections() {
-        let text = render_topic_context(&context(), ContextRenderOptions { compact: true, heading_level: 2 });
+        let text = text(render_topic_context(&context(), ContextRenderOptions { compact: true, heading_level: 2 }));
         assert!(text.starts_with("## Atlas\n"), "{text}");
         assert!(text.contains("\n### Blocks (3 of 5)\n\n- first top ((u1))\n\t- child of first ((u2))\n- second top ((u3))\n"), "{text}");
         assert!(text.contains("\n#### [[Bob]]\n\n- Mentions [[Atlas]] ((u201))\n- Again [[Atlas]] ((u202))\n"), "{text}");
@@ -455,7 +464,7 @@ mod tests {
     #[test]
     fn a_non_inbound_relationship_is_named() {
         let context = json!({"page": "t", "directBlocks": [], "relatedPages": [{"page": {"name": "x"}, "relationshipType": "outbound"}]});
-        assert!(render_topic_context(&context, ContextRenderOptions::default()).contains("[[x]] (outbound)"));
+        assert!(text(render_topic_context(&context, ContextRenderOptions::default())).contains("[[x]] (outbound)"));
     }
 
     fn network() -> Value {
@@ -481,7 +490,7 @@ mod tests {
     #[test]
     fn a_network_is_its_pages_by_depth_then_one_line_per_linked_pair() {
         assert_eq!(
-            render_network(&network()),
+            text(render_network(&network())),
             "# Concept network: [[Project Atlas]]\n\
              \n\
              (resolved from \"atlas\", matched by alias)\n\
@@ -507,7 +516,7 @@ mod tests {
         let mut with = network();
         with["edges"][0]["snippet"] = json!("Met Bob at the fair");
         with["edges"][1]["snippet"] = json!("");
-        let text = render_network(&with);
+        let text = text(render_network(&with));
         assert!(text.contains("- [[Project Atlas]] <-> [[Bob]] (3/2): Met Bob at the fair\n"), "{text}");
         // an empty one says nothing, and the line is as it was
         assert!(text.contains("- [[Project Atlas]] -> [[Dave]] (1)\n"), "{text}");
@@ -517,17 +526,17 @@ mod tests {
     #[test]
     fn a_network_with_no_neighbours_says_so_and_has_no_links_section() {
         let alone = json!({"page": "atlas", "nodes": [{"id": 10, "name": "Atlas", "depth": 0}], "edges": []});
-        assert_eq!(render_network(&alone), "# Concept network: [[Atlas]]\n\n(no linked pages)\n");
+        assert_eq!(text(render_network(&alone)), "# Concept network: [[Atlas]]\n\n(no linked pages)\n");
         // no node at depth 0: the name asked for is the title
-        assert!(render_network(&json!({"page": "atlas", "nodes": [], "edges": []})).starts_with("# Concept network: [[atlas]]\n"));
+        assert!(text(render_network(&json!({"page": "atlas", "nodes": [], "edges": []}))).starts_with("# Concept network: [[atlas]]\n"));
     }
 
     #[test]
     fn a_missing_concept_name_writes_nothing_where_javascript_wrote_undefined() {
         // the server sets it on every result, so these inputs are not reached
         let nameless = json!({"nodes": [{"depth": 0}], "edges": []});
-        assert_eq!(render_network(&nameless), "# Concept network: [[]]\n\n(no linked pages)\n");
-        assert_eq!(render_network(&json!({"nodes": [], "edges": []})), "# Concept network: [[]]\n\n(no linked pages)\n");
+        assert_eq!(text(render_network(&nameless)), "# Concept network: [[]]\n\n(no linked pages)\n");
+        assert_eq!(text(render_network(&json!({"nodes": [], "edges": []}))), "# Concept network: [[]]\n\n(no linked pages)\n");
     }
 
     fn path() -> Value {
@@ -549,7 +558,7 @@ mod tests {
     #[test]
     fn a_path_is_its_pages_in_order_then_one_line_per_link() {
         assert_eq!(
-            render_path(&path()),
+            text(render_path(&path())),
             "# Path: [[Project Atlas]] to [[Bob]] (2 hops)\n\n\
              (resolved from \"atlas\", matched by alias)\n\n\
              [[Project Atlas]] -> [[Team X]] -> [[Bob]]\n\n\
@@ -558,12 +567,33 @@ mod tests {
              - [[Team X]] <- [[Bob]] (4)\n"
         );
         let one = json!({"page": "a", "to": "b", "hops": 1, "nodes": [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}], "edges": [{"from": 1, "to": 2, "outbound": 1, "inbound": 0}]});
-        assert!(render_path(&one).starts_with("# Path: [[A]] to [[B]] (1 hop)\n"));
+        assert!(text(render_path(&one)).starts_with("# Path: [[A]] to [[B]] (1 hop)\n"));
+    }
+
+    #[test]
+    fn a_qualified_context_network_or_path_says_so_under_its_title_and_notes_380() {
+        let line = "(this result is partial or qualified: see the end for details)";
+        let more = FooterMeta { has_more: true, ..Default::default() };
+        let journal = json!({
+            "page": "2025-01-01",
+            "resolvedFrom": {"name": "2025-01-01", "matchedBy": "journal-date"},
+            "mainPage": {"id": 1, "original-name": "Jan 1st, 2025"},
+            "directBlocks": [],
+            "temporalContext": {"isJournal": true, "date": 20250101},
+        });
+        let text = with_footer(render_topic_context(&journal, ContextRenderOptions::default()), &more);
+        assert!(text.starts_with(&format!("# Jan 1st, 2025\n\n(resolved from \"2025-01-01\", matched by journal-date)\n\n{line}\n\nJournal: 20250101\n\n")), "{text}");
+        let text = with_footer(render_network(&network()), &more);
+        assert!(text.starts_with(&format!("# Concept network: [[Project Atlas]]\n\n(resolved from \"atlas\", matched by alias)\n\n{line}\n\n## Depth 1 (2)\n")), "{text}");
+        let mut both = path();
+        both["resolvedFrom"]["to"] = json!({"name": "bob", "matchedBy": "alias"});
+        let text = with_footer(render_path(&both), &more);
+        assert!(text.contains(&format!("(resolved from \"bob\", matched by alias)\n\n{line}\n\n[[Project Atlas]] -> ")), "{text}");
     }
 
     #[test]
     fn no_path_is_said_under_the_names_that_were_asked() {
-        assert_eq!(render_path(&json!({"page": "atlas", "to": "bob", "nodes": [], "edges": []})), "# Path: [[atlas]] to [[bob]]\n\n(no path)\n");
-        assert_eq!(render_path(&json!({})), "# Path: [[]] to [[]]\n\n(no path)\n");
+        assert_eq!(text(render_path(&json!({"page": "atlas", "to": "bob", "nodes": [], "edges": []}))), "# Path: [[atlas]] to [[bob]]\n\n(no path)\n");
+        assert_eq!(text(render_path(&json!({}))), "# Path: [[]] to [[]]\n\n(no path)\n");
     }
 }

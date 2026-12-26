@@ -8,6 +8,7 @@ mod common;
 
 use common::{args_of, client, methods, mock_logseq, uuid};
 use logseq_mcp_server::budget::{BUDGET_CHARS, size};
+use logseq_mcp_server::markdown::STATUS_LINE;
 use logseq_mcp_server::dates::Clock;
 use logseq_mcp_server::snapshots::Snapshots;
 use logseq_mcp_server::tools::{explore_context, explore_network, find_blocks};
@@ -86,6 +87,7 @@ async fn a_network_in_markdown_is_cut_to_the_budget_with_the_warning_in_its_foot
     .unwrap();
     let text = text_of(&result, 0);
     assert!(size(&text) <= BUDGET_CHARS, "{}", size(&text));
+    assert!(text.starts_with(&format!("# Concept network: [[Project Atlas]]\n\n{STATUS_LINE}\n\n")), "{}", &text[..200]);
     assert!(text.contains("result_size_truncated: Showing "), "{}", &text[text.len().saturating_sub(600)..]);
     assert_eq!(methods(&logseq), [DATALOG, DATALOG]);
 }

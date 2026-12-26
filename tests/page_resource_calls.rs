@@ -7,7 +7,7 @@
 mod common;
 
 use common::{args_of, client, editor_block, methods, mock_logseq, uuid};
-use logseq_mcp_server::markdown::{PARTIAL_BLOCK_MARKER, TRUNCATED_BLOCK_MARKER};
+use logseq_mcp_server::markdown::{PARTIAL_BLOCK_MARKER, STATUS_LINE, TRUNCATED_BLOCK_MARKER};
 use logseq_mcp_server::resources::{self, MAX_PAGE_CHARS};
 use serde_json::{Value, json};
 
@@ -53,7 +53,7 @@ async fn a_null_block_tree_adds_the_footer_and_a_page_with_no_blocks_does_not() 
     // BR-0011: `null` is no answer, and the text must not read as a page with nothing on it without saying why
     let logseq = mock_logseq(vec![editor_page(10, "project atlas", "Project Atlas"), Value::Null]).await;
     let text = text_of(&resources::read(&client(&logseq), "logseq://page/Project%20Atlas").await.unwrap());
-    assert!(text.starts_with("# Project Atlas\n\n(this page has no blocks)\n\n---\nWarnings:\n- page_blocks_unavailable: "), "{text}");
+    assert!(text.starts_with(&format!("# Project Atlas\n\n{STATUS_LINE}\n\n(this page has no blocks)\n\n---\nWarnings:\n- page_blocks_unavailable: ")), "{text}");
     assert!(text.ends_with("check which graph is open.\n"), "{text}");
     assert!(!text.contains("hasMore"), "{text}");
 
@@ -68,6 +68,8 @@ async fn a_long_page_is_cut_at_the_cap_and_the_notice_says_how_to_read_on() {
     let logseq = mock_logseq(vec![editor_page(10, "project atlas", "Project Atlas"), Value::Array(blocks)]).await;
     let text = text_of(&resources::read(&client(&logseq), "logseq://page/project%20atlas").await.unwrap());
     let notice = format!("[Cut at {MAX_PAGE_CHARS} characters. The page continues. Read the rest in pages with logseq_get_page and detail \"full\", or one block with logseq_get_block.]");
+    // the notice is at the end, so a line under the title says it is there (BR-0013)
+    assert!(text.starts_with(&format!("# Project Atlas\n\n{STATUS_LINE}\n\n- 0 xxx")), "{}", &text[..100]);
     assert!(text.ends_with(&format!("\n\n{notice}\n")), "{}", &text[text.len() - 200..]);
     assert!(text.len() < MAX_PAGE_CHARS + 500);
 }
@@ -140,7 +142,7 @@ fn cut_notice() -> String {
 #[tokio::test]
 async fn a_property_block_over_the_cap_keeps_its_start_and_says_the_page_was_cut_805() {
     let text = read_with_property_block(MAX_PAGE_CHARS + 10_000, vec![editor_block(12, "First")]).await;
-    assert!(text.starts_with("# Project Atlas\n\ndescription:: xxx"), "{}", &text[..100]);
+    assert!(text.starts_with(&format!("# Project Atlas\n\n{STATUS_LINE}\n\ndescription:: xxx")), "{}", &text[..100]);
     // nothing follows the cut: the blocks come after the properties
     let tail = format!("x{TRUNCATED_BLOCK_MARKER}\n\n{}\n", cut_notice());
     assert!(text.ends_with(&tail), "{}", &text[text.len() - 300..]);
@@ -158,4 +160,17 @@ async fn the_blocks_share_the_cap_with_the_property_block_805() {
     assert!(text.ends_with(&format!("y{PARTIAL_BLOCK_MARKER}\n\n{}\n", cut_notice())), "{}", &text[text.len() - 300..]);
     assert!(!text.contains("Last"));
     assert!(text.len() < MAX_PAGE_CHARS + 500, "{}", text.len());
+}
+
+#[tokio::test]
+async fn the_line_that_announces_a_cut_counts_against_the_cap_380() {
+    // one property line that fills the cap to the last character: nothing is cut, and there is no line to add
+    let whole = MAX_PAGE_CHARS - "description:: ".len() - 1;
+    let text = read_with_property_block(whole, Vec::new()).await;
+    assert!(!text.contains(STATUS_LINE) && !text.contains("[Cut at"), "{}", &text[..100]);
+    // one character more is a cut, and the line and the blank line after it come out of the cap
+    let text = read_with_property_block(whole + 1, Vec::new()).await;
+    let body = text.strip_prefix(&format!("# Project Atlas\n\n{STATUS_LINE}\n\n")).expect("the line is under the title");
+    let kept = body.strip_suffix(&format!("\n\n{}\n", cut_notice())).expect("the notice is at the end");
+    assert_eq!(kept.chars().count() + 1 + STATUS_LINE.chars().count() + 2, MAX_PAGE_CHARS);
 }
