@@ -473,7 +473,7 @@
   "get_page markdown: a name that two pages declare is ambiguous": 2,
   "get_page markdown: a null block tree gets a page_blocks_unavailable footer": 2,
   "get_page markdown: a page with no blocks gets no children key": 2,
-  "get_page markdown: a pre-block alone leaves a page with no blocks": 2,
+  "get_page markdown: a pre-block alone is shown as properties, not as no blocks": 2,
   "get_page markdown: a stub that is an alias target resolves to the page that declares it": 4,
   "get_page markdown: a stub that is not an alias target": 2,
   "get_page markdown: alias": 4,
