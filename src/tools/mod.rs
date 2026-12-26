@@ -1,13 +1,19 @@
 //! The tools, one directory each. A tool's directory holds its entry points (`NAME`,
 //! `definition`, `call`) and everything only it uses: its queries, the LogSeq answers it reads,
 //! its tips and its tests. What several tools share is outside `tools/`: the client, the page
-//! resolver, `ResultMeta`, the errors and the helpers in `tool.rs`. This file registers them.
+//! resolver, `ResultMeta`, the errors and the helpers in `tool.rs`. This file registers them: the tools every server
+//! has in [`list`] and [`call`], and the memory tools (ADR-0047), which only a config with a `memory` section turns
+//! on, in [`MEMORY_TOOLS`].
+
+use std::future::Future;
+use std::pin::Pin;
 
 use rmcp::model::{CallToolResult, JsonObject, Tool};
 
 use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::errors::ToolError;
+use crate::memory::{MemoryConfig, Namespace};
 use crate::semantic::search::SemanticSearch;
 use crate::snapshots::Snapshots;
 use check_links::FileTextReader;
@@ -22,8 +28,37 @@ pub mod get_block;
 pub mod get_current;
 pub mod get_graph;
 pub mod get_page;
+pub mod memory_view;
 
-/// Every tool, as `tools/list` shows them.
+/// What a memory tool is called with.
+struct MemoryCall<'a> {
+    client: &'a LogseqClient,
+    namespace: &'a Namespace,
+    snapshots: &'a Snapshots,
+    arguments: Option<JsonObject>,
+}
+
+type Outcome<'a> = Pin<Box<dyn Future<Output = Result<CallToolResult, ToolError>> + Send + 'a>>;
+
+struct MemoryTool {
+    name: &'static str,
+    definition: fn() -> Tool,
+    call: for<'a> fn(MemoryCall<'a>) -> Outcome<'a>,
+}
+
+/// The memory tools: a new one is one entry here.
+const MEMORY_TOOLS: &[MemoryTool] = &[MemoryTool {
+    name: memory_view::NAME,
+    definition: memory_view::definition,
+    call: |call| Box::pin(memory_view::call(call.client, call.namespace, call.snapshots, call.arguments)),
+}];
+
+/// The memory tools, as `tools/list` shows them after the others when the config turns them on.
+pub fn memory_list() -> Vec<Tool> {
+    MEMORY_TOOLS.iter().map(|tool| (tool.definition)()).collect()
+}
+
+/// Every tool a server without a `memory` section has, as `tools/list` shows them.
 pub fn list() -> Vec<Tool> {
     vec![
         check_links::definition(),
@@ -39,7 +74,7 @@ pub fn list() -> Vec<Tool> {
     ]
 }
 
-/// Run the tool called `name`, or `None` when there is none.
+/// Run the tool called `name`, or `None` when there is none. A memory tool is none unless `memory` is configured.
 pub async fn call(
     name: &str,
     client: &LogseqClient,
@@ -48,6 +83,7 @@ pub async fn call(
     snapshots: &Snapshots,
     files: &FileTextReader,
     semantic: Option<&SemanticSearch>,
+    memory: Option<&MemoryConfig>,
     arguments: Option<JsonObject>,
 ) -> Option<Result<CallToolResult, ToolError>> {
     match name {
@@ -61,6 +97,10 @@ pub async fn call(
         get_current::NAME => Some(get_current::call(client, tips_enabled, arguments).await),
         get_graph::NAME => Some(get_graph::call(client, tips_enabled, arguments).await),
         get_page::NAME => Some(get_page::call(client, tips_enabled, snapshots, arguments).await),
-        _ => None,
+        _ => {
+            let namespace = &memory?.namespace;
+            let tool = MEMORY_TOOLS.iter().find(|tool| tool.name == name)?;
+            Some((tool.call)(MemoryCall { client, namespace, snapshots, arguments }).await)
+        }
     }
 }

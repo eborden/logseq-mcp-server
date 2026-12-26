@@ -1,0 +1,539 @@
+//! `logseq_memory_view` through its `call` against a mock LogSeq: the calls each kind of path costs, whatever the number
+//! of memories, the exact results, `view_range`, the errors, and a cut listing and page read to the end with the cursor.
+//! Every page, name and date here is made up (BR-0001).
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{MockLogseq, Reply, client, methods, mock_logseq_answering, mock_logseq_replying, uuid};
+use logseq_mcp_server::budget::{BUDGET_CHARS, size};
+use logseq_mcp_server::cursor::{Anchor, Cursor, Position, SnapshotKey, encode};
+use logseq_mcp_server::errors::ToolError;
+use logseq_mcp_server::memory::Namespace;
+use logseq_mcp_server::snapshots::{Limits, Snapshots};
+use logseq_mcp_server::tools::memory_view;
+use serde_json::{Value, json};
+
+const QUERY: &str = "logseq.DB.datascriptQuery";
+const TREE: &str = "logseq.Editor.getPageBlocksTree";
+const NEXT_PAGE: &str = "Pass nextCursor as cursor, with no other argument, to read the next page.";
+
+/// A page of the made-up graph: its name, its properties as a pull gives them, and its blocks.
+#[derive(Clone)]
+struct Page {
+    id: i64,
+    original: String,
+    properties: Option<Value>,
+    blocks: Vec<Block>,
+}
+
+#[derive(Clone)]
+struct Block {
+    id: i64,
+    content: String,
+    pre: bool,
+    children: Vec<Block>,
+}
+
+fn block(id: i64, content: &str) -> Block {
+    Block { id, content: content.to_owned(), pre: false, children: vec![] }
+}
+
+/// A memory: its properties in the first block, as the app writes them, and `blocks` after it.
+fn memory(id: i64, name: &str, kind: &str, description: &str, blocks: Vec<Block>) -> Page {
+    let text = format!("agent-memory:: true\nmemory-type:: {kind}\ndescription:: {description}\n\n");
+    let mut all = vec![Block { id: id * 1000, content: text, pre: true, children: vec![] }];
+    all.extend(blocks);
+    Page {
+        id,
+        original: name.to_owned(),
+        properties: Some(json!({"agent-memory": true, "memory-type": kind, "description": description})),
+        blocks: all,
+    }
+}
+
+/// A page with no properties, as a link or a person's own page makes it.
+fn plain(id: i64, name: &str, blocks: Vec<Block>) -> Page {
+    Page { id, original: name.to_owned(), properties: None, blocks }
+}
+
+type Graph = Arc<Mutex<Vec<Page>>>;
+
+fn graph(pages: Vec<Page>) -> Graph {
+    Arc::new(Mutex::new(pages))
+}
+
+fn tree_value(blocks: &[Block]) -> Value {
+    Value::Array(
+        blocks
+            .iter()
+            .map(|block| {
+                let mut value = json!({"id": block.id, "uuid": uuid(block.id), "content": block.content, "children": tree_value(&block.children)});
+                if block.pre {
+                    value["preBlock?"] = json!(true);
+                }
+                value
+            })
+            .collect(),
+    )
+}
+
+/// What LogSeq answers: the pages whose name starts with the bound prefix, the first block of each page asked for by id,
+/// and a page's block tree, by uuid.
+fn answer(pages: &[Page], request: &Value) -> Value {
+    let args = request["args"].as_array().unwrap();
+    match request["method"].as_str().unwrap() {
+        TREE => {
+            let page = pages.iter().find(|page| args[0] == json!(uuid(page.id))).expect("the tree of a page that exists, asked by uuid");
+            tree_value(&page.blocks)
+        }
+        QUERY => {
+            let query = args[0].as_str().unwrap();
+            if query.contains(":block/left") {
+                let ids = query.split("(ground [").nth(1).unwrap().split(']').next().unwrap();
+                let ids: Vec<i64> = ids.split_whitespace().map(|id| id.parse().unwrap()).collect();
+                json!(pages
+                    .iter()
+                    .filter(|page| ids.contains(&page.id) && !page.blocks.is_empty())
+                    .map(|page| json!([{"content": page.blocks[0].content}, page.id]))
+                    .collect::<Vec<_>>())
+            } else {
+                assert!(query.contains("clojure.string/starts-with?"), "{query}");
+                let prefix: String = serde_json::from_str(args[1].as_str().unwrap()).unwrap();
+                json!(pages
+                    .iter()
+                    .filter(|page| page.original.to_lowercase().starts_with(&prefix))
+                    .map(|page| {
+                        let mut pulled = json!({"id": page.id, "uuid": uuid(page.id), "name": page.original.to_lowercase(), "original-name": page.original});
+                        if let Some(properties) = &page.properties {
+                            pulled["properties"] = properties.clone();
+                        }
+                        json!([pulled])
+                    })
+                    .collect::<Vec<_>>())
+            }
+        }
+        other => panic!("memory_view called {other}"),
+    }
+}
+
+async fn logseq(graph: &Graph) -> MockLogseq {
+    let graph = Arc::clone(graph);
+    mock_logseq_answering(move |request| answer(&graph.lock().unwrap(), request)).await
+}
+
+fn snapshots() -> Snapshots {
+    Snapshots::new(1_760_000_000_000)
+}
+
+async fn view_text(logseq: &MockLogseq, snapshots: &Snapshots, args: Value) -> Result<String, ToolError> {
+    let result = memory_view::call(&client(logseq), &Namespace::default(), snapshots, args.as_object().cloned()).await?;
+    let content = serde_json::to_value(&result).unwrap()["content"].clone();
+    assert_eq!(content.as_array().unwrap().len(), 1, "one block, no tips");
+    Ok(content[0]["text"].as_str().unwrap().to_owned())
+}
+
+async fn view(logseq: &MockLogseq, snapshots: &Snapshots, args: Value) -> Result<Value, ToolError> {
+    Ok(serde_json::from_str(&view_text(logseq, snapshots, args).await?).unwrap())
+}
+
+async fn error(logseq: &MockLogseq, args: Value) -> String {
+    view(logseq, &snapshots(), args).await.unwrap_err().to_string()
+}
+
+/// `agent/memories` as a person and the tools might leave it: two memories, one of them with another under it, a page
+/// adopted by hand under a name no path can name, a page that is not a memory, and stubs that only namespaces made.
+fn sample() -> Vec<Page> {
+    let mut terse = memory(
+        2,
+        "agent/memories/terse-prs",
+        "feedback",
+        "Alice wants short pull request descriptions",
+        vec![block(21, "PR summary: 10 rows at most."), block(23, "Link [[project atlas]]\nand a second line")],
+    );
+    terse.blocks[1].children = vec![block(22, "Why: a long summary stalls a scan.")];
+    vec![
+        plain(1, "agent/memories/projects", vec![]),
+        terse,
+        memory(3, "agent/memories/projects/quokka", "project", "Where the survey stands", vec![block(31, "Count monthly.")]),
+        memory(4, "agent/memories/projects/quokka/survey", "reference", "How to run the survey", vec![]),
+        memory(5, "agent/memories/field notes", "user", "Adopted by hand", vec![]),
+        plain(6, "agent/memories/scratch", vec![block(61, "A list of my own.")]),
+        plain(7, "agent/memory", vec![]),
+        plain(8, "agent/memories-old/x", vec![]),
+    ]
+}
+
+#[tokio::test]
+async fn the_root_lists_every_memory_in_name_order_with_two_queries() {
+    let logseq = logseq(&graph(sample())).await;
+    let text = view_text(&logseq, &snapshots(), json!({"path": "/memories"})).await.unwrap();
+    assert_eq!(
+        text,
+        r#"{"path":"/memories","memories":[{"page":"agent/memories/field notes","type":"user","description":"Adopted by hand"},{"path":"/memories/projects/quokka","page":"agent/memories/projects/quokka","type":"project","description":"Where the survey stands"},{"path":"/memories/projects/quokka/survey","page":"agent/memories/projects/quokka/survey","type":"reference","description":"How to run the survey"},{"path":"/memories/terse-prs","page":"agent/memories/terse-prs","type":"feedback","description":"Alice wants short pull request descriptions"}],"hasMore":false,"warnings":[],"totals":{"memories":4}}"#
+    );
+    assert_eq!(methods(&logseq), [QUERY, QUERY]);
+    let seen = logseq.seen.lock().unwrap();
+    assert_eq!(seen[0]["args"][1], json!("\"agent/memories/\""), "the prefix is bound with :in, not written into the query");
+    assert!(!seen[0]["args"][0].as_str().unwrap().contains("agent"));
+}
+
+#[tokio::test]
+async fn the_calls_do_not_grow_with_the_number_of_memories() {
+    for count in [1, 500] {
+        let pages = (1..=count).map(|n| memory(n, &format!("agent/memories/m{n:04}"), "user", "d", vec![])).collect();
+        let logseq = logseq(&graph(pages)).await;
+        view(&logseq, &snapshots(), json!({"path": "/memories"})).await.unwrap();
+        assert_eq!(methods(&logseq), [QUERY, QUERY], "{count} memories");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_namespace_is_an_empty_list_and_one_query() {
+    for pages in [vec![], vec![plain(1, "agent/memories/scratch", vec![])]] {
+        let logseq = logseq(&graph(pages)).await;
+        let text = view_text(&logseq, &snapshots(), json!({"path": "/memories"})).await.unwrap();
+        assert_eq!(text, r#"{"path":"/memories","memories":[],"hasMore":false,"warnings":[],"totals":{"memories":0}}"#);
+        assert_eq!(methods(&logseq), [QUERY], "no memory, so no first blocks to read");
+    }
+}
+
+/// The lines of `terse-prs`: the property block as it is, a `- ` per block, two spaces per depth and for the later lines
+/// of a block.
+const TERSE_LINES: &str = "1\tagent-memory:: true\n2\tmemory-type:: feedback\n3\tdescription:: Alice wants short pull request descriptions\n4\t- PR summary: 10 rows at most.\n5\t  - Why: a long summary stalls a scan.\n6\t- Link [[project atlas]]\n7\t  and a second line";
+
+#[tokio::test]
+async fn a_memory_is_its_numbered_lines_with_a_query_and_its_tree() {
+    let logseq = logseq(&graph(sample())).await;
+    let text = view_text(&logseq, &snapshots(), json!({"path": "/memories/terse-prs"})).await.unwrap();
+    assert_eq!(
+        text,
+        format!(
+            r#"{{"path":"/memories/terse-prs","page":"agent/memories/terse-prs","text":{},"hasMore":false,"warnings":[],"totals":{{"lines":7,"memories":0}}}}"#,
+            json!(TERSE_LINES)
+        )
+    );
+    assert_eq!(methods(&logseq), [QUERY, TREE]);
+}
+
+#[tokio::test]
+async fn a_memory_with_memories_under_it_lists_them_after_its_lines_with_three_calls() {
+    let logseq = logseq(&graph(sample())).await;
+    let body = view(&logseq, &snapshots(), json!({"path": "/memories/projects/quokka"})).await.unwrap();
+    assert_eq!(body["page"], "agent/memories/projects/quokka");
+    assert_eq!(body["text"], "1\tagent-memory:: true\n2\tmemory-type:: project\n3\tdescription:: Where the survey stands\n4\t- Count monthly.");
+    assert_eq!(
+        body["memories"],
+        json!([{"path": "/memories/projects/quokka/survey", "page": "agent/memories/projects/quokka/survey", "type": "reference", "description": "How to run the survey"}])
+    );
+    assert_eq!(body["totals"], json!({"lines": 4, "memories": 1}));
+    assert_eq!(methods(&logseq), [QUERY, QUERY, TREE]);
+}
+
+#[tokio::test]
+async fn a_path_with_only_memories_under_it_lists_them_and_reads_no_tree() {
+    let logseq = logseq(&graph(sample())).await;
+    let body = view(&logseq, &snapshots(), json!({"path": "/memories/projects"})).await.unwrap();
+    assert_eq!(body["path"], "/memories/projects");
+    assert!(body.get("page").is_none() && body.get("text").is_none(), "{body}");
+    let paths: Vec<&str> = body["memories"].as_array().unwrap().iter().map(|entry| entry["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["/memories/projects/quokka", "/memories/projects/quokka/survey"]);
+    assert_eq!(body["totals"], json!({"memories": 2}));
+    assert_eq!(methods(&logseq), [QUERY, QUERY]);
+}
+
+#[tokio::test]
+async fn a_path_is_matched_exactly_so_a_longer_name_that_starts_the_same_is_not_it() {
+    let pages = vec![memory(1, "agent/memories/terse-prs-old", "user", "d", vec![]), memory(2, "agent/memories/terse", "user", "d", vec![])];
+    let logseq = logseq(&graph(pages)).await;
+    let body = view(&logseq, &snapshots(), json!({"path": "/memories/terse"})).await.unwrap();
+    assert_eq!(body["totals"], json!({"lines": 3, "memories": 0}), "terse-prs-old is not under /memories/terse");
+    assert!(error(&logseq, json!({"path": "/memories/ters"})).await.contains("missing"));
+}
+
+#[tokio::test]
+async fn view_range_picks_lines_and_the_totals_still_count_the_page() {
+    let logseq = logseq(&graph(sample())).await;
+    let lines = |body: &Value| body["text"].as_str().unwrap().lines().map(|line| line.split('\t').next().unwrap().to_owned()).collect::<Vec<_>>().join(",");
+    for (range, expected) in [(json!([1, 1]), "1"), (json!([2, 3]), "2,3"), (json!([6, -1]), "6,7"), (json!([5, 99]), "5,6,7"), (json!([1, -1]), "1,2,3,4,5,6,7")] {
+        let body = view(&logseq, &snapshots(), json!({"path": "/memories/terse-prs", "view_range": range})).await.unwrap();
+        assert_eq!(lines(&body), expected, "{range}");
+        assert_eq!(body["totals"]["lines"], 7);
+        assert_eq!(body["hasMore"], false, "a range asked for is not a cut");
+    }
+}
+
+#[tokio::test]
+async fn a_view_range_that_picks_nothing_is_refused() {
+    let logseq = logseq(&graph(sample())).await;
+    for range in [json!([0, 2]), json!([-1, 2]), json!([3, 2]), json!([3, 0]), json!([3, -2])] {
+        let message = error(&logseq, json!({"path": "/memories/terse-prs", "view_range": range})).await;
+        assert!(message.starts_with("Invalid parameter 'view_range': "), "{range}: {message}");
+    }
+    assert!(methods(&logseq).is_empty(), "refused before any call");
+    let message = error(&logseq, json!({"path": "/memories/terse-prs", "view_range": [8, 9]})).await;
+    assert!(message.contains("7 lines"), "{message}");
+}
+
+#[tokio::test]
+async fn view_range_belongs_to_a_memory_not_to_a_list() {
+    let logseq = logseq(&graph(sample())).await;
+    let message = error(&logseq, json!({"path": "/memories", "view_range": [1, 2]})).await;
+    assert!(message.starts_with("Invalid parameter 'view_range': "), "{message}");
+    assert!(methods(&logseq).is_empty(), "the root is never a page, so nothing needs reading");
+    let message = error(&logseq, json!({"path": "/memories/projects", "view_range": [1, 2]})).await;
+    assert!(message.starts_with("Invalid parameter 'view_range': "), "{message}");
+}
+
+#[tokio::test]
+async fn a_missing_path_and_a_page_that_is_not_a_memory_say_which() {
+    let logseq = logseq(&graph(sample())).await;
+    let missing = error(&logseq, json!({"path": "/memories/nothing"})).await;
+    assert_eq!(missing, "No memory at /memories/nothing: the path is missing. Call logseq_memory_view with path /memories to list them.");
+    let ordinary = error(&logseq, json!({"path": "/memories/scratch"})).await;
+    assert_eq!(
+        ordinary,
+        "/memories/scratch is not a memory: the page agent/memories/scratch has no agent-memory:: true property. Read it with logseq_get_page."
+    );
+    assert_eq!(methods(&logseq), [QUERY, QUERY], "one query each, and no page's blocks are read");
+}
+
+#[tokio::test]
+async fn a_bad_call_is_refused_before_any_call() {
+    let logseq = logseq(&graph(sample())).await;
+    for (args, param) in [
+        (json!({}), "path"),
+        (json!({"path": null}), "path"),
+        (json!({"path": "/memories/../x"}), "path"),
+        (json!({"path": "agent/memories/terse-prs"}), "path"),
+        (json!({"path": 5}), "path"),
+        (json!({"path": "/memories", "view_range": "1-2"}), "view_range"),
+        (json!({"path": "/memories", "view_range": [1]}), "view_range"),
+        (json!({"path": "/memories", "view_range": [1, 2, 3]}), "view_range"),
+        (json!({"path": "/memories", "view_range": [1, 2.5]}), "view_range"),
+        (json!({"path": "/memories", "view_range": [1, "2"]}), "view_range"),
+        (json!({"cursor": "nope"}), "cursor"),
+        (json!({"cursor": 5}), "cursor"),
+    ] {
+        let message = error(&logseq, args.clone()).await;
+        assert!(message.starts_with(&format!("Invalid parameter '{param}': ")), "{args}: {message}");
+    }
+    let token = encode(&Cursor::new(
+        memory_view::NAME,
+        json!({"path": "/memories"}).as_object().cloned().unwrap(),
+        Position::Index { at: 1 },
+        Anchor::Text("m:a".into()),
+        SnapshotKey { started: 1, n: 1 },
+    ));
+    for (args, param) in [(json!({"cursor": token, "path": "/memories"}), "path"), (json!({"cursor": token, "view_range": [1, 2]}), "view_range")] {
+        let message = error(&logseq, args.clone()).await;
+        assert!(message.starts_with(&format!("Invalid parameter '{param}': ")), "{args}: {message}");
+    }
+    assert!(methods(&logseq).is_empty(), "{:?}", methods(&logseq));
+}
+
+#[tokio::test]
+async fn an_infrastructure_error_reaches_the_caller_and_is_never_an_empty_list() {
+    let closed = MockLogseq { api_url: "http://127.0.0.1:1".into(), seen: Arc::default() };
+    let message = error(&closed, json!({"path": "/memories"})).await;
+    assert!(message.starts_with("Cannot connect to LogSeq"), "{message}");
+    for status in [401, 500] {
+        let failing = mock_logseq_replying(move |_| Reply::Status(status)).await;
+        let message = error(&failing, json!({"path": "/memories"})).await;
+        assert!(message.contains(&status.to_string()), "{message}");
+    }
+    // a failure on a later call is as loud as one on the first
+    let pages = sample();
+    let failing = mock_logseq_replying(move |request| {
+        if request["method"] == TREE { Reply::Status(500) } else { Reply::Answer(answer(&pages, request)) }
+    })
+    .await;
+    assert!(error(&failing, json!({"path": "/memories/terse-prs"})).await.contains("500"));
+}
+
+/// `null` is not `[]` (BR-0011): no graph open, or a re-index, never reads as "no memories" or "an empty page".
+#[tokio::test]
+async fn a_null_answer_is_an_error() {
+    let nothing = mock_logseq_answering(|_| Value::Null).await;
+    let message = error(&nothing, json!({"path": "/memories"})).await;
+    assert!(message.contains("no answer"), "{message}");
+    for null_of in [":block/left", TREE] {
+        let pages = sample();
+        let partial = mock_logseq_answering(move |request| {
+            let is_target = request["method"] == null_of || request["args"][0].as_str().is_some_and(|query| query.contains(null_of));
+            if is_target { Value::Null } else { answer(&pages, request) }
+        })
+        .await;
+        let message = error(&partial, json!({"path": "/memories/projects/quokka"})).await;
+        assert!(message.contains("no answer"), "{null_of}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_of_another_shape_is_an_error() {
+    let wrong = mock_logseq_answering(|_| json!({"not": "rows"})).await;
+    let message = error(&wrong, json!({"path": "/memories"})).await;
+    assert!(message.contains("in a shape this server can't read"), "{message}");
+}
+
+fn many(count: i64) -> Vec<Page> {
+    (1..=count).map(|n| memory(n, &format!("agent/memories/m{n:04}"), "user", &"d".repeat(300), vec![])).collect()
+}
+
+/// Reads a result to the end, returning every page of it, and checks each is within the budget.
+async fn read_all(logseq: &MockLogseq, snapshots: &Snapshots, first: Value) -> Vec<Value> {
+    let mut pages = Vec::new();
+    let mut args = first;
+    loop {
+        let text = view_text(logseq, snapshots, args).await.unwrap();
+        assert!(size(&text) <= BUDGET_CHARS, "{}", size(&text));
+        let body: Value = serde_json::from_str(&text).unwrap();
+        let next = body.get("nextCursor").and_then(Value::as_str).map(str::to_owned);
+        assert_eq!(body["hasMore"], next.is_some(), "hasMore is there exactly when nextCursor is");
+        pages.push(body);
+        match next {
+            Some(cursor) => args = json!({"cursor": cursor}),
+            None => return pages,
+        }
+        assert!(pages.len() < 100, "the cursor moves");
+    }
+}
+
+fn paths(pages: &[Value]) -> Vec<String> {
+    pages.iter().flat_map(|body| body["memories"].as_array().cloned().unwrap_or_default()).map(|entry| entry["path"].as_str().unwrap().to_owned()).collect()
+}
+
+fn line_numbers(pages: &[Value]) -> Vec<usize> {
+    pages
+        .iter()
+        .filter_map(|body| body["text"].as_str())
+        .flat_map(|text| text.lines().map(|line| line.split('\t').next().unwrap().parse().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_cut_listing_is_read_to_the_end_with_each_memory_once_and_from_the_snapshot() {
+    let logseq = logseq(&graph(many(450))).await;
+    let pages = read_all(&logseq, &snapshots(), json!({"path": "/memories"})).await;
+    assert!(pages.len() > 2, "{}", pages.len());
+    assert_eq!(paths(&pages), (1..=450).map(|n| format!("/memories/m{n:04}")).collect::<Vec<_>>());
+    assert_eq!(methods(&logseq), [QUERY, QUERY], "the later pages come from the snapshot");
+    let warning = &pages[0]["warnings"][0];
+    assert_eq!(warning["code"], "result_size_truncated");
+    assert_eq!(warning["howToFetchAll"], NEXT_PAGE);
+    for body in &pages {
+        assert_eq!(body["totals"], json!({"memories": 450}), "every page counts every memory");
+    }
+}
+
+#[tokio::test]
+async fn a_listing_is_also_bounded_in_entries() {
+    let pages: Vec<Page> = (1..=450).map(|n| memory(n, &format!("agent/memories/m{n:04}"), "u", "d", vec![])).collect();
+    let logseq = logseq(&graph(pages)).await;
+    let pages = read_all(&logseq, &snapshots(), json!({"path": "/memories"})).await;
+    let counts: Vec<usize> = pages.iter().map(|body| body["memories"].as_array().unwrap().len()).collect();
+    assert_eq!(counts, [200, 200, 50]);
+    assert_eq!(pages[0]["warnings"][0]["code"], "results_truncated");
+    assert_eq!(pages[0]["warnings"][0]["message"], "Showing 1-200 of 450 memories.");
+}
+
+#[tokio::test]
+async fn a_long_memory_with_memories_under_it_is_read_to_the_end_with_each_line_and_memory_once() {
+    let blocks: Vec<Block> = (1..=250).map(|n| block(100 + n, &format!("Row {n} {}\nand its second line", "x".repeat(150)))).collect();
+    let mut pages = vec![memory(1, "agent/memories/log", "project", "A long log", blocks)];
+    pages.extend((2..=40).map(|n| memory(n, &format!("agent/memories/log/m{n:04}"), "user", "d", vec![])));
+    let logseq = logseq(&graph(pages)).await;
+    let result = read_all(&logseq, &snapshots(), json!({"path": "/memories/log"})).await;
+    assert!(result.len() > 2, "{}", result.len());
+    assert_eq!(line_numbers(&result), (1..=503).collect::<Vec<_>>(), "3 property lines and 2 a block, none lost or repeated");
+    assert_eq!(paths(&result), (2..=40).map(|n| format!("/memories/log/m{n:04}")).collect::<Vec<_>>());
+    for body in &result {
+        assert_eq!(body["totals"], json!({"lines": 503, "memories": 39}));
+        assert_eq!(body["page"], "agent/memories/log");
+    }
+    assert_eq!(methods(&logseq), [QUERY, QUERY, TREE]);
+}
+
+#[tokio::test]
+async fn a_cursor_keeps_its_view_range() {
+    let blocks: Vec<Block> = (1..=500).map(|n| block(100 + n, &format!("Row {n}"))).collect();
+    let logseq = logseq(&graph(vec![memory(1, "agent/memories/log", "project", "A log", blocks)])).await;
+    let result = read_all(&logseq, &snapshots(), json!({"path": "/memories/log", "view_range": [101, 450]})).await;
+    assert_eq!(line_numbers(&result), (101..=450).collect::<Vec<_>>());
+    assert_eq!(result.len(), 2);
+}
+
+#[tokio::test]
+async fn a_single_line_over_the_budget_is_returned_whole_and_the_cursor_moves_past_it() {
+    let long = "y".repeat(BUDGET_CHARS + 100);
+    let logseq = logseq(&graph(vec![memory(1, "agent/memories/big", "user", "d", vec![block(2, &long), block(3, "after")])])).await;
+    let mut args = json!({"path": "/memories/big"});
+    let mut text = String::new();
+    loop {
+        let body = view(&logseq, &snapshots(), args).await.unwrap();
+        text.push_str(body["text"].as_str().unwrap_or_default());
+        text.push('\n');
+        match body.get("nextCursor") {
+            Some(cursor) => args = json!({"cursor": cursor}),
+            None => break,
+        }
+    }
+    assert!(text.contains(&long), "a line is never cut (BR-0007)");
+    assert!(text.contains("after"));
+}
+
+/// A snapshot gone (a minute old, or a restarted server) costs the calls of the first page again, and gives the same
+/// pages.
+#[tokio::test]
+async fn a_page_read_after_the_snapshot_is_gone_is_built_again() {
+    let logseq = logseq(&graph(many(250))).await;
+    let kept = snapshots();
+    let first = view(&logseq, &kept, json!({"path": "/memories"})).await.unwrap();
+    let cursor = first["nextCursor"].clone();
+    let again = view(&logseq, &kept, json!({"cursor": cursor})).await.unwrap();
+    let gone = Snapshots::with_limits(1_760_000_000_000, Limits { max_age: Duration::ZERO, ..Limits::STARTING });
+    let rebuilt = view(&logseq, &gone, json!({"cursor": cursor})).await.unwrap();
+    assert_eq!(rebuilt["memories"], again["memories"]);
+    assert_eq!(methods(&logseq), [QUERY; 4], "two calls for the first page, none from the snapshot, two for the rebuild");
+}
+
+#[tokio::test]
+async fn a_list_that_moved_between_pages_says_so() {
+    let pages = graph(many(250));
+    let logseq = logseq(&pages).await;
+    let none = || Snapshots::with_limits(1_760_000_000_000, Limits { max_age: Duration::ZERO, ..Limits::STARTING });
+    let first = view(&logseq, &none(), json!({"path": "/memories"})).await.unwrap();
+    let sent = first["memories"].as_array().unwrap().len();
+    // the last memory sent is deleted: the next page starts after where it stood, and says so
+    pages.lock().unwrap().remove(sent - 1);
+    let next = view(&logseq, &none(), json!({"cursor": first["nextCursor"]})).await.unwrap();
+    assert_eq!(next["memories"][0]["path"], format!("/memories/m{:04}", sent + 1), "none repeated, none skipped");
+    assert_eq!(next["warnings"][0]["code"], "cursor_stale");
+}
+
+#[tokio::test]
+async fn a_lost_line_anchor_is_said() {
+    let blocks: Vec<Block> = (1..=300).map(|n| block(100 + n, &format!("Row {n}"))).collect();
+    let pages = graph(vec![memory(1, "agent/memories/log", "project", "A log", blocks)]);
+    let logseq = logseq(&pages).await;
+    let none = || Snapshots::with_limits(1_760_000_000_000, Limits { max_age: Duration::ZERO, ..Limits::STARTING });
+    let first = view(&logseq, &none(), json!({"path": "/memories/log"})).await.unwrap();
+    let sent = first["text"].as_str().unwrap().lines().count();
+    pages.lock().unwrap()[0].blocks.remove(sent - 3);
+    let next = view(&logseq, &none(), json!({"cursor": first["nextCursor"]})).await.unwrap();
+    assert_eq!(next["warnings"][0]["code"], "cursor_stale");
+}
+
+#[tokio::test]
+async fn a_memory_that_is_gone_between_pages_is_an_error_not_an_empty_page() {
+    let blocks: Vec<Block> = (1..=300).map(|n| block(100 + n, &format!("Row {n}"))).collect();
+    let pages = graph(vec![memory(1, "agent/memories/log", "project", "A log", blocks)]);
+    let logseq = logseq(&pages).await;
+    let none = || Snapshots::with_limits(1_760_000_000_000, Limits { max_age: Duration::ZERO, ..Limits::STARTING });
+    let first = view(&logseq, &none(), json!({"path": "/memories/log"})).await.unwrap();
+    pages.lock().unwrap().clear();
+    let message = view(&logseq, &none(), json!({"cursor": first["nextCursor"]})).await.unwrap_err().to_string();
+    assert!(message.contains("missing"), "{message}");
+}
