@@ -33,6 +33,10 @@
 //! a `hub_pages_not_expanded` warning. `with_snippets` adds to each edge of the root the first line of one block that
 //! makes the link, cut to 80 characters, from the same call again (the block's text is one more cell of depth 1).
 //!
+//! With the memory tools on, memory pages are neither shown nor walked through, and count toward no page's links
+//! (ADR-0047 point 8, `crate::memory_scope`): 1 more query before the first depth. The pages the call names are read,
+//! memory or not.
+//!
 //! `format: "markdown"` renders the same network through [`crate::markdown_context`], its warnings, `hasMore` and
 //! `nextCursor` in a footer. This tool makes no tips.
 //!
@@ -61,6 +65,8 @@ use crate::edn::PageId;
 use crate::errors::{InvalidParameter, ToolError};
 use crate::markdown::{FooterMeta, with_footer};
 use crate::markdown_context::render_path;
+use crate::memory::Namespace;
+use crate::memory_scope::hidden_page_ids;
 use crate::meta::ResultWarning;
 use crate::output_format::OutputFormat;
 use crate::paging::{page_of, refuse_with_cursor, resume_at, serve};
@@ -195,7 +201,19 @@ fn needs_page() -> ToolError {
 /// of the walk the token names: from the snapshot the first call kept, or, when it is gone, from the walk made again with
 /// the first page's calls, resuming after the last page sent if the one before the position is not it (a
 /// `cursor_stale` warning, BR-0006). A call with neither `page` nor `cursor` is refused here, not by the schema.
-pub async fn call(client: &LogseqClient, _tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, tips_enabled, snapshots, None, arguments).await
+}
+
+/// [`call`] with the memory tools' namespace (`None` when they are off): neither the walk nor a path shows a memory page
+/// under it or goes through one.
+pub async fn call_with(
+    client: &LogseqClient,
+    _tips_enabled: bool,
+    snapshots: &Snapshots,
+    memory: Option<&Namespace>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let arguments = resolve_param_aliases(ALIASES, arguments)?;
     let asked = parse_args::<Args>(arguments.as_ref())?;
     let now = Instant::now();
@@ -212,7 +230,7 @@ pub async fn call(client: &LogseqClient, _tips_enabled: bool, snapshots: &Snapsh
     if let Some(to) = &args.to {
         check_combination(arguments.as_ref())?;
         let depth = args.max_depth.min(MAX_DEPTH_LIMIT);
-        let answer = explore_path(client, &page, to, depth, args.max_depth).await?;
+        let answer = path::find_path(client, &page, to, depth, args.max_depth, memory).await?;
         let result = answer.to_value();
         let text = if markdown { with_footer(render_path(&result), &FooterMeta::of_result(&result, &[])) } else { result.to_string() };
         return Ok(success_result(vec![ContentBlock::text(text)]));
@@ -227,7 +245,7 @@ pub async fn call(client: &LogseqClient, _tips_enabled: bool, snapshots: &Snapsh
     };
     let depth = args.max_depth.min(MAX_DEPTH_LIMIT);
     let stored = resume.as_ref().map_or_else(|| stored_arguments(&args, &page), |resume| resume.cursor.args.clone());
-    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || explore_network(client, &page, depth, options)).await?;
+    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || walk(client, &page, depth, options, memory)).await?;
     let network = &*served.list;
     let total = network.nodes.len();
     let (start, stale) = match &resume {
@@ -365,6 +383,22 @@ fn page_ids(ids: &[i64]) -> Result<Vec<PageId>, ToolError> {
 /// [`ToolError::PageNotFound`] (guidance with the closest names) if none matches and
 /// [`ToolError::AmbiguousPage`] (with the candidates) if several do.
 pub async fn explore_network(client: &LogseqClient, page: &str, max_depth: u64, options: Options) -> Result<Network, ToolError> {
+    walk(client, page, max_depth, options, None).await
+}
+
+/// The ids of the memory pages a walk or a path leaves out, in order (so the same walk writes the same query): none with
+/// the memory tools off. The pages `named` by the call, with their other names, stay (ADR-0047 point 8).
+async fn left_out(client: &LogseqClient, memory: Option<&Namespace>, named: impl IntoIterator<Item = i64>) -> Result<Vec<i64>, ToolError> {
+    let Some(namespace) = memory else { return Ok(Vec::new()) };
+    let mut ids: Vec<i64> = hidden_page_ids(client, namespace, named).await?.into_iter().collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+/// [`explore_network`] with the memory tools' namespace (`None` when they are off): memory pages under it are no node,
+/// are not walked through, take no slot of `max_fanout` or of the walk, and count toward no page's links. That is 1 more
+/// call, made before the first depth.
+async fn walk(client: &LogseqClient, page: &str, max_depth: u64, options: Options, memory: Option<&Namespace>) -> Result<Network, ToolError> {
     let walk_limit = cap(options.walk_limit);
     let max_fanout = cap(options.max_fanout);
     let expand_journals = options.expand_journals;
@@ -412,6 +446,9 @@ pub async fn explore_network(client: &LogseqClient, page: &str, max_depth: u64, 
     // Links to any name of the root are the root's, and the grouped depth-1 query already counted them
     // across names. Later depths would overwrite that with a single name's count.
     let folded_ids: HashSet<i64> = if aliased { member_ids.iter().map(|id| id.get() as i64).collect() } else { HashSet::new() };
+    // Sorted, so a row is found by binary search
+    let hidden = if max_depth >= 1 { left_out(client, memory, alias_set.members.iter().map(|member| member.id)).await? } else { Vec::new() };
+    let uncounted = page_ids(&hidden)?;
 
     // BFS: one batched query per depth level
     let mut frontier = vec![root_id];
@@ -419,7 +456,7 @@ pub async fn explore_network(client: &LogseqClient, page: &str, max_depth: u64, 
     while depth as u64 <= max_depth && !frontier.is_empty() {
         // At depth 1 the frontier is the root, expanded through every one of its names. Every depth also asks for how many
         // pages each connected page links (the roll-up rule, #498), and depth 1 for a block's text when it was asked
-        let extras = Extras { degree: true, snippets: with_snippets && depth == 1 };
+        let extras = Extras { degree: true, snippets: with_snippets && depth == 1, uncounted: &uncounted };
         let query = if depth == 1 && aliased {
             let root = PageId::new(root_id)?;
             let pairs: Vec<(PageId, PageId)> = member_ids.iter().map(|&id| (id, root)).collect();
@@ -440,7 +477,7 @@ pub async fn explore_network(client: &LogseqClient, page: &str, max_depth: u64, 
         let mut degrees: HashMap<i64, i64> = HashMap::new();
         for row in rows {
             // Self-loops are excluded in the query; guard anyway.
-            if row.source == row.connected || folded_ids.contains(&row.connected) {
+            if row.source == row.connected || folded_ids.contains(&row.connected) || hidden.binary_search(&row.connected).is_ok() {
                 continue;
             }
             let outbound = match row.link {
