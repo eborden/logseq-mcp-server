@@ -21,11 +21,14 @@ use logseq_mcp_server::semantic::embedder::{EmbedError, Embedder, EmbedderIdenti
 use logseq_mcp_server::semantic::reconcile::{PassReport, Reconciler, Settings, Stop};
 use logseq_mcp_server::client::LogseqClient;
 use logseq_mcp_server::config::Config;
-use logseq_mcp_server::semantic::search::SemanticSearch;
+use logseq_mcp_server::semantic::config::SemanticConfig;
+use logseq_mcp_server::semantic::http_embedder::HttpEmbedder;
+use logseq_mcp_server::semantic::search::{SemanticSearch, partial_warning};
 use logseq_mcp_server::semantic::status::{PassEnd, State, StatusCell, Unavailable};
-use logseq_mcp_server::semantic::store::{GraphId, IndexPath, IndexWriter, Manifest, PathRefusal, StoreError, WriterOptions};
+use logseq_mcp_server::semantic::store::{GraphId, IndexPath, IndexReader, IndexWriter, Manifest, PageEntry, PathRefusal, StoreError, WriterOptions, inspect};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const DIMENSION: usize = 32;
 
@@ -224,38 +227,50 @@ impl Graph {
 // ---- an embedder that counts, and fails on cue ----
 
 type FailRule = Box<dyn Fn(&[String], usize) -> Option<EmbedError> + Send + Sync>;
+/// What a test hangs on the n-th `embed_documents` call.
+type Hook = Box<dyn Fn() + Send + Sync>;
 
+/// Its counters and cues are shared with the embedders it reconnects to (#893), so a test reads them all in one place.
 struct Recording {
     inner: FakeEmbedder,
     /// How many `embed_documents` calls, and every text asked for, in order.
-    calls: AtomicUsize,
-    texts: Mutex<Vec<String>>,
-    fail: Mutex<Option<FailRule>>,
-    delay: Mutex<Duration>,
+    calls: Arc<AtomicUsize>,
+    texts: Arc<Mutex<Vec<String>>>,
+    fail: Arc<Mutex<Option<FailRule>>>,
+    delay: Arc<Mutex<Duration>>,
     /// Run before the n-th call (1-based).
-    hook: Mutex<Option<(usize, Box<dyn Fn() + Send + Sync>)>>,
+    hook: Arc<Mutex<Option<(usize, Hook)>>>,
     /// Requests in flight now, and the most there ever were at once (two passes at the same time would show as two).
-    active: AtomicUsize,
-    most_active: AtomicUsize,
+    active: Arc<AtomicUsize>,
+    most_active: Arc<AtomicUsize>,
     /// How many times the model's digest was asked for (#831), and what that fails with while the endpoint does not answer.
-    digest_checks: AtomicUsize,
-    digest_down: Mutex<Option<EmbedError>>,
+    digest_checks: Arc<AtomicUsize>,
+    digest_down: Arc<Mutex<Option<EmbedError>>>,
+    /// How many times a replaced model was connected to (#893), and what that fails with while it can't be.
+    reconnects: Arc<AtomicUsize>,
+    reconnect_down: Arc<Mutex<Option<EmbedError>>>,
 }
 
 impl Recording {
     fn new() -> Arc<Recording> {
         Arc::new(Recording {
             inner: FakeEmbedder::new(NonZeroUsize::new(DIMENSION).unwrap()),
-            calls: AtomicUsize::new(0),
-            texts: Mutex::new(Vec::new()),
-            fail: Mutex::new(None),
-            delay: Mutex::new(Duration::ZERO),
-            hook: Mutex::new(None),
-            active: AtomicUsize::new(0),
-            most_active: AtomicUsize::new(0),
-            digest_checks: AtomicUsize::new(0),
-            digest_down: Mutex::new(None),
+            calls: Arc::default(),
+            texts: Arc::default(),
+            fail: Arc::default(),
+            delay: Arc::default(),
+            hook: Arc::default(),
+            active: Arc::default(),
+            most_active: Arc::default(),
+            digest_checks: Arc::default(),
+            digest_down: Arc::default(),
+            reconnects: Arc::default(),
+            reconnect_down: Arc::default(),
         })
+    }
+
+    fn reconnects(&self) -> usize {
+        self.reconnects.load(Ordering::SeqCst)
     }
 
     fn digest_checks(&self) -> usize {
@@ -312,10 +327,6 @@ impl Embedder for Recording {
         self.inner.identity()
     }
 
-    async fn reconnect(&self, _digest: String) -> Result<Recording, EmbedError> {
-        Err(EmbedError::Permanent("no test reconnects this embedder".to_owned()))
-    }
-
     async fn current_digest(&self) -> Result<String, EmbedError> {
         self.digest_checks.fetch_add(1, Ordering::SeqCst);
         let down = self.digest_down.lock().unwrap().clone();
@@ -323,6 +334,28 @@ impl Embedder for Recording {
             Some(error) => Err(error),
             None => self.inner.current_digest().await,
         }
+    }
+
+    async fn reconnect(&self, digest: String) -> Result<Recording, EmbedError> {
+        self.reconnects.fetch_add(1, Ordering::SeqCst);
+        let down = self.reconnect_down.lock().unwrap().clone();
+        if let Some(error) = down {
+            return Err(error);
+        }
+        Ok(Recording {
+            inner: self.inner.reconnect(digest).await?,
+            calls: Arc::clone(&self.calls),
+            texts: Arc::clone(&self.texts),
+            fail: Arc::clone(&self.fail),
+            delay: Arc::clone(&self.delay),
+            hook: Arc::clone(&self.hook),
+            active: Arc::clone(&self.active),
+            most_active: Arc::clone(&self.most_active),
+            digest_checks: Arc::clone(&self.digest_checks),
+            digest_down: Arc::clone(&self.digest_down),
+            reconnects: Arc::clone(&self.reconnects),
+            reconnect_down: Arc::clone(&self.reconnect_down),
+        })
     }
 }
 
@@ -2560,18 +2593,125 @@ async fn a_periodic_pass_asks_for_the_digest_once_and_the_boot_pass_not_at_all()
     }
 }
 
+// ---- the index is built again for the new model, with no restart (#893) ----
+
+const PULLED: &str = "sha256-pulled-again";
+/// The vector length of the model that replaces the one of [`DIMENSION`] in these tests.
+const NEW_DIMENSION: usize = 16;
+
+fn pull_a_new_model(world: &World) {
+    world.embedder.inner.change_model(PULLED, NonZeroUsize::new(NEW_DIMENSION).unwrap());
+}
+
+/// The manifest of an index built with the model that replaced the first.
+fn new_manifest(world: &World) -> Manifest {
+    let mut manifest = world.manifest();
+    manifest.embedder.digest = PULLED.to_owned();
+    manifest.embedder.dimension = NonZeroUsize::new(NEW_DIMENSION).unwrap();
+    manifest
+}
+
+/// The pages and chunks the index holds, read with no lease and no write, or why it is not an index of `manifest`.
+fn read_as(world: &World, manifest: &Manifest) -> Result<(u64, u64), StoreError> {
+    let coverage = IndexReader::open(&world.index_path(), manifest, Duration::from_secs(5))?.coverage()?;
+    Ok((coverage.pages, coverage.chunks))
+}
+
+fn entries_as(world: &World, manifest: &Manifest) -> Vec<PageEntry> {
+    let mut entries = IndexReader::open(&world.index_path(), manifest, Duration::from_secs(5)).unwrap().indexed_pages().unwrap();
+    entries.sort_by(|a, b| a.page.as_str().cmp(b.page.as_str()));
+    entries
+}
+
+/// A search over the status of this world's server, as `find_blocks` makes it.
+fn search(world: &World) -> SemanticSearch {
+    SemanticSearch::with_embedder(Arc::clone(&world.status), FakeEmbedder::new(NonZeroUsize::new(DIMENSION).unwrap()))
+}
+
+/// A search that would have to reach an endpoint to embed, and finds nothing listening: it says "not reachable" if it tries.
+fn search_with_no_endpoint(world: &World) -> SemanticSearch {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    SemanticSearch::new(semantic_config(&endpoint, None), Arc::clone(&world.status))
+}
+
+fn semantic_config(endpoint: &str, dimension: Option<usize>) -> SemanticConfig {
+    SemanticConfig {
+        endpoint: endpoint.to_owned(),
+        model: "made-up-model".to_owned(),
+        dimension,
+        query_prefix: String::new(),
+        document_prefix: String::new(),
+        batch_size: 32,
+        request_timeout: Duration::from_secs(5),
+        connect_timeout: Duration::from_millis(500),
+    }
+}
+
+/// The fallback of a search while the index is being rebuilt: no request to the embedder, and a warning that says to try again.
+async fn says_it_is_being_rebuilt(world: &World) {
+    let fallback = search_with_no_endpoint(world).prepare("alpha").await.err().expect("no ranking while the model and the index differ");
+    let message = fallback.warning().message;
+    assert!(message.starts_with("The embedding model changed, so the semantic index is being rebuilt. `query` was searched literally"), "{message}");
+    assert!(message.ends_with("Try `query` again later."), "{message}");
+}
+
 #[tokio::test]
-async fn a_model_replaced_under_its_name_stops_every_later_pass_before_it_lists_or_writes_anything() {
+async fn a_model_replaced_under_its_name_is_indexed_again_by_the_running_server_with_the_new_dimension() {
+    let world = World::new().await;
+    standard(&world);
+    let task = keep(&world, refreshing_every(&world, 20));
+    until("the first pass", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    assert_eq!(world.status.model(), None, "a search connects by itself until a model is replaced");
+    pull_a_new_model(&world);
+    until("every chunk is embedded again", || rested(&world) && world.embedder.texts_asked() == 14).await;
+    assert!(!world.status.snapshot().model_changed);
+    assert_eq!(world.status.model().map(|model| (model.digest, model.dimension.get())), Some((PULLED.to_owned(), NEW_DIMENSION)), "handed to the searches");
+    // Later passes find the digest the index now has and do nothing: one connect for one change.
+    let checks = world.embedder.digest_checks();
+    until("later passes", || world.embedder.digest_checks() >= checks + 3).await;
+    stop(task).await;
+    assert_eq!((world.embedder.reconnects(), world.embedder.texts_asked()), (1, 14));
+    assert_eq!(read_as(&world, &new_manifest(&world)), Ok((5, 7)));
+    assert!(matches!(read_as(&world, &world.manifest()), Err(StoreError::Mismatch(_))), "nothing of the old model is left");
+    // And a search ranks the new index, embedding with the new model.
+    let ready = search(&world).prepare("alpha").await.expect("ready");
+    assert!(!ready.is_partial(), "{:?}", ready.status);
+    assert!(!ready.rank(None).await.expect("a ranking").hits.is_empty());
+}
+
+#[tokio::test]
+async fn once_the_rebuild_has_started_a_search_ranks_what_the_new_index_holds_and_says_it_is_partial() {
+    let world = World::new().await;
+    standard(&world);
+    let mut setup = refreshing_every(&world, 3_600_000);
+    setup.settings.heartbeat = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world)).await;
+    // The rebuild cannot embed one page, so it ends with the index holding less than the graph.
+    world.embedder.failing(|texts, _| texts.iter().any(|text| text.contains("charlie")).then(|| EmbedError::Transient("down".to_owned())));
+    pull_a_new_model(&world);
+    std::fs::remove_file(world.index_path().as_path()).unwrap();
+    until("the rebuild's pass is over", || rested(&world) && world.status.snapshot().pages_failed > 0).await;
+    let ready = search(&world).prepare("alpha").await.expect("a partial index is ranked");
+    assert!(ready.is_partial(), "{:?}", ready.status);
+    assert!(partial_warning(&ready).message.starts_with("The semantic index is partial"), "{}", partial_warning(&ready).message);
+    assert!(!ready.rank(None).await.expect("a ranking").hits.is_empty());
+    stop(task).await;
+}
+
+#[tokio::test]
+async fn while_the_new_model_cannot_be_connected_the_old_index_is_left_alone_a_search_asks_nothing_and_it_is_tried_again() {
     let world = World::new().await;
     let (a, ..) = standard(&world);
     world.boot().await.expect("the index is built");
-    let entries = held_entries(&world);
+    let entries = entries_as(&world, &world.manifest());
     let task = keep(&world, refreshing_every(&world, 20));
     until("the first pass of the server that keeps it", || rested(&world)).await;
-    let before = (world.status.snapshot().pages_indexed, world.status.snapshot().chunks);
-    world.embedder.inner.change_digest("sha256-pulled-again");
-    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::OtherModel))).await;
-    assert!(Unavailable::OtherModel.to_string().contains("model changed"));
+    *world.embedder.reconnect_down.lock().unwrap() = Some(EmbedError::Transient("down".to_owned()));
+    pull_a_new_model(&world);
+    until("it is tried again at later intervals", || world.embedder.reconnects() >= 3).await;
     // Now an edit a pass would index, and a removal it would act on.
     {
         let mut graph = world.graph.lock().unwrap();
@@ -2580,39 +2720,234 @@ async fn a_model_replaced_under_its_name_stops_every_later_pass_before_it_lists_
         page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
         graph.pages.retain(|page| page.title != "Bob Notes");
     }
-    let (from, checks) = (world.logseq_calls(), world.embedder.digest_checks());
-    until("more passes", || world.embedder.digest_checks() >= checks + 4).await;
-    let asked: Vec<String> = methods(&world.logseq)[from..].to_vec();
-    assert!(!asked.is_empty() && asked.iter().all(|method| method == "logseq.App.getCurrentGraph"), "{asked:?}");
+    let tries = world.embedder.reconnects();
+    until("more tries", || world.embedder.reconnects() >= tries + 3).await;
     assert!(!task.is_finished());
-    assert_eq!(world.embedder.texts_asked(), 7, "nothing is embedded with the new model");
-    assert_eq!((world.status.snapshot().pages_indexed, world.status.snapshot().chunks), before);
+    assert!(world.status.snapshot().model_changed);
+    says_it_is_being_rebuilt(&world).await;
+    assert_eq!(world.embedder.texts_asked(), 7, "nothing is embedded");
+    assert_eq!(entries_as(&world, &world.manifest()), entries, "nothing is written");
+    // The endpoint answers: the next try builds the index of the graph as it is now.
+    *world.embedder.reconnect_down.lock().unwrap() = None;
+    until("the index is built again", || rested(&world) && !world.status.snapshot().model_changed).await;
     stop(task).await;
-    assert_eq!(held_entries(&world), entries, "nothing is written");
+    assert_eq!(read_as(&world, &new_manifest(&world)), Ok((4, 5)));
 }
 
 #[tokio::test]
-async fn the_passes_go_on_once_the_old_model_is_put_back() {
+async fn a_model_put_back_before_the_new_one_could_be_connected_keeps_the_index() {
     let world = World::new().await;
     let (a, ..) = standard(&world);
     let task = keep(&world, refreshing_every(&world, 20));
     until("the first pass", || rested(&world)).await;
-    world.embedder.inner.change_digest("sha256-pulled-again");
-    until("the stop is shown", || world.status.snapshot().last_pass == Some(PassEnd::Stopped(Unavailable::OtherModel))).await;
+    *world.embedder.reconnect_down.lock().unwrap() = Some(EmbedError::Transient("down".to_owned()));
+    world.embedder.inner.change_digest(PULLED);
+    until("the change is found", || world.embedder.reconnects() >= 2).await;
     {
         let mut graph = world.graph.lock().unwrap();
         let page = graph.page_mut(a);
         page.blocks[0].content = paragraph("whileaway");
         page.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
     }
-    let checks = world.embedder.digest_checks();
-    until("it stops again", || world.embedder.digest_checks() >= checks + 3).await;
-    assert_eq!(world.embedder.texts_asked(), 7);
-    // No restart: the digest matches the manifest's again, so the next pass lists the graph and indexes the edit.
     world.embedder.inner.change_digest(&world.embedder.identity().digest);
     until("the edit is indexed", || rested(&world) && world.embedder.texts_asked() == 8).await;
+    assert!(!world.status.snapshot().model_changed);
+    assert_eq!(world.status.model(), Some(world.embedder.identity()), "a search that connected while the other model was there drops it");
     stop(task).await;
+    assert_eq!(world.held().1, 7, "the index was kept: only the edited chunk was embedded");
     assert!(world.embedder.texts.lock().unwrap()[7].contains("whileaway"));
+}
+
+// ---- every other open of a writer checks first (#893) ----
+
+/// The index is built, another process takes the lease, and the server waits for it.
+async fn waiting_behind_another_server(world: &World) -> (IndexWriter, tokio::task::JoinHandle<()>) {
+    world.boot().await.expect("the index is built");
+    world.embedder.reset();
+    let keeper = IndexWriter::open(&world.index_path(), &world.manifest(), &WriterOptions::default()).unwrap().0;
+    let mut setup = refreshing_every(world, 3_600_000);
+    setup.start.lease_poll = Duration::from_millis(10);
+    let task = keep(world, setup);
+    until("it waits", || world.status.snapshot().state == State::OtherWriter).await;
+    (keeper, task)
+}
+
+/// Another server that started after the new model was pulled takes the index over (by a clock a day on) and builds it with that model.
+async fn another_server_builds_it_again(world: &World) -> IndexWriter {
+    let far = Clock::Fixed(Clock::System.now_ms() + 3_600_000 * 24);
+    let writer = IndexWriter::open(&world.index_path(), &new_manifest(world), &WriterOptions { clock: far, ..WriterOptions::default() }).expect("the lease had run out by that clock").0;
+    let embedder = FakeEmbedder::new(NonZeroUsize::new(DIMENSION).unwrap()).with_identity(new_manifest(world).embedder);
+    let setup = world.setup();
+    Reconciler::new(writer.clone(), Arc::new(embedder), Arc::clone(&setup.client), setup.settings, Arc::new(StatusCell::new())).pass().await.expect("its pass");
+    writer
+}
+
+#[tokio::test]
+async fn a_server_that_waits_asks_the_endpoint_nothing_until_the_index_is_built_for_another_model_and_then_connects_it_once() {
+    let world = World::new().await;
+    standard(&world);
+    let (keeper, task) = waiting_behind_another_server(&world).await;
+    // The model is replaced, and the server that keeps the index has not found it yet.
+    pull_a_new_model(&world);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((world.embedder.digest_checks(), world.embedder.reconnects()), (0, 0), "a server that waits asks the endpoint nothing");
+    let builder = another_server_builds_it_again(&world).await;
+    until("it connects the new model", || world.status.model().is_some() && !world.status.snapshot().model_changed).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((world.embedder.digest_checks(), world.embedder.reconnects()), (1, 1), "once, however often it looks");
+    assert_eq!(world.embedder.texts_asked(), 0, "it runs no pass of its own");
+    let ready = search(&world).prepare("alpha").await.expect("it ranks against the other server's index with no restart");
+    assert!(!ready.rank(None).await.expect("a ranking").hits.is_empty());
+    stop(task).await;
+    drop((keeper, builder));
+}
+
+#[tokio::test]
+async fn a_server_that_waits_and_cannot_connect_the_new_model_says_the_index_is_being_rebuilt_and_tries_again() {
+    let world = World::new().await;
+    standard(&world);
+    let (keeper, task) = waiting_behind_another_server(&world).await;
+    *world.embedder.reconnect_down.lock().unwrap() = Some(EmbedError::Transient("down".to_owned()));
+    pull_a_new_model(&world);
+    let builder = another_server_builds_it_again(&world).await;
+    until("it tries again", || world.embedder.reconnects() >= 3).await;
+    assert!(world.status.snapshot().model_changed && !task.is_finished());
+    says_it_is_being_rebuilt(&world).await;
+    *world.embedder.reconnect_down.lock().unwrap() = None;
+    until("it connects the new model", || !world.status.snapshot().model_changed).await;
+    assert!(search(&world).prepare("alpha").await.is_ok());
+    stop(task).await;
+    drop((keeper, builder));
+}
+
+#[tokio::test]
+async fn a_server_that_takes_over_after_the_model_was_replaced_builds_the_index_with_the_new_one() {
+    let world = World::new().await;
+    standard(&world);
+    let (keeper, task) = waiting_behind_another_server(&world).await;
+    // The keeper stops before any pass of its own has found the change.
+    pull_a_new_model(&world);
+    drop(keeper);
+    until("it takes over and embeds every chunk again", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    assert_eq!((world.embedder.digest_checks(), world.embedder.reconnects()), (1, 1));
+    stop(task).await;
+    assert_eq!(read_as(&world, &new_manifest(&world)), Ok((5, 7)));
+}
+
+#[tokio::test]
+async fn a_takeover_that_cannot_check_the_model_takes_no_lease_leaves_the_index_alone_and_tries_again() {
+    let world = World::new().await;
+    standard(&world);
+    let (keeper, task) = waiting_behind_another_server(&world).await;
+    let entries = entries_as(&world, &world.manifest());
+    *world.embedder.digest_down.lock().unwrap() = Some(EmbedError::Transient("down".to_owned()));
+    pull_a_new_model(&world);
+    drop(keeper);
+    until("it asks again", || world.embedder.digest_checks() >= 3).await;
+    let seen = inspect(&world.index_path(), Clock::System.now_ms(), Duration::from_secs(5)).unwrap();
+    assert!(!seen.lease_held, "a failed check is not \"unchanged\": no writer is opened");
+    assert_eq!(entries_as(&world, &world.manifest()), entries);
+    assert_eq!(world.embedder.texts_asked(), 0);
+    *world.embedder.digest_down.lock().unwrap() = None;
+    until("it takes over", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    stop(task).await;
+    assert_eq!(read_as(&world, &new_manifest(&world)), Ok((5, 7)));
+}
+
+#[tokio::test]
+async fn an_index_deleted_after_the_model_was_replaced_is_built_with_the_new_model() {
+    let world = World::new().await;
+    standard(&world);
+    let mut setup = refreshing_every(&world, 3_600_000);
+    setup.settings.heartbeat = Duration::from_millis(20);
+    let task = keep(&world, setup);
+    until("the first pass", || rested(&world) && world.embedder.texts_asked() == 7).await;
+    // No periodic pass runs in this hour: the rebuild of the deleted file is what has to check.
+    pull_a_new_model(&world);
+    std::fs::remove_file(world.index_path().as_path()).unwrap();
+    until("it is built again", || rested(&world) && world.embedder.texts_asked() == 14).await;
+    assert_eq!((world.embedder.digest_checks(), world.embedder.reconnects()), (1, 1));
+    stop(task).await;
+    assert_eq!(read_as(&world, &new_manifest(&world)), Ok((5, 7)), "never written under the old digest");
+}
+
+// ---- the whole path, through the HTTP embedder ----
+
+/// A made-up embedding endpoint: `GET /api/tags` lists one model under `digest`, and `POST /api/embed` answers vectors of `dimension`.
+struct Endpoint {
+    url: String,
+    model: Arc<Mutex<(String, usize)>>,
+    /// The path of every request, in order.
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Endpoint {
+    async fn start(digest: &str, dimension: usize) -> Endpoint {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let model = Arc::new(Mutex::new((digest.to_owned(), dimension)));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (serving, record) = (Arc::clone(&model), Arc::clone(&seen));
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = Vec::new();
+                let (path, body) = loop {
+                    let mut chunk = [0u8; 8192];
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    buffer.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buffer).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|value| value.trim().parse::<usize>().ok()))
+                        .unwrap_or(0);
+                    if body.len() >= length || n == 0 {
+                        break (head.split_whitespace().nth(1).unwrap_or_default().to_owned(), body.to_owned());
+                    }
+                };
+                record.lock().unwrap().push(path.clone());
+                let (digest, dimension) = serving.lock().unwrap().clone();
+                let reply = if path == "/api/tags" {
+                    json!({"models": [{"name": "made-up-model:latest", "digest": digest}]})
+                } else {
+                    let request: Value = serde_json::from_str(&body).unwrap();
+                    let vectors: Vec<Vec<f32>> = request["input"].as_array().unwrap().iter().map(|_| vec![1.0; dimension]).collect();
+                    json!({ "embeddings": vectors })
+                }
+                .to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        Endpoint { url, model, seen }
+    }
+
+    fn requests(&self, path: &str) -> usize {
+        self.seen.lock().unwrap().iter().filter(|seen| *seen == path).count()
+    }
+}
+
+#[tokio::test]
+async fn a_search_embeds_with_the_model_the_server_reconnected_to_without_connecting_of_its_own() {
+    let world = World::new().await;
+    standard(&world);
+    let endpoint = Endpoint::start("sha256-first", 8).await;
+    let config = semantic_config(&endpoint.url, None);
+    let search = SemanticSearch::new(config.clone(), Arc::clone(&world.status));
+    let embedder = Arc::new(HttpEmbedder::connect(&config).await.unwrap());
+    let (setup, status) = (refreshing_every(&world, 20), Arc::clone(&world.status));
+    let task = tokio::spawn(async move { boot::keep_with(embedder, &setup, &status).await });
+    until("the first pass", || rested(&world)).await;
+    // The first search connects by itself, as before: it keeps the model it finds.
+    assert!(search.prepare("alpha").await.is_ok());
+    *endpoint.model.lock().unwrap() = ("sha256-second".to_owned(), 12);
+    until("the index is built with the new model", || rested(&world) && world.status.model().is_some_and(|model| model.digest == "sha256-second")).await;
+    stop(task).await;
+    let (tags, embeds) = (endpoint.requests("/api/tags"), endpoint.requests("/api/embed"));
+    let ready = search.prepare("alpha").await.expect("the search uses the model handed to it");
+    assert!(!ready.rank(None).await.expect("a ranking").hits.is_empty());
+    assert_eq!((endpoint.requests("/api/tags") - tags, endpoint.requests("/api/embed") - embeds), (0, 1), "the query, and no connect");
 }
 
 #[tokio::test]

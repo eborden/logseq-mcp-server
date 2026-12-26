@@ -42,8 +42,10 @@
 //!
 //! **A periodic pass also checks the model** (#831): [`Reconciler::refresh`] asks the embedder for the model's digest, once, after the graph
 //! check and before it lists anything. A digest other than the manifest's stops the pass with [`Stop::ModelChanged`]: the model was replaced
-//! under the same name, and its vectors can't be mixed with the ones the index holds. The index is not rebuilt in place; a restart does that.
-//! [`Reconciler::pass`] asks nothing, and a model replaced while a pass runs is found by the next one.
+//! under the same name, and its vectors can't be mixed with the ones the index holds. The status is marked
+//! ([`crate::semantic::status::IndexStatus::model_changed`]) and [`crate::semantic::boot`] builds the index again with a new writer (#893).
+//! [`Reconciler::pass`] asks nothing: whoever opens the writer has just connected or checked the model, and one replaced while a pass runs is
+//! found by the next one.
 //!
 //! **Every step can fail after the one before it succeeded**, and a second server may be doing the same. So:
 //! - A page is written whole or not at all ([`IndexWriter::replace_page`]), and the same record twice leaves the same state, so a
@@ -219,7 +221,8 @@ pub enum Stop {
     Embedder(EmbedError),
     /// LogSeq has another graph open than the one the index is for: found before a pass lists anything, or in the middle of one.
     GraphChanged,
-    /// The model's digest is not the one the index was built with (#831): found before a periodic pass lists anything.
+    /// The model's digest is not the one the index was built with (#831): found before a periodic pass lists anything. The boot builds the
+    /// index again (#893).
     ModelChanged,
 }
 
@@ -250,7 +253,7 @@ impl std::fmt::Display for Stop {
             Stop::Store(error) => write!(f, "{error}"),
             Stop::Embedder(error) => write!(f, "{error}"),
             Stop::GraphChanged => f.write_str("LogSeq has another graph open than the one the index is for, so nothing of it was written"),
-            Stop::ModelChanged => f.write_str("the embedding model changed (its digest is not the one the index was built with), so nothing was written: restart the server to build the index again"),
+            Stop::ModelChanged => f.write_str("the embedding model changed (its digest is not the one the index was built with), so nothing was written and the index is built again"),
         }
     }
 }
@@ -449,6 +452,8 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
                 self.status.update(|s| {
                     s.state = State::Idle;
                     s.last_pass = Some(PassEnd::Stopped(reason));
+                    // In the same change, so no search sees the stop without it (#893).
+                    s.model_changed |= reason == Unavailable::OtherModel;
                 });
             }
         }

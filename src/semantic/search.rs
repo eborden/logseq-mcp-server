@@ -7,6 +7,9 @@
 //! embedder that fails or is slow, an index that is missing, built for another model or graph, empty or unreadable, a pass that stopped), and
 //! the `Unavailable` reasons of the reconciler are carried in words every call, never as a value from the config (the endpoint, a path).
 //!
+//! **A replaced model (#893).** While [`IndexStatus::model_changed`] is set a search makes no request to the embedder and says the index is
+//! being rebuilt. The reconciler hands the new model over ([`StatusCell::model`]); a search never connects again because of a change.
+//!
 //! What this module never does:
 //! - **Write.** It holds an [`IndexReader`] only, the read-only handle (BR-0002), and the status it reads is a snapshot.
 //! - **Call LogSeq.** The index's place and its graph were published by the reconciler ([`StatusCell::site`]), so a search makes no call to
@@ -104,6 +107,9 @@ impl SemanticSearch {
             State::Starting => return Err(Fallback::new(Cause::Starting, status)),
             State::Indexing | State::Idle | State::OtherWriter => {}
         }
+        if status.model_changed {
+            return Err(Fallback::new(Cause::ModelChanged, status));
+        }
         let Some(site) = self.status.site() else { return Err(Fallback::new(Cause::Starting, status)) };
         let (vector, identity) = match tokio::time::timeout(self.query_timeout, self.embed(query)).await {
             Ok(Ok(embedded)) => embedded,
@@ -129,14 +135,23 @@ impl SemanticSearch {
 
     /// The query's vector and the identity of the embedder that made it, which is what the index must have been built with.
     async fn embed(&self, query: &str) -> Result<(Vec<f32>, EmbedderIdentity), EmbedError> {
+        // The model the reconciler reconnected to after a change, if it had to (#893). A search does not reconnect for one itself.
+        let handed = self.status.model();
         match &self.source {
-            Source::Fake(embedder) => Ok((embedder.embed_query(query).await?, embedder.identity())),
+            Source::Fake(embedder) => {
+                let embedder = handed.map_or_else(|| embedder.clone(), |model| embedder.with_identity(model));
+                Ok((embedder.embed_query(query).await?, embedder.identity()))
+            }
             Source::Endpoint { config, connected } => {
                 let kept = connected.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let kept = kept.filter(|kept| handed.as_ref().is_none_or(|model| kept.identity() == *model));
                 let embedder = match kept {
                     Some(embedder) => embedder,
                     None => {
-                        let embedder = Arc::new(HttpEmbedder::connect_with(config, query_retry()).await?);
+                        let embedder = Arc::new(match handed {
+                            Some(model) => HttpEmbedder::with_identity(config, query_retry(), model)?,
+                            None => HttpEmbedder::connect_with(config, query_retry()).await?,
+                        });
                         *connected.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&embedder));
                         embedder
                     }
@@ -253,6 +268,8 @@ pub enum Cause {
     Starting,
     /// The reconciler can't run, for this reason.
     Unavailable(Unavailable),
+    /// The embedding model was replaced under its name and the index for the new one can't be opened yet (#893).
+    ModelChanged,
     /// The embedder did not answer, or refused the query.
     Embedder(EmbedError),
     /// Embedding the query took longer than this.
@@ -300,6 +317,7 @@ impl Fallback {
             Cause::NotConfigured => "Semantic search is not configured".to_owned(),
             Cause::Starting => "Semantic search is still starting (the server is checking the embedder and LogSeq)".to_owned(),
             Cause::Unavailable(reason) => format!("Semantic search is unavailable: {reason}"),
+            Cause::ModelChanged => "The embedding model changed, so the semantic index is being rebuilt".to_owned(),
             Cause::Embedder(error @ (EmbedError::Transient(_) | EmbedError::RateLimited { .. })) => format!("The embedder is not reachable ({error})"),
             Cause::Embedder(error) => format!("The embedder refused the query ({error})"),
             Cause::EmbedTimeout(after) => format!("Embedding the query took longer than {} seconds (the embedder may be loading its model or busy indexing)", after.as_secs_f64()),
@@ -325,15 +343,13 @@ impl Fallback {
             Cause::Unavailable(Unavailable::LogSeq) => "The user opens LogSeq with its HTTP API on, then restarts the server.",
             Cause::Unavailable(Unavailable::GraphUnknown) => "The user opens a graph in LogSeq, then restarts the server.",
             Cause::Unavailable(Unavailable::OtherGraph) => "The user opens the graph the index was built for in LogSeq (no restart is needed), or restarts the server to index the graph that is open.",
-            Cause::Unavailable(Unavailable::OtherModel) => "The user restarts the server, which builds the index again with the model the endpoint has now.",
+            Cause::Unavailable(Unavailable::OtherModel) | Cause::ModelChanged => "Try `query` again later.",
             Cause::Unavailable(Unavailable::TooManyPages) => "This graph has more pages than the index holds, so it is not ranked at all here. Narrowing with `page`, `links_to` or a period helps the literal search that ran instead, and a shorter phrase finds more of it.",
             Cause::Unavailable(Unavailable::Index) => "The user moves the config file out of the repository or the graph (the index is kept next to it), then restarts the server.",
             Cause::Unavailable(Unavailable::WriterStopped) => "The user restarts the server, which builds the index again.",
             Cause::Embedder(EmbedError::Permanent(_)) => "The user checks that `semantic.model` names an embedding model the endpoint has.",
             Cause::Embedder(_) => "The user starts the embedder; no restart is needed. Try `query` again after that.",
             Cause::EmbedTimeout(_) => "Try `query` again in a moment.",
-            // A pass has found the model replaced (#831): the server does not build the index again until a restart.
-            Cause::IndexMismatch(_) if self.status.last_pass == Some(PassEnd::Stopped(Unavailable::OtherModel)) => "The user restarts the server, which builds the index again with the model the endpoint has now.",
             Cause::IndexAbsent => "The server builds it in the background from its first start with `semantic` configured; try again later.",
             Cause::IndexMismatch(_) => "The server builds it again for the current setup; try again after that.",
             Cause::IndexEmpty => "The server is building it in the background; try again later.",
@@ -344,7 +360,8 @@ impl Fallback {
             Cause::NoRankableBlocks(_) => "To list every match, use `text` with the same filters. The index is kept up to date in the background (a pass about every 15 minutes); try `query` again after the next pass.",
         };
         let mut message = format!("{what}. `query` was searched literally as the exact phrase instead, so synonyms and related words are not found. {next}");
-        if let Some(PassEnd::Stopped(reason)) = self.status.last_pass {
+        // A rebuild for a replaced model says all there is to say: the pass that found it is why it runs.
+        if let (false, Some(PassEnd::Stopped(reason))) = (matches!(self.cause, Cause::ModelChanged), self.status.last_pass) {
             message.push_str(&stopped_pass(reason));
         }
         ResultWarning::new(UNAVAILABLE_CODE, message)
@@ -352,16 +369,13 @@ impl Fallback {
 }
 
 /// What a user is told about a pass that stopped (#828): the writer runs a pass about every 15 minutes, so a stop is tried again without a restart.
-/// Only a writer that ended (its file lost with no rebuild left, or a boot that is not followed by a loop) needs one, as does a model replaced under
-/// the same name (#831), and another graph open needs the user to switch back, or to restart the server for the graph that is open.
+/// Only a writer that ended (its file lost with no rebuild left, or a boot that is not followed by a loop) needs one, and another graph open needs
+/// the user to switch back, or to restart the server for the graph that is open.
 fn stopped_pass(reason: Unavailable) -> String {
     match reason {
         Unavailable::WriterStopped => format!(" The last indexing pass stopped: {reason}. It is finished on the next server start."),
         Unavailable::OtherGraph => format!(
             " The last indexing pass stopped: {reason}. The server tries again at its next pass, within about 15 minutes, and goes on once the graph the index is for is open again; to index the graph that is open now, the user restarts the server."
-        ),
-        Unavailable::OtherModel => format!(
-            " The last indexing pass stopped: {reason}. Edits are not indexed, and a ranking may be worse, until the user restarts the server, which builds the index again."
         ),
         _ => format!(" The last indexing pass stopped: {reason}. The server tries again at its next pass, within about 15 minutes, and no restart is needed."),
     }
