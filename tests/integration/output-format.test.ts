@@ -141,8 +141,10 @@ describe('page outline and markdown output against the fixture graph (#43)', () 
       ]);
       const sample = rows.filter(([, content]) => typeof content === 'string' && content.trim() !== '');
       const nicknameCases = Array.from({ length: 13 }, (_, at) => `nickname case ${String(at + 1).padStart(2, '0')}`);
+      // The marked memory pages of #914 are under `agent/memories`
+      const memories = ['field notes', 'projects/quokka', 'projects/quokka/survey', 'terse-prs'].map(name => `agent/memories/${name}`);
       expect(sample.map(([name]) => name).sort()).toEqual([
-        'alice', 'bob', 'logseq-mcp-fixture-sentinel', 'mirror hall', ...nicknameCases, 'project atlas', 'project borealis', 'project cascade',
+        ...memories, 'alice', 'bob', 'logseq-mcp-fixture-sentinel', 'mirror hall', ...nicknameCases, 'project atlas', 'project borealis', 'project cascade',
         'property types',
       ]);
 

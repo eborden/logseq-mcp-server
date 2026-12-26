@@ -40,6 +40,7 @@ The skeleton (#87) and its content:
 - #61: a topic with a page of 12 linking blocks, for the ranking of the references of `explore_context` (see "The crowded topic" below)
 - #498: roll-up pages for the leaf rule and the snippets of `explore_network`, at, under and over the threshold (see "Roll-up pages" below)
 - #756: a page that mentions itself from nested blocks, for the timeline of a page (see "A page that mentions itself" below)
+- #914: pages under `agent/memories`, for the memory tools (see "Agent memories" below)
 - #90: `npm run test:integration` runs against this graph only, with exact assertions (done; see `tests/integration/setup.md`)
 
 | Page | Exists to test |
@@ -288,8 +289,9 @@ written `Row N on [[popular topic]]`, and the target has no file.
 `light source`.
 
 The blocks avoid the letter `e` on purpose: `tests/integration/result-caps.test.ts` searches for `e` and expects fewer than
-`find_blocks`' maximum of 500 matches. The fixture holds 1,164 blocks, 489 of them with an `e` (675 without: these 14,
-the 10 of the roll-up pages below, the 101 of `quartz log`, the 540 of `quartz outline`, the 6 of `mirror hall` and 4 others, today's journal's empty block among them). With an `e` in these 24 it would be 513. Keep new fixture blocks
+`find_blocks`' maximum of 500 matches. The fixture holds 1,176 blocks, 495 of them with an `e` (681 without: these 14,
+the 10 of the roll-up pages below, the 101 of `quartz log`, the 540 of `quartz outline`, the 6 of `mirror hall`, 6 of the 12 on the
+memory pages and 4 others, today's journal's empty block among them). With an `e` in these 24 it would be 519. Keep new fixture blocks
 without the letter, or change that test.
 
 ## Roll-up pages (#498)
@@ -379,6 +381,24 @@ blocks avoid the letter `e` (see "The crowded topic" above).
 `totals.blocks` is 6 (`tests/integration/temporal-queries.test.ts`). Before #653 was fixed the two mentioning blocks came
 a second time, for 8 blocks and 4 pages.
 
+## Agent memories (#914)
+
+Pages under `agent/memories`, the default namespace of the memory tools (ADR-0046, ADR-0047). A page with the property
+`agent-memory:: true` is a memory. The tests (`tests/integration/memory-view.test.ts`) configure a server with a `memory`
+section and assert the exact lines and lists, so changing a line of these files changes the test. No test of another tool
+depends on their content. Their links go to `schedule cases` alone, so no other page gains a reference.
+
+| Page | File | Marked | `memory-type` | Exists to test |
+|---|---|---|---|---|
+| `agent/memories/terse-prs` | `pages/agent___memories___terse-prs.md` | yes | `feedback` | A memory's numbered lines, a nested block, `view_range`, a `[[link]]` |
+| `agent/memories/projects/quokka` | `pages/agent___memories___projects___quokka.md` | yes | `project` | A nested path that is a memory and has a memory under it. `quokka` is a term that `find_blocks` hits on memory pages alone |
+| `agent/memories/projects/quokka/survey` | `pages/agent___memories___projects___quokka___survey.md` | yes | `reference` | A memory two levels below the namespace |
+| `agent/memories/field notes` | `pages/agent___memories___field notes.md` | yes | `user` | A page adopted by hand whose name no memory path can spell (a blank): listed by page name alone |
+| `agent/memories/scratch` | `pages/agent___memories___scratch.md` | no | | A page in the namespace that is not a memory: left out of the list, and an error to view |
+
+LogSeq also makes `agent`, `agent/memories` and `agent/memories/projects` for the namespace (no file, no blocks), and a page
+for each of the property keys `agent-memory`, `memory-type` and `description`.
+
 ## Files LogSeq writes when it opens the folder
 
 The repo `.gitignore` ignores them, so they never get committed:
@@ -402,17 +422,17 @@ creates **today's journal page** in its database when the graph opens, whether o
 the file, and its date changes every day. Exact assertions on page, journal or `find_pages`
 counts must exclude it, and date-range tests must use fixed windows that end before 2026.
 
-Measured total (#139, re-measured with #756 on a per-worktree instance: a Datalog query of `:block/name`): the graph
-holds **334 pages** in `:block/name`, built-in pages and today's journal included. They are:
+Measured total (#139, re-measured with #914 on a per-worktree instance: a Datalog query of `:block/name`): the graph
+holds **345 pages** in `:block/name`, built-in pages and today's journal included. They are:
 
 | Part | Count |
 |---|---|
-| Pages with a file (`pages/` and `journals/`; 10 of them are journals) | 168 |
+| Pages with a file (`pages/` and `journals/`; 10 of them are journals) | 173 |
 | Built-in pages, none with a file (the 16 listed above) | 16 |
 | Today's journal | 1 |
-| Pages with no file: link targets, property keys, block-embed uuids, alias stubs, namespace parents | 149 |
+| Pages with no file: link targets, property keys, block-embed uuids, alias stubs, namespace parents | 155 |
 
-Without today's journal that is 333, and without the built-ins too, 317. There is no `readme` page and no
-`#NN` tag page, and no README among the 169 indexed files (168 pages plus `config.edn`). The number moves
+Without today's journal that is 344, and without the built-ins too, 328. There is no `readme` page and no
+`#NN` tag page, and no README among the 174 indexed files (173 pages plus `config.edn`). The number moves
 whenever a page, a property key or a block embed is added to the fixture, and nothing in the tests pins it,
 so the tests compute what they need rather than copy it (#90).
