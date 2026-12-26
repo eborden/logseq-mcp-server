@@ -53,7 +53,7 @@ pub use path::{INDEX_FILE_NAME, IndexPath, PathRefusal, default_index_path, repo
 pub use reader::IndexReader;
 pub use schema::SCHEMA_VERSION;
 pub use types::{
-    Chunk, ContentHash, Coverage, GraphId, Hit, KeywordHit, Keywords, MAX_CHUNK_TEXT_BYTES, MAX_CHUNKS_PER_PAGE, MAX_GRAPH_ID_CHARS, MAX_HASH_CHARS, MAX_PAGE_NAME_CHARS,
+    Chunk, ContentHash, Coverage, GraphId, Hit, KeywordHit, Keywords, LeftOutPages, MAX_CHUNK_TEXT_BYTES, MAX_CHUNKS_PER_PAGE, MAX_GRAPH_ID_CHARS, MAX_HASH_CHARS, MAX_PAGE_NAME_CHARS,
     MAX_SIGNAL_CHARS, Manifest, ManifestField, MIN_HASH_CHARS, OpenOutcome, PageEntry, PageLabel, PageRecord, PageSignal, PageUuid, RebuildReason, TopK,
 };
 pub use writer::{IndexWriter, WriterOptions};

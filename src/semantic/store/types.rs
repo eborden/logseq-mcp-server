@@ -153,6 +153,36 @@ impl std::fmt::Debug for PageLabel {
     }
 }
 
+/// Pages a reader leaves out of what it ranks and counts ([`IndexReader::leaving_out`](super::IndexReader::leaving_out)): the memory
+/// pages (ADR-0047 point 8). A page is named by its uuid or by its name, and either is enough: the name holds for a page LogSeq gave a
+/// new uuid since it was indexed (#801), the uuid for one renamed since. `Debug` prints the count only, since names are graph data.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct LeftOutPages {
+    uuids: Vec<PageUuid>,
+    names: Vec<PageLabel>,
+}
+
+impl LeftOutPages {
+    pub fn new(uuids: &[PageUuid], names: &[PageLabel]) -> LeftOutPages {
+        LeftOutPages { uuids: uuids.to_vec(), names: names.to_vec() }
+    }
+
+    /// The uuids and the names as two JSON lists, for a query to bind, or `None` when there is no page to leave out.
+    pub(super) fn as_json(&self) -> Result<Option<[String; 2]>, StoreError> {
+        if self.uuids.is_empty() && self.names.is_empty() {
+            return Ok(None);
+        }
+        let list = |values: Vec<&str>| serde_json::to_string(&values).map_err(|_| StoreError::Internal("the pages to leave out could not be written as JSON"));
+        Ok(Some([list(self.uuids.iter().map(PageUuid::as_str).collect())?, list(self.names.iter().map(PageLabel::as_str).collect())?]))
+    }
+}
+
+impl std::fmt::Debug for LeftOutPages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LeftOutPages({} uuids, {} names)", self.uuids.len(), self.names.len())
+    }
+}
+
 /// A hash of some content, as lowercase hex of [`MIN_HASH_CHARS`] to [`MAX_HASH_CHARS`] characters. Which hash is the chunker's choice.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContentHash(String);
