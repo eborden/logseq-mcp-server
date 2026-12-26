@@ -84,7 +84,8 @@ jobs:
         run: '"${RUNNER_TEMP}/actionlint" -color'
 
   # The golden results are the tool contract (BR-0004, ADR-0034): the `expected` result of each case in
-  # tests/data/parity/<group>.json, and the recorded tools/list, tests/data/parity/tool-list.json. The parity
+  # tests/data/parity/<group>.json, and the recorded tools/list, tests/data/parity/tool-list.json, with the tools a
+  # `memory` config section adds to it, tests/data/parity/tool-list-memory.json (ADR-0047). The parity
   # test (cargo test, tests/parity.rs) holds the Rust server to them, so a change to one is a change to what the
   # tools promise. A pull request that changes any of them fails here unless it carries the `golden-change` label, which
   # goes on only after the maintainer's explicit OK, recorded on the PR (CLAUDE.md, "Verification before merge"). A group
@@ -133,13 +134,14 @@ jobs:
           cases_at() {
             git ls-tree -r --name-only "$1" -- "$2" | while IFS= read -r file; do
               case "$file" in
-                "$2/clock-cases.json" | "$2/tool-list.json" | "$2/call-ceilings.json") continue ;;
+                "$2/clock-cases.json" | "$2/tool-list.json" | "$2/tool-list-memory.json" | "$2/call-ceilings.json") continue ;;
               esac
               file_cases "$1" "$file"
             done | sorted
           }
+          # A recorded tool list at a revision. Empty when there is none, so a list added or removed is a change.
           tools_at() {
-            git show "$1:$2/tool-list.json" 2> /dev/null | jq -S -c . || echo "unreadable at $1"
+            git show "$1:$2/$3" 2> /dev/null | jq -S -c . || echo "unreadable at $1"
           }
           # The files of both folders by name relative to the folder, once each.
           names() {
@@ -150,16 +152,18 @@ jobs:
             # Name the files whose own goldens changed
             while IFS= read -r name; do
               case "$name" in
-                "clock-cases.json" | "tool-list.json" | "call-ceilings.json" | "") continue ;;
+                "clock-cases.json" | "tool-list.json" | "tool-list-memory.json" | "call-ceilings.json" | "") continue ;;
               esac
               if [ "$(file_cases "$base" "$dir/$name" | sorted)" != "$(file_cases HEAD "$dir/$name" | sorted)" ]; then
                 changed="${changed}${dir}/${name}"$'\n'
               fi
             done <<< "$(names)"
           fi
-          if [ "$(tools_at "$base" "$dir")" != "$(tools_at HEAD "$dir")" ]; then
-            changed="${changed}${dir}/tool-list.json"$'\n'
-          fi
+          for list in tool-list.json tool-list-memory.json; do
+            if [ "$(tools_at "$base" "$dir" "$list")" != "$(tools_at HEAD "$dir" "$list")" ]; then
+              changed="${changed}${dir}/${list}"$'\n'
+            fi
+          done
           if [ -z "$changed" ]; then
             echo "No golden result changed."
             exit 0

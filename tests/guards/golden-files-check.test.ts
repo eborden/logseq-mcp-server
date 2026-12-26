@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 
 // The golden results are the tool contract: the `expected` result of each case in tests/data/parity/<group>.json,
-// and the recorded tool list tests/data/parity/tool-list.json. CI fails a pull request that changes one unless it
+// and the recorded tool lists tests/data/parity/tool-list.json and tool-list-memory.json (ADR-0047). CI fails a pull request that changes one unless it
 // carries the `golden-change` label, which the maintainer adds after an explicit OK recorded on the PR (#356, #379). A
 // group file holds the cases beside their goldens. A golden answers a request, so the request is compared with it (a case's
 // name, tool, arguments, resource or prompt request, and result), and a case's stub answers and expected calls are not: a
@@ -82,7 +82,12 @@ describe('the golden-files job in ci.yml', () => {
     const script = runBlock('Check the golden files');
 
     /** A repository whose base commit holds one group file, a tool list and a clock list, and whose next commit makes `changes` (a text, or null to delete the file). */
-    async function scratch(changes: Record<string, string | null>, withCeilings = true, withData = true): Promise<string> {
+    async function scratch(
+      changes: Record<string, string | null>,
+      withCeilings = true,
+      withData = true,
+      inBase: Record<string, string> = {}
+    ): Promise<string> {
       const dir = mkdtempSync(join(tmpdir(), 'golden-files-'));
       const git = (...args: string[]) => exec('git', args, { cwd: dir });
       await git('init', '-q', '-b', 'main');
@@ -96,6 +101,7 @@ describe('the golden-files job in ci.yml', () => {
       }
       if (withCeilings) writeFileSync(join(dir, DATA, 'call-ceilings.json'), CEILINGS);
       writeFileSync(join(dir, 'README.md'), 'base\n');
+      for (const [path, text] of Object.entries(inBase)) writeFileSync(join(dir, path), text);
       await git('add', '.');
       await git('commit', '-q', '-m', 'base');
       // the merge commit CI checks out: the base tip is its first parent
@@ -220,6 +226,30 @@ describe('the golden-files job in ci.yml', () => {
 
     it('passes a tool list written with its keys in another order, which is the same list', async () => {
       expect((await run(scratch({ [`${DATA}/tool-list.json`]: '[{"name":"logseq_get_page"}]' }), [])).status).toBe(0);
+    });
+
+    const MEMORY_LIST = `${DATA}/tool-list-memory.json`;
+    const memoryList = (title: string) => `[\n  {\n    "name": "logseq_memory_view",\n    "title": "${title}"\n  }\n]\n`;
+    const withMemoryList = (changes: Record<string, string | null>) => scratch(changes, true, true, { [MEMORY_LIST]: memoryList('View') });
+
+    it('fails a change to the recorded memory tool list without the label, names the file, and passes it with the label', async () => {
+      const { status, out } = await run(withMemoryList({ [MEMORY_LIST]: memoryList('See') }), []);
+      expect(status).toBe(1);
+      expect(out).toContain(MEMORY_LIST);
+      expect((await run(withMemoryList({ [MEMORY_LIST]: memoryList('See') }), ['golden-change'])).status).toBe(0);
+    });
+
+    it('fails a memory tool list added, removed or no longer JSON', async () => {
+      const added = await run(scratch({ [MEMORY_LIST]: memoryList('View') }), []);
+      expect(added.status).toBe(1);
+      expect(added.out).toContain(MEMORY_LIST);
+      expect((await run(withMemoryList({ [MEMORY_LIST]: null }), [])).status).toBe(1);
+      expect((await run(withMemoryList({ [MEMORY_LIST]: 'not json\n' }), [])).status).toBe(1);
+    });
+
+    it('passes a memory tool list left alone or written with its keys in another order, which is no case file', async () => {
+      expect((await run(withMemoryList({ 'README.md': 'changed\n' }), [])).status).toBe(0);
+      expect((await run(withMemoryList({ [MEMORY_LIST]: '[{"title":"View","name":"logseq_memory_view"}]' }), [])).status).toBe(0);
     });
 
     it('names every golden file that changed', async () => {
