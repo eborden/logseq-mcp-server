@@ -1,6 +1,7 @@
 /**
- * The rules of ADR-0037 (tool-taxonomy-get-find-explore-check) that a recorded `tools/list` can be held to, shared by
- * `tests/guards/tool-taxonomy.test.ts` (the recorded list and the self-test of each rule).
+ * The rules of ADR-0037 (tool-taxonomy-get-find-explore-check), and of the fifth kind ADR-0047 (memory-tool-kind) adds,
+ * that a recorded `tools/list` can be held to, shared by `tests/guards/tool-taxonomy.test.ts` (the recorded lists and the
+ * self-test of each rule).
  */
 
 /** A JSON Schema node, as far as the parameter rules read it: its `properties` and the branches of `oneOf`, `anyOf` and `allOf`. */
@@ -27,6 +28,29 @@ export const TYPE_VERBS: Record<string, string> = {
 
 /** `logseq_<type>_<object>`, the object being one or more lowercase words. */
 export const NAME_PATTERN = /^logseq_(get|find|explore|check)_[a-z]+(_[a-z]+)*$/;
+
+/** The `memory` kind (ADR-0047 point 1): one tool per command of Anthropic's memory tool, and the verb each opens with. */
+export const MEMORY_VERBS: Readonly<Record<string, string>> = {
+  view: 'View',
+  create: 'Create',
+  str_replace: 'Replace',
+  insert: 'Insert',
+  delete: 'Delete',
+  rename: 'Rename',
+};
+
+/** `logseq_memory_<command>`, the command one of the six of ADR-0047. */
+export const MEMORY_NAME_PATTERN = new RegExp(`^logseq_memory_(${Object.keys(MEMORY_VERBS).join('|')})$`);
+
+/** The parameters of ADR-0047's table. A new memory tool or parameter takes a new ADR first. */
+export const MEMORY_PARAMETERS: Readonly<Record<string, readonly string[]>> = {
+  logseq_memory_view: ['path', 'view_range', 'cursor'],
+  logseq_memory_create: ['path', 'file_text'],
+  logseq_memory_str_replace: ['path', 'old_str', 'new_str'],
+  logseq_memory_insert: ['path', 'insert_line', 'insert_text'],
+  logseq_memory_delete: ['path'],
+  logseq_memory_rename: ['old_path', 'new_path'],
+};
 
 /**
  * The v1 names for a concept that v2 gives one shared name (ADR-0037, "One parameter vocabulary"), and the three
@@ -133,11 +157,14 @@ export function schemaParameters(schema: SchemaNode | undefined): string[] {
 function toolViolations(tool: TaxonomyTool, allowed: Readonly<Record<string, readonly string[]>>): string[] {
   const violations: string[] = [];
 
-  const match = NAME_PATTERN.exec(tool.name);
+  const memory = MEMORY_NAME_PATTERN.exec(tool.name);
+  const match = memory ?? NAME_PATTERN.exec(tool.name);
   if (!match) {
-    violations.push(`${tool.name}: the name must match ${NAME_PATTERN} (logseq_<type>_<object>, type one of get, find, explore, check).`);
+    violations.push(
+      `${tool.name}: the name must match ${NAME_PATTERN} (logseq_<type>_<object>, type one of get, find, explore, check) or ${MEMORY_NAME_PATTERN} (logseq_memory_<command>).`
+    );
   } else {
-    const verb = TYPE_VERBS[match[1]];
+    const verb = memory ? MEMORY_VERBS[memory[1]] : TYPE_VERBS[match[1]];
     const first = (tool.description ?? '').trimStart().split(/\s+/)[0];
     if (first !== verb) {
       violations.push(`${tool.name}: the description must open with "${verb}" (its type's verb), not "${first}".`);
@@ -180,7 +207,7 @@ function toolViolations(tool: TaxonomyTool, allowed: Readonly<Record<string, rea
 export function taxonomyViolations(
   tools: readonly TaxonomyTool[],
   allowances: readonly string[],
-  allowed: Readonly<Record<string, readonly string[]>> = ALLOWED_PARAMETERS
+  allowed: Readonly<Record<string, readonly string[]>> = { ...ALLOWED_PARAMETERS, ...MEMORY_PARAMETERS }
 ): string[] {
   const violations: string[] = [];
   const byName = new Map(tools.map(tool => [tool.name, tool]));

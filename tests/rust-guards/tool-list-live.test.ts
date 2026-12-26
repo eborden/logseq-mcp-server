@@ -4,6 +4,7 @@ import {
   approxTokens,
   DESCRIPTION_ALLOWANCES,
   DESCRIPTION_CAP,
+  memoryListViolations,
   TOOL_LIST_BUDGET_CHARS,
 } from '../guards/tool-list-limits.js';
 import { startLiveServer, type LiveServer } from './live-server.js';
@@ -28,8 +29,19 @@ describe('the live tools/list (ADR-0016)', () => {
     await live?.close();
   });
 
-  it('lists 10 tools', () => {
+  it('lists 10 tools, none of them a memory tool: the config has no `memory` section', () => {
     expect(tools).toHaveLength(10);
+    expect(tools.map(tool => tool.name).filter(name => name.startsWith('logseq_memory_'))).toEqual([]);
+  });
+
+  it('refuses a memory tool by name as it does any unknown tool, with no LogSeq call (ADR-0046 point 1)', async () => {
+    live.stub.load([]);
+    for (const name of ['logseq_memory_view', 'logseq_no_such_tool']) {
+      const result = (await live.client.callTool({ name, arguments: { path: '/memories' } })) as { content: Array<{ text: string }>; isError?: boolean };
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text)).toEqual({ error: `Unknown tool: ${name}` });
+    }
+    expect(live.stub.calls()).toEqual([]);
   });
 
   it('stays within the token budget, measured on what the server sends', () => {
@@ -65,5 +77,34 @@ describe('the live tools/list (ADR-0016)', () => {
       expect(length, `${tool.name} has a ${length}-character description, over its cap of ${cap}`).toBeLessThanOrEqual(cap);
       expect(tool.description, `${tool.name} needs a "Can't find" line (ADR-0015)`).toMatch(/Can't find/);
     }
+  });
+});
+
+/** ADR-0047 point 9: with the `memory` section, the memory tools are listed after the others, on a budget of their own. */
+describe('the live tools/list with a memory section (ADR-0047)', () => {
+  let off: LiveServer;
+  let on: LiveServer;
+  let without: Tool[];
+  let tools: Tool[];
+
+  beforeAll(async () => {
+    off = await startLiveServer();
+    on = await startLiveServer({ memory: true });
+    without = (await off.client.listTools()).tools;
+    tools = (await on.client.listTools()).tools;
+  }, 30000);
+
+  afterAll(async () => {
+    await off?.close();
+    await on?.close();
+  });
+
+  it('adds the memory tools and leaves every other tool as it was, so their budget is the one above', () => {
+    expect(tools.slice(0, without.length)).toEqual(without);
+    expect(tools.slice(without.length).map(tool => tool.name)).toEqual(['logseq_memory_view']);
+  });
+
+  it('holds the memory tools, as the server sends them, to their budget, cap, "Can\'t find" line and hints', () => {
+    expect(memoryListViolations(tools.slice(without.length))).toEqual([]);
   });
 });

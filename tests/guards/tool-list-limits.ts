@@ -39,6 +39,61 @@ export const DESCRIPTION_CAP = 400;
  */
 export const DESCRIPTION_ALLOWANCES: Record<string, number> = {};
 
+/**
+ * ADR-0047 point 9: the memory tools together take at most this many characters of the live `tools/list`. Apart from
+ * TOOL_LIST_BUDGET_CHARS: the memory tools are not counted against that one, and neither can borrow from the other.
+ * The six tools share it, and only `logseq_memory_view` exists so far.
+ */
+export const MEMORY_TOOL_LIST_BUDGET_CHARS = 6_000;
+
+/** The hints of ADR-0047's table, which are per tool: a client can approve `view` alone. All are closed-world. */
+export const MEMORY_HINTS: Readonly<Record<string, { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean }>> = {
+  logseq_memory_view: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  logseq_memory_create: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+  logseq_memory_str_replace: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  logseq_memory_insert: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+  logseq_memory_delete: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  logseq_memory_rename: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+};
+
+export type ListedTool = { name: string; title?: string; description?: string; annotations?: Record<string, unknown> };
+
+/**
+ * Every way the memory tools of a list break ADR-0047's limits, one sentence each: the budget of their own, the
+ * description cap with no allowance, the "Can't find" line and the hints of the table. Empty when they conform. The
+ * recorded memory list and the live one are both held to it.
+ */
+export function memoryListViolations(tools: readonly ListedTool[]): string[] {
+  const violations: string[] = [];
+  const size = JSON.stringify(tools).length;
+  if (size > MEMORY_TOOL_LIST_BUDGET_CHARS) {
+    violations.push(
+      `The memory tools are ${size} characters (about ${approxTokens(size)} tokens), over their budget of ${MEMORY_TOOL_LIST_BUDGET_CHARS}. ` +
+        'Trim the descriptions or parameter docs: ADR-0047 point 9 sets the figure, and it borrows nothing from TOOL_LIST_BUDGET_CHARS.'
+    );
+  }
+  for (const tool of tools) {
+    const length = (tool.description ?? '').length;
+    if (length > DESCRIPTION_CAP) {
+      violations.push(`${tool.name} has a ${length}-character description, over the cap of ${DESCRIPTION_CAP}. A memory tool gets no allowance.`);
+    }
+    if (!/Can't find/.test(tool.description ?? '')) violations.push(`${tool.name} needs a "Can't find" line (ADR-0015).`);
+    const hints = MEMORY_HINTS[tool.name];
+    if (!hints) {
+      violations.push(`${tool.name} is not a tool of ADR-0047's table.`);
+      continue;
+    }
+    for (const [hint, value] of Object.entries({ ...hints, openWorldHint: false })) {
+      if (tool.annotations?.[hint] !== value) violations.push(`${tool.name} must set ${hint}: ${value} (ADR-0047).`);
+    }
+    // The recorded projection writes `title` beside the annotations; the server sends the annotation one only
+    if (typeof tool.annotations?.title !== 'string' || (tool.title !== undefined && tool.title !== tool.annotations.title)) {
+      violations.push(`${tool.name} needs an annotation title, and a tool title that agrees with it.`);
+    }
+  }
+  return violations;
+}
+
 /** Tools that read what the person has open in LogSeq: read-only, but their answer changes between calls. */
 export const NON_IDEMPOTENT = ['logseq_get_current'];
 

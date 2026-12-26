@@ -89,6 +89,8 @@ import {
 
 const ROOT = new URL('../../', import.meta.url);
 const TOOL_LIST_FILE = new URL('tests/data/parity/tool-list.json', ROOT);
+// The tools a `memory` section adds (ADR-0047), recorded apart: live docs may name them as they name any tool
+const MEMORY_TOOL_LIST_FILE = new URL('tests/data/parity/tool-list-memory.json', ROOT);
 
 /** The live docs that name tools, relative to the repo root. A new live doc is one more line here. */
 const LIVE_DOCS: readonly string[] = [
@@ -140,7 +142,7 @@ const FILE_MAP = { path: 'docs/architecture.md', rowStart: '| `src/tools/<tool>/
 const read = (path: string) => ({ path, text: readFileSync(fileURLToPath(new URL(path, ROOT)), 'utf-8') });
 
 describe('the live docs name only real tools (#503)', () => {
-  const tools = JSON.parse(readFileSync(TOOL_LIST_FILE, 'utf-8')) as RecordedTool[];
+  const tools = [TOOL_LIST_FILE, MEMORY_TOOL_LIST_FILE].flatMap(file => JSON.parse(readFileSync(file, 'utf-8')) as RecordedTool[]);
   const options: DocOptions = {
     nonToolTokens: NON_TOOL_TOKENS,
     historyMarker: HISTORY_MARKER,

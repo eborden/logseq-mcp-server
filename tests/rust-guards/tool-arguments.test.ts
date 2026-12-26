@@ -7,7 +7,8 @@ import { startLiveServer, type LiveServer } from './live-server.js';
  * server's own `tools/list`, this sends one wrong-typed value (the other required parameters are right) and requires
  * an error result that names the parameter, with no call to LogSeq. It is the sweep `src/index.args.guard.test.ts`
  * ran against the TypeScript server, driven by the live schema, so a parameter added to a tool is covered at once. A
- * parameter of a kind this file has no sample for fails until a case is added.
+ * parameter of a kind this file has no sample for fails until a case is added. The server has the memory tools turned
+ * on (ADR-0047), so the sweep is over every tool there is.
  */
 
 type Schema = {
@@ -75,7 +76,7 @@ describe('a wrong-typed argument is refused before any call (ADR-0019)', () => {
   let tools: Tool[];
 
   beforeAll(async () => {
-    live = await startLiveServer();
+    live = await startLiveServer({ memory: true });
     tools = (await live.client.listTools()).tools;
   }, 30000);
 

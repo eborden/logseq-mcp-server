@@ -17,8 +17,11 @@ export interface LiveServer {
   close(): Promise<void>;
 }
 
-/** Starts the Rust debug build (`cargo build`), or `LOGSEQ_MCP_RUST_BIN`, against an empty stub LogSeq. */
-export async function startLiveServer(): Promise<LiveServer> {
+/**
+ * Starts the Rust debug build (`cargo build`), or `LOGSEQ_MCP_RUST_BIN`, against an empty stub LogSeq. `memory` gives
+ * the config a `memory` section, which turns the memory tools on (ADR-0047); without it there is none.
+ */
+export async function startLiveServer(options: { memory?: boolean } = {}): Promise<LiveServer> {
   requireRustBinary();
   const stub = await startStubLogseq();
   stub.load([]);
@@ -26,7 +29,8 @@ export async function startLiveServer(): Promise<LiveServer> {
   const home = join(dir, 'home');
   await mkdir(home);
   const configPath = join(dir, 'config.json');
-  await writeFile(configPath, JSON.stringify({ apiUrl: stub.apiUrl, authToken: stub.authToken }));
+  const memory = options.memory ? { memory: {} } : {};
+  await writeFile(configPath, JSON.stringify({ apiUrl: stub.apiUrl, authToken: stub.authToken, ...memory }));
   const transport = new StdioClientTransport({ command: rustBinaryPath(), args: [], env: sandboxedEnv(configPath, home), stderr: 'ignore' });
   const client = new Client({ name: 'logseq-live-guards', version: '1.0.0' }, { capabilities: {} });
   try {
