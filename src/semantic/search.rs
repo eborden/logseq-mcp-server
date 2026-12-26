@@ -144,11 +144,13 @@ impl SemanticSearch {
             }
             Source::Endpoint { config, connected } => {
                 let kept = connected.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let kept = kept.filter(|kept| handed.as_ref().is_none_or(|model| kept.identity() == *model));
-                let embedder = match kept {
+                // An embedder this search connected earlier gives way to the model the reconciler has confirmed since, with no request.
+                let confirmed = self.status.confirmed_model();
+                let replaced = kept.as_ref().zip(confirmed).and_then(|(kept, model)| (kept.identity() != model).then_some(model));
+                let embedder = match kept.filter(|_| replaced.is_none()) {
                     Some(embedder) => embedder,
                     None => {
-                        let embedder = Arc::new(match handed {
+                        let embedder = Arc::new(match replaced.or(handed) {
                             Some(model) => HttpEmbedder::with_identity(config, query_retry(), model)?,
                             None => HttpEmbedder::connect_with(config, query_retry()).await?,
                         });

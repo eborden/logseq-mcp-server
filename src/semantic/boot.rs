@@ -199,7 +199,10 @@ pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setu
     let mut displaced = false;
     while let Some(booted) = start(&mut model, setup, status, true, displaced).await {
         displaced = false;
-        match refreshing(&booted.reconciler, setup).await {
+        // Each pass that finishes checked the digest, so the model is confirmed to the searches: one that connected while the endpoint briefly had
+        // another takes this one again (#893).
+        let identity = model.embedder.identity();
+        match refreshing(&booted.reconciler, setup, || status.confirm_model(identity.clone())).await {
             // The index file was deleted under the writer while it slept or on a later pass: the boot runs again, as it does when the file goes
             // during the first pass, so it asks LogSeq which graph is open **now** and builds the index for that one (a graph switched in the
             // meantime is the one it is made for), at most once per interval since the writer sleeps first. The writer is let go first, so the new
@@ -353,6 +356,8 @@ impl<E: Embedder + Send + Sync> Model<E> {
         if index == self.embedder.identity().digest && self.change != Change::Found {
             self.asked = None;
             self.settled(status);
+            // The keeper's passes check the digest of the index it writes, and this server's model is that one.
+            status.confirm_model(self.embedder.identity());
             return Ok(());
         }
         let asked = self.asked.as_ref().is_some_and(|(about, again)| about == index && Instant::now() < *again);
@@ -396,7 +401,7 @@ enum Ended {
 
 /// The loop after the first pass: rest holding the lease, then a pass, as long as the writer's file and lease are its own and the model is the one
 /// it was opened for.
-async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup: &Setup) -> Ended {
+async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup: &Setup, passed: impl Fn()) -> Ended {
     let mut stretch = Stretch::default();
     loop {
         let result = match reconciler.rest(setup.start.refresh).await {
@@ -405,6 +410,7 @@ async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup
         };
         match result {
             Ok(report) => {
+                passed();
                 if let Some(line) = stretch.finished() {
                     eprintln!("{line}");
                 }
