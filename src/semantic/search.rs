@@ -343,7 +343,7 @@ impl Fallback {
             Cause::Unavailable(Unavailable::LogSeq) => "The user opens LogSeq with its HTTP API on, then restarts the server.",
             Cause::Unavailable(Unavailable::GraphUnknown) => "The user opens a graph in LogSeq, then restarts the server.",
             Cause::Unavailable(Unavailable::OtherGraph) => "The user opens the graph the index was built for in LogSeq (no restart is needed), or restarts the server to index the graph that is open.",
-            Cause::Unavailable(Unavailable::OtherModel) | Cause::ModelChanged => "Try `query` again later.",
+            Cause::Unavailable(Unavailable::OtherModel) | Cause::ModelChanged => "Try `query` again later. If this stays, the server's stderr says why the new model can't be connected.",
             Cause::Unavailable(Unavailable::TooManyPages) => "This graph has more pages than the index holds, so it is not ranked at all here. Narrowing with `page`, `links_to` or a period helps the literal search that ran instead, and a shorter phrase finds more of it.",
             Cause::Unavailable(Unavailable::Index) => "The user moves the config file out of the repository or the graph (the index is kept next to it), then restarts the server.",
             Cause::Unavailable(Unavailable::WriterStopped) => "The user restarts the server, which builds the index again.",

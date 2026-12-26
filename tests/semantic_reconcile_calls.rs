@@ -2654,7 +2654,7 @@ async fn says_it_is_being_rebuilt(world: &World) {
     let fallback = search_with_no_endpoint(world).prepare("alpha").await.err().expect("no ranking while the model and the index differ");
     let message = fallback.warning().message;
     assert!(message.starts_with("The embedding model changed, so the semantic index is being rebuilt. `query` was searched literally"), "{message}");
-    assert!(message.ends_with("Try `query` again later."), "{message}");
+    assert!(message.ends_with("Try `query` again later. If this stays, the server's stderr says why the new model can't be connected."), "{message}");
 }
 
 #[tokio::test]

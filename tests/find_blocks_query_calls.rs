@@ -594,7 +594,7 @@ async fn while_the_index_is_rebuilt_for_a_new_model_a_query_asks_the_endpoint_no
         assert_eq!(ids(&results), [uuid(1)], "the literal results, never an error");
         assert_eq!(
             message,
-            "The embedding model changed, so the semantic index is being rebuilt. `query` was searched literally as the exact phrase instead, so synonyms and related words are not found. Try `query` again later.",
+            "The embedding model changed, so the semantic index is being rebuilt. `query` was searched literally as the exact phrase instead, so synonyms and related words are not found. Try `query` again later. If this stays, the server's stderr says why the new model can't be connected.",
             "{state:?}"
         );
     }

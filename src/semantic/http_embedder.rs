@@ -329,12 +329,17 @@ impl HttpEmbedder {
 
     /// The vector length, from one request. Where the config states one, a model that answers with another is an error.
     async fn probe_dimension(&self) -> Result<NonZeroUsize, EmbedError> {
-        let stated = self.configured_dimension.map(NonZeroUsize::get);
-        let vectors = self.embed_inputs(vec![DIMENSION_PROBE_TEXT.to_owned()], stated).await?;
-        vectors
+        let vectors = self.embed_inputs(vec![DIMENSION_PROBE_TEXT.to_owned()], None).await?;
+        let answered = vectors
             .first()
             .and_then(|vector| NonZeroUsize::new(vector.len()))
-            .ok_or_else(|| EmbedError::Permanent("the endpoint returned an empty vector".to_owned()))
+            .ok_or_else(|| EmbedError::Permanent("the endpoint returned an empty vector".to_owned()))?;
+        if let Some(stated) = self.configured_dimension.filter(|stated| *stated != answered) {
+            return Err(EmbedError::Permanent(format!(
+                "the endpoint returned a vector of length {answered}, expected {stated} (`semantic.dimension`): change or remove that setting and restart the server"
+            )));
+        }
+        Ok(answered)
     }
 
     /// The model's digest from `GET /api/tags`: `None` when the server has no such call (`404` or `405`), an error when
