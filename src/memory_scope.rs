@@ -1,5 +1,5 @@
 //! Which pages are memories, for the reads that leave them out when the memory tools are on (ADR-0047 point 8): the
-//! `find` and `explore` tools now, the semantic index (#918) after them. A memory page is under the configured
+//! `find` and `explore` tools, and the semantic index and `query` (#918). A memory page is under the configured
 //! namespace **and** marked (ADR-0046 point 3). Any other page, the namespace page itself and an unmarked page under it
 //! included, is not, and is read as usual.
 //!
@@ -18,6 +18,7 @@ use crate::edn::{DatalogInput, PageName, Query};
 use crate::errors::ToolError;
 use crate::memory::{Namespace, is_memory};
 use crate::resolve::RETRY_ADVICE;
+use crate::semantic::store::{LeftOutPages, PageLabel, PageUuid};
 use crate::wire::{DATALOG_METHOD, Id, Properties, ResponseError, parse};
 
 /// The start of the name of every page under `namespace`: the namespace itself is not under it.
@@ -33,10 +34,22 @@ pub fn is_memory_page(namespace: &Namespace, name: &str, properties: Option<&Pro
 /// Every page under `namespace`, with its properties and the pages its alias links lead to, two links deep: an alias
 /// name, and the pages that declare it. The namespace is bound with `:in` (ADR-0013).
 fn pages_below(namespace: &Namespace) -> Query {
-    let text = "[:find (pull ?p [:db/id :block/properties {:block/alias [:db/id :block/file {:block/alias [:db/id :block/file]}]}]) \
-                :in $ ?prefix \
-                :where [?p :block/name ?name] [(clojure.string/starts-with? ?name ?prefix)]]";
-    Query { text: text.to_owned(), inputs: vec![DatalogInput::PageName(PageName::new(&below(namespace)))] }
+    pages_below_pulling(namespace, "")
+}
+
+/// [`pages_below`] with each page's uuid and name too, which is what the semantic index holds a page under.
+fn pages_below_as_indexed(namespace: &Namespace) -> Query {
+    pages_below_pulling(namespace, " :block/uuid :block/name")
+}
+
+/// `more` is written into the pull and so is only ever one of this module's own literals.
+fn pages_below_pulling(namespace: &Namespace, more: &'static str) -> Query {
+    let text = format!(
+        "[:find (pull ?p [:db/id{more} :block/properties {{:block/alias [:db/id :block/file {{:block/alias [:db/id :block/file]}}]}}]) \
+         :in $ ?prefix \
+         :where [?p :block/name ?name] [(clojure.string/starts-with? ?name ?prefix)]]"
+    );
+    Query { text, inputs: vec![DatalogInput::PageName(PageName::new(&below(namespace)))] }
 }
 
 #[derive(Deserialize)]
@@ -72,6 +85,53 @@ fn ids(answer: &Value) -> Result<Option<HashSet<i64>>, ResponseError> {
     Ok(Some(pages.iter().copied().chain(names).collect()))
 }
 
+/// The memory pages as a search over the semantic index needs them (#918).
+pub struct MemoryPages {
+    /// As [`memory_page_ids`] gives them: what a block's page is told by
+    pub ids: HashSet<i64>,
+    /// The uuid and the name of each memory page: what the index holds a page under
+    pub indexed: LeftOutPages,
+}
+
+/// What the index keys a memory page by, read with [`pages_below_as_indexed`].
+#[derive(Deserialize)]
+struct IndexedRow {
+    uuid: String,
+    name: String,
+    properties: Option<Properties>,
+}
+
+/// The uuids and names of the memory pages in an answer to [`pages_below_as_indexed`]. A name the index could not hold
+/// (blank, or over its length) is in no index, so it is not listed.
+fn indexed(answer: &Value) -> Result<Option<LeftOutPages>, ResponseError> {
+    let Some(rows) = parse::<Option<Vec<(IndexedRow,)>>>(DATALOG_METHOD, answer)? else { return Ok(None) };
+    let (mut uuids, mut names) = (Vec::new(), Vec::new());
+    for (at, (page,)) in rows.into_iter().enumerate() {
+        if !is_memory(page.properties.as_ref()) {
+            continue;
+        }
+        uuids.push(PageUuid::parse(&page.uuid).map_err(|_| ResponseError { method: DATALOG_METHOD.to_owned(), path: format!("answer[{at}][0].uuid"), problem: "expected a uuid".to_owned() })?);
+        names.extend(PageLabel::new(&page.name).ok());
+    }
+    Ok(Some(LeftOutPages::new(&uuids, &names)))
+}
+
+/// [`memory_page_ids`] and what the semantic index keys the same pages by, in one query.
+pub async fn memory_pages(client: &LogseqClient, namespace: &Namespace) -> Result<MemoryPages, ToolError> {
+    let query = pages_below_as_indexed(namespace);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    let (Some(ids), Some(indexed)) = (ids(&answer)?, indexed(&answer)?) else { return Err(unanswered()) };
+    Ok(MemoryPages { ids, indexed })
+}
+
+/// LogSeq answered `null` when asked which pages are memories.
+fn unanswered() -> ToolError {
+    ToolError::Failed(format!(
+        "LogSeq returned no answer when asked which pages are memories (possibly no graph open or a re-index in progress), \
+         so this call is not answered: memory pages can't be told from the rest. {RETRY_ADVICE}"
+    ))
+}
+
 /// [`memory_page_ids`] without `named`, the ids of the pages the call names and of their alias groups: a page a call
 /// names is read, memory or not (ADR-0047 point 8).
 pub async fn hidden_page_ids(client: &LogseqClient, namespace: &Namespace, named: impl IntoIterator<Item = i64>) -> Result<HashSet<i64>, ToolError> {
@@ -88,12 +148,7 @@ pub async fn hidden_page_ids(client: &LogseqClient, namespace: &Namespace, named
 pub async fn memory_page_ids(client: &LogseqClient, namespace: &Namespace) -> Result<HashSet<i64>, ToolError> {
     let query = pages_below(namespace);
     let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
-    ids(&answer)?.ok_or_else(|| {
-        ToolError::Failed(format!(
-            "LogSeq returned no answer when asked which pages are memories (possibly no graph open or a re-index in progress), \
-             so this call is not answered: memory pages can't be told from the rest. {RETRY_ADVICE}"
-        ))
-    })
+    ids(&answer)?.ok_or_else(unanswered)
 }
 
 #[cfg(test)]
@@ -141,6 +196,20 @@ mod tests {
         assert_eq!(ids(&json!([])).unwrap(), Some(HashSet::new()));
         assert_eq!(ids(&json!(null)).unwrap(), None);
         assert_eq!(ids(&json!([[{"properties": {}}]])).unwrap_err().path, "answer[0][0].id");
+    }
+
+    #[test]
+    fn the_index_keys_of_the_marked_pages_are_read_with_the_ids_in_one_query() {
+        let query = pages_below_as_indexed(&Namespace::default());
+        assert!(query.text.starts_with("[:find (pull ?p [:db/id :block/uuid :block/name :block/properties "), "{}", query.text);
+        assert_eq!(query.inputs, pages_below(&Namespace::default()).inputs);
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let answer = json!([[{"id": 1, "uuid": uuid, "name": "agent/memories/a", "properties": {"agent-memory": true}}], [{"id": 2, "uuid": "x", "name": "agent/memories/b"}]]);
+        assert_eq!(indexed(&answer).unwrap(), Some(LeftOutPages::new(&[PageUuid::parse(uuid).unwrap()], &[PageLabel::new("agent/memories/a").unwrap()])));
+        assert_eq!(indexed(&json!(null)).unwrap(), None);
+        let bad = json!([[{"id": 1, "uuid": "x", "name": "agent/memories/a", "properties": {"agent-memory": true}}]]);
+        assert_eq!(indexed(&bad).unwrap_err().path, "answer[0][0].uuid");
+        assert_eq!(indexed(&json!([[{"id": 1, "uuid": uuid}]])).unwrap_err().path, "answer[0][0].name");
     }
 
     #[test]
