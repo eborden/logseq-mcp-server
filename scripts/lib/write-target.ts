@@ -49,6 +49,18 @@ export interface WriteTargetFacts {
   hasSentinel: boolean;
 }
 
+/** Whether a url is a fixture instance's: this machine, on an instance port. */
+function isInstanceAddress(apiUrl: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(apiUrl);
+  } catch {
+    return false;
+  }
+  const port = Number(url.port);
+  return url.hostname === '127.0.0.1' && port >= PORT_FIRST && port <= PORT_LAST;
+}
+
 /** Why the target must not be written to, or `undefined` when it is this checkout's instance copy. */
 export function refusalReason(facts: WriteTargetFacts): string | undefined {
   const { optIn, paths, record, apiUrl, copyPath, openGraphPath, hasSentinel } = facts;
@@ -59,14 +71,7 @@ export function refusalReason(facts: WriteTargetFacts): string | undefined {
   if (copyPath !== paths.graph) return `${paths.graph} is not a directory of this checkout`;
   if (record.graphDir !== copyPath) return `${paths.record} names another graph than ${paths.graph}`;
   if (record.apiUrl !== apiUrl) return `the config's apiUrl is not the recorded instance's (${record.apiUrl})`;
-  let url: URL;
-  try {
-    url = new URL(apiUrl);
-  } catch {
-    return 'the apiUrl is not a URL';
-  }
-  const port = Number(url.port);
-  if (url.hostname !== '127.0.0.1' || !(port >= PORT_FIRST && port <= PORT_LAST)) {
+  if (!isInstanceAddress(apiUrl)) {
     return `the apiUrl is not an instance address (127.0.0.1, ports ${PORT_FIRST}-${PORT_LAST})`;
   }
   if (openGraphPath !== copyPath) return `LogSeq does not have ${paths.graph} open`;
@@ -79,24 +84,38 @@ export function isProbePage(name: string): boolean {
   return name.toLowerCase().startsWith(PROBE_PREFIX);
 }
 
+/** How LogSeq reads an argument that names what a write acts on: a page name, or a block or page uuid. */
+export type TargetKind = 'name' | 'uuid';
+
 /**
- * The write methods the probes may call, each with the arguments that name what it acts on: a page name, or a
- * block or page uuid. A method that is not listed is refused. `exitEditingMode` is here because leaving edit mode
- * saves the editor's text to the block.
+ * The write methods the probes may call, each with the kinds of its leading arguments that name what it acts on. A
+ * method that is not listed is refused. `exitEditingMode` is here because leaving edit mode saves the editor's text
+ * to the block.
  */
-export const GATED_METHODS: Readonly<Record<string, readonly number[]>> = {
-  'logseq.Editor.createPage': [0],
-  'logseq.Editor.deletePage': [0],
-  'logseq.Editor.renamePage': [0, 1],
-  'logseq.Editor.insertBlock': [0],
-  'logseq.Editor.appendBlockInPage': [0],
-  'logseq.Editor.insertBatchBlock': [0],
-  'logseq.Editor.updateBlock': [0],
-  'logseq.Editor.removeBlock': [0],
-  'logseq.Editor.upsertBlockProperty': [0],
-  'logseq.Editor.removeBlockProperty': [0],
+export const GATED_METHODS: Readonly<Record<string, readonly TargetKind[]>> = {
+  'logseq.Editor.createPage': ['name'],
+  'logseq.Editor.deletePage': ['name'],
+  'logseq.Editor.renamePage': ['name', 'name'],
+  'logseq.Editor.insertBlock': ['uuid'],
+  'logseq.Editor.appendBlockInPage': ['name'],
+  'logseq.Editor.insertBatchBlock': ['uuid'],
+  'logseq.Editor.updateBlock': ['uuid'],
+  'logseq.Editor.removeBlock': ['uuid'],
+  'logseq.Editor.upsertBlockProperty': ['uuid'],
+  'logseq.Editor.removeBlockProperty': ['uuid'],
   'logseq.Editor.exitEditingMode': [],
 };
+
+/** The page name LogSeq reads a spelling as: lowercase, without surrounding blanks, `#`, `[[ ]]` or `/`. */
+export function storedName(spelling: string): string {
+  let name = spelling.normalize('NFC').toLowerCase();
+  // Each pass that changes the name shortens it, so this ends
+  for (;;) {
+    const next = name.trim().replace(/^(#|\[\[|\/)|(\]\]|\/)$/g, '');
+    if (next === name) return name;
+    name = next;
+  }
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -104,8 +123,9 @@ export interface Writer {
   /** The canonical path of the instance copy, where LogSeq puts what the probes write. */
   readonly graphDir: string;
   /**
-   * Let the probe act on a page name without the prefix. Ignored for a page that existed when the gate opened, so
-   * the probe still can't touch the fixture's pages. Answers whether the name is the probe's.
+   * Let the probe act on a page name without the prefix. Refused for a page that existed when the gate opened, so
+   * the probe still can't touch the fixture's pages. A spelling LogSeq reads as another name (`[[x]]`, `#x`) is
+   * claimed only when that name is a probe page's. Answers whether the name is now the probe's.
    */
   claim(name: string): boolean;
   /** Whether a page (lowercase name) is one the probe may act on. */
@@ -152,8 +172,9 @@ export async function gatherFacts(
   const text = await readFile(paths.record, 'utf-8').catch(() => undefined);
   facts.record = text === undefined ? undefined : parseInstanceRecord(text, paths.record);
   facts.copyPath = await canonical(paths.graph);
-  // Asked only of the recorded instance: any other address is refused below without a call
-  if (facts.record?.apiUrl !== apiUrl) return facts;
+  // Asked only of the recorded instance, and only on an instance address: `refusalReason` refuses anything else,
+  // and nothing is sent to it first (#90: never port 12315, whatever the record says)
+  if (facts.record?.apiUrl !== apiUrl || !isInstanceAddress(apiUrl)) return facts;
   facts.openGraphPath = await openGraphPath(client);
   facts.hasSentinel = await stat(join(paths.graph, 'pages', `${FIXTURE_SENTINEL_PAGE}.md`)).then(
     () => true,
@@ -216,20 +237,25 @@ export async function openWriteGate(
     owns,
     claim(name) {
       const lower = name.toLowerCase();
-      if (atOpen.has(lower)) return false;
+      const stored = storedName(name);
+      if (atOpen.has(lower) || atOpen.has(stored) || (stored !== lower && !isProbePage(stored))) return false;
       claimed.add(lower);
       return true;
     },
     async call<T>(method: string, args: unknown[]): Promise<T> {
       const targets = GATED_METHODS[method];
       if (targets === undefined) throw new WriteRefused(`${method} is not a method the probe may call`);
-      for (const index of targets) {
+      for (const [index, kind] of targets.entries()) {
         const target = args[index];
         if (typeof target !== 'string' || target === '') throw new WriteRefused(`${method} has no target`);
-        // Not a uuid and not text that looks like one: a page name. A malformed uuid is one LogSeq rejects itself.
-        const page = UUID.test(target) ? await pageOf(target) : target;
-        // A uuid nothing has (a removed block, a made-up one) names nothing to write to
-        if (page !== undefined && !owns(page)) throw new WriteRefused(`${method} targets a page the probe did not make`);
+        const refused = new WriteRefused(`${method} targets a page the probe did not make`);
+        const isUuid = UUID.test(target);
+        // Some methods that take a name read a uuid-shaped one as a uuid, so what it points at must be the probe's too
+        const pointedAt = isUuid ? await pageOf(target) : undefined;
+        if (pointedAt !== undefined && !owns(pointedAt)) throw refused;
+        // Everything else is a name, and must be the probe's. Only where LogSeq takes a uuid may a uuid be one that
+        // nothing has (a removed block, a made-up one): it names nothing to write to
+        if ((kind === 'name' || !isUuid) && !owns(target)) throw refused;
       }
       await stillOpen();
       return client.callAPI<T>(method, args);
