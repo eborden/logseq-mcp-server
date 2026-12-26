@@ -21,6 +21,8 @@ use crate::edn::{JournalDay, PageName, Query};
 use crate::errors::{AmbiguousPage, Candidate, MAX_CANDIDATES, MatchedBy, PageNotFound, ToolError};
 use crate::fuzzy;
 use crate::js;
+use crate::memory::Namespace;
+use crate::memory_scope::{is_marked_memory, memory_page_ids};
 use crate::order;
 pub use self::link_targets::{LinkTargetResolutions, link_key, resolve_link_targets};
 pub use self::wire::PulledPage;
@@ -201,9 +203,12 @@ async fn run(client: &LogseqClient, query: &Query) -> Result<serde_json::Value, 
 /// 4. **Namespace leaf**: `atlas` finds `projects/atlas`. One page resolves to it; several are
 ///    ambiguous.
 ///
+/// With `memory`, the memory tools' namespace, a leaf never finds a memory page (ADR-0048): a memory is reached by a
+/// name it declares, its full name or an alias, which routes 1 to 3 answer as for any page.
+///
 /// Infrastructure errors (connection, timeout, auth) propagate untouched. So does a `null` answer
 /// to either query, as a [`ToolError::Failed`] (BR-0011): LogSeq did not say the page is missing.
-pub async fn resolve_page(client: &LogseqClient, input: &str) -> Result<Resolution, ToolError> {
+pub async fn resolve_page(client: &LogseqClient, input: &str, memory: Option<&Namespace>) -> Result<Resolution, ToolError> {
     let name = js::trim(input);
     let journal_day = iso_date_to_journal_day(name);
     let page_name = PageName::new(name);
@@ -219,7 +224,10 @@ pub async fn resolve_page(client: &LogseqClient, input: &str) -> Result<Resoluti
     if journal_day.is_none() {
         let answer = run(client, &queries::namespace_leaf_pages(&page_name)).await?;
         let rows = wire::page_rows(&answer)?.ok_or_else(|| lookup_unavailable(input))?;
-        let leaves = distinct_pages(rows.iter().collect());
+        let mut leaves = distinct_pages(rows.iter().collect());
+        if let Some(namespace) = memory {
+            leaves = without_memory_leaves(client, namespace, leaves).await?;
+        }
         if !leaves.is_empty() {
             let reason = format!("namespace page ending in {}", json_string(&format!("/{name}")));
             return Ok(pick(&leaves, MatchedBy::NamespaceLeaf, reason, name));
@@ -228,30 +236,54 @@ pub async fn resolve_page(client: &LogseqClient, input: &str) -> Result<Resoluti
     Ok(Resolution::NotFound)
 }
 
+/// The leaf matches that are no memory page and no name of one. A memory page is told by its pulled properties, at no
+/// call. A stub is a name, and a memory page's names go with it, but the stub's own pull can't say whose name it is: so
+/// a stub with alias links among the matches costs the 1 query that says which pages are memories.
+async fn without_memory_leaves<'a>(
+    client: &LogseqClient,
+    namespace: &Namespace,
+    mut leaves: Vec<&'a PulledPage>,
+) -> Result<Vec<&'a PulledPage>, ToolError> {
+    leaves.retain(|page| !is_marked_memory(namespace, &page.lower_name(), page.marked));
+    if leaves.iter().any(|page| !page.has_file && page.has_alias_links) {
+        let hidden = memory_page_ids(client, namespace).await?;
+        leaves.retain(|page| page.entity_id().is_none_or(|id| !hidden.contains(&id)));
+    }
+    Ok(leaves)
+}
+
 /// Closest page names for a missing page, best first. Every failure of the page list propagates
 /// (BR-0003, #656): a connection, timeout or auth error, an HTTP status, an API error body and an
 /// answer this server can't read (#202). Only a page list that is read and matches nothing gives
 /// empty suggestions. Costs one `getAllPages` call.
-pub async fn suggest_pages(client: &LogseqClient, input: &str) -> Result<Vec<String>, ToolError> {
+///
+/// With `memory`, the memory tools' namespace, no suggestion is a memory page or a name only memory pages go by
+/// (ADR-0048). The same call says which those are.
+pub async fn suggest_pages(client: &LogseqClient, input: &str, memory: Option<&Namespace>) -> Result<Vec<String>, ToolError> {
     if iso_date_to_journal_day(input).is_some() {
         return Ok(Vec::new()); // fuzzy-matching a date finds nothing useful
     }
     let answer = client.call_api(GET_ALL_PAGES, &[]).await?;
     // A page with no original name has nothing to match against
-    let names: Vec<String> = wire::page_names(&answer, GET_ALL_PAGES)?.unwrap_or_default().into_iter().flatten().collect();
+    let listed = match memory {
+        None => wire::page_names(&answer, GET_ALL_PAGES)?,
+        Some(namespace) => wire::page_names_without_memories(&answer, GET_ALL_PAGES, namespace)?,
+    };
+    let names: Vec<String> = listed.unwrap_or_default().into_iter().flatten().collect();
     let targets: Vec<&str> = names.iter().map(String::as_str).collect();
     Ok(fuzzy::go(input, &targets, MAX_SUGGESTIONS).into_iter().map(|index| names[index].clone()).collect())
 }
 
 /// Resolve a name that must be a page. Returns the one page, or fails with
 /// [`ToolError::AmbiguousPage`] when several pages match (nothing is picked) or
-/// [`ToolError::PageNotFound`] with the closest names when none does.
-pub async fn require_page(client: &LogseqClient, input: &str) -> Result<ResolvedPage, ToolError> {
-    match resolve_page(client, input).await? {
+/// [`ToolError::PageNotFound`] with the closest names when none does. `memory` is the memory tools' namespace, `None`
+/// when they are off: see [`resolve_page`] and [`suggest_pages`].
+pub async fn require_page(client: &LogseqClient, input: &str, memory: Option<&Namespace>) -> Result<ResolvedPage, ToolError> {
+    match resolve_page(client, input, memory).await? {
         Resolution::Found(page) => Ok(page),
         Resolution::Ambiguous(ambiguous) => Err(ToolError::AmbiguousPage(ambiguous)),
         Resolution::NotFound => {
-            let suggestions = suggest_pages(client, input).await?;
+            let suggestions = suggest_pages(client, input, memory).await?;
             Err(ToolError::PageNotFound(PageNotFound { page_name: input.to_owned(), suggestions }))
         }
     }

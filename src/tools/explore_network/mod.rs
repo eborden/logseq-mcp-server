@@ -431,7 +431,7 @@ async fn walk(client: &LogseqClient, page: &str, max_depth: u64, options: Option
     let mut links = Links::default();
 
     // Query 0: resolve the root page (exact name, alias or ISO date, in one query).
-    let resolved = require_page(client, page).await?;
+    let resolved = require_page(client, page, memory).await?;
     let root_id = resolved.page.entity_id().filter(|id| *id != 0);
     let root_name = resolved.page.display_name();
     let Some(root_id) = root_id.filter(|_| !root_name.is_empty()) else {

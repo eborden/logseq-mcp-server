@@ -196,7 +196,8 @@ impl ServerHandler for LogseqServer {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let result = resources::read(&self.client, &request.uri).await?;
+        let memory = self.memory.as_ref().map(|memory| &memory.namespace);
+        let result = resources::read_with(&self.client, &request.uri, memory).await?;
         Ok(if carries_cache_hints(&context) {
             result.with_ttl_ms(RESOURCE_READ_TTL_MS).with_cache_scope(RESOURCE_READ_CACHE_SCOPE).into()
         } else {

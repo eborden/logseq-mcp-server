@@ -34,6 +34,7 @@ use crate::client::LogseqClient;
 use crate::cursor::{Anchor, Cursor, Position, SnapshotKey, encode};
 use crate::edn::PageId;
 use crate::errors::{MatchedBy, ToolError};
+use crate::memory::Namespace;
 use crate::meta::{ResultMeta, ResultWarning};
 use crate::output_format::ListFormat;
 use crate::paging::{Cut, PagedCut, Stale, page_of, paged_warning, resume_at, serve, stale_warning};
@@ -68,6 +69,8 @@ pub struct Read<'a> {
     pub stored: &'a Map<String, Value>,
     /// The cursor the call carried, decoded
     pub resume: Option<&'a Resume>,
+    /// The memory tools' namespace, `None` when they are off (ADR-0048)
+    pub memory: Option<&'a Namespace>,
 }
 
 /// One page of the outline of a page as a tool result: the outline, then its tip. `format` is the outline's own
@@ -76,7 +79,7 @@ pub struct Read<'a> {
 /// With a `resume` it is the page the cursor names, read from the snapshot an earlier call kept or built again with
 /// the calls the first page made, and starting at the block after the last one the page before sent.
 pub async fn outline_result(client: &LogseqClient, read: Read<'_>) -> Result<CallToolResult, ToolError> {
-    let Read { tips_enabled, snapshots, page, format, stored, resume } = read;
+    let Read { tips_enabled, snapshots, page, format, stored, resume, memory } = read;
     let now = Instant::now();
     // Refused before any call: the last block a page sent is named by its uuid
     let anchor = match resume {
@@ -86,7 +89,7 @@ pub async fn outline_result(client: &LogseqClient, read: Read<'_>) -> Result<Cal
             Anchor::Id(_) | Anchor::Sections(_) => return Err(resume.refuse(super::NAME, "this is not a cursor of the outline: its last block is not a uuid").into()),
         },
     };
-    let served = serve(snapshots, resume.map(|resume| &resume.cursor.snapshot), stored, now, || listing_of(client, page)).await?;
+    let served = serve(snapshots, resume.map(|resume| &resume.cursor.snapshot), stored, now, || listing_of(client, page, memory)).await?;
     let listing = &*served.list;
     let total = listing.entries.len();
     let (start, stale) = match (resume, anchor) {
@@ -330,8 +333,8 @@ fn blocks_unavailable() -> ResultWarning {
 ///
 /// Fails with [`ToolError::PageNotFound`] (guidance with the closest names) if no page matches,
 /// and [`ToolError::AmbiguousPage`] (with the candidates) if several do.
-async fn listing_of(client: &LogseqClient, page_name: &str) -> Result<Listing, ToolError> {
-    let resolved = require_page(client, page_name).await?;
+async fn listing_of(client: &LogseqClient, page_name: &str, memory: Option<&Namespace>) -> Result<Listing, ToolError> {
+    let resolved = require_page(client, page_name, memory).await?;
     // The resolver pulls the page by :db/id, so it always has one (a page without it can't be queried)
     let raw_id = resolved.page.entity_id().ok_or(ToolError::PageWithoutId)?;
     let page_id = PageId::new(raw_id)?;
@@ -360,7 +363,7 @@ async fn listing_of(client: &LogseqClient, page_name: &str) -> Result<Listing, T
 /// Fails with [`ToolError::PageNotFound`] (guidance with the closest names) if no page matches,
 /// and [`ToolError::AmbiguousPage`] (with the candidates) if several do.
 pub async fn get_page_outline(client: &LogseqClient, page_name: &str) -> Result<PageOutline, ToolError> {
-    let listing = listing_of(client, page_name).await?;
+    let listing = listing_of(client, page_name, None).await?;
     let view = View { listing: &listing, start: 0, first: true, stale: None, tips_enabled: false, format: None, token: None };
     let kept = MAX_OUTLINE_BLOCKS.min(view.total());
     Ok(view.outline(kept, view.cut_at(kept)))

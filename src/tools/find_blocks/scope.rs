@@ -11,6 +11,7 @@
 use crate::edn::PageId;
 use crate::errors::{InvalidParameter, MatchedBy, ToolError};
 use crate::js;
+use crate::memory::Namespace;
 use crate::meta::ResultWarning;
 use crate::resolve::alias::{AliasSet, alias_set_warnings, resolve_alias_sets};
 use crate::resolve::{ResolvedPage, require_page};
@@ -116,14 +117,21 @@ fn key_of(name: &str) -> String {
 ///
 /// API calls: one per distinct name, then one for all the alias groups, or none of those when no page has an alias
 /// link.
-pub async fn resolve_scope(client: &crate::client::LogseqClient, page: Option<&str>, links_to: &[String]) -> Result<Scope, ToolError> {
+///
+/// `memory` is the memory tools' namespace, `None` when they are off: see [`require_page`].
+pub async fn resolve_scope(
+    client: &crate::client::LogseqClient,
+    page: Option<&str>,
+    links_to: &[String],
+    memory: Option<&Namespace>,
+) -> Result<Scope, ToolError> {
     let asked: Vec<&str> = page.into_iter().chain(links_to.iter().map(String::as_str)).collect();
     // The distinct names, in the order they first appear
     let mut resolved: Vec<(String, ResolvedPage)> = Vec::new();
     for name in &asked {
         let key = key_of(name);
         if !resolved.iter().any(|(seen, _)| *seen == key) {
-            let found = require_page(client, name).await?;
+            let found = require_page(client, name, memory).await?;
             resolved.push((key, found));
         }
     }

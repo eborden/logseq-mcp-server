@@ -169,8 +169,8 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapsho
     call_with(client, tips_enabled, snapshots, None, arguments).await
 }
 
-/// [`call`] with the memory tools' namespace (`None` when they are off): `resolve_refs` follows no ref into a memory
-/// page the call does not name (ADR-0048).
+/// [`call`] with the memory tools' namespace (`None` when they are off): no short name or suggestion reaches a memory
+/// page, and `resolve_refs` follows no ref into one the call does not name (ADR-0048).
 pub async fn call_with(
     client: &LogseqClient,
     tips_enabled: bool,
@@ -194,7 +194,7 @@ pub async fn call_with(
     if detail == Detail::Outline {
         let format = (args.format == Some(PageFormat::Toon)).then_some(ListFormat::Toon);
         let stored = resume.as_ref().map_or_else(|| stored_arguments(&args, page_name), |resume| resume.cursor.args.clone());
-        return outline_result(client, Read { tips_enabled, snapshots, page: page_name, format, stored: &stored, resume: resume.as_ref() }).await;
+        return outline_result(client, Read { tips_enabled, snapshots, page: page_name, format, stored: &stored, resume: resume.as_ref(), memory }).await;
     }
     let full = detail == Detail::Full;
     // The text the call sends for a page, which the character budget measures (#507): the page, then its tips
@@ -278,8 +278,9 @@ pub async fn get_page(client: &LogseqClient, page_name: &str, include_children: 
     get_page_in(client, page_name, include_children, resolve_refs, None).await
 }
 
-/// [`get_page`] with the memory tools' namespace, `None` when they are off (ADR-0048): `resolve_refs` follows a ref into
-/// no memory page but the one named.
+/// [`get_page`] with the memory tools' namespace, `None` when they are off (ADR-0048). The page named is read, memory or
+/// not; a namespace leaf or a suggestion never reaches a memory page; and `resolve_refs` follows a ref into no other
+/// memory page.
 pub async fn get_page_in(
     client: &LogseqClient,
     page_name: &str,
@@ -294,7 +295,7 @@ pub async fn get_page_in(
     let mut lookup_name = lookup.to_owned();
     let mut from = None;
     if direct.as_ref().is_none_or(|page| page.get("file").is_none_or(Value::is_null)) {
-        let resolved = require_page(client, page_name).await?;
+        let resolved = require_page(client, page_name, memory).await?;
         lookup_name = resolved.lookup_name.clone();
         from = resolved_from(page_name, &resolved);
         // An exact match is the page already fetched; anything else needs its own fetch
