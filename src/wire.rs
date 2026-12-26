@@ -254,12 +254,12 @@ impl<'de> Visitor<'de> for ObjectVisitor {
 /// Nothing here fails on a value, whatever it holds: a kind of value no property filter can match is
 /// [`PropertyValue::Other`], and a key never appears in an error (ADR-0004).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct Properties(pub(crate) Vec<(String, PropertyValue)>);
+pub struct Properties(pub(crate) Vec<(String, PropertyValue)>);
 
 /// What a property holds, in the kinds the property filter tells apart (the kinds LogSeq's `:block/properties`
 /// holds: a scalar, or a set).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum PropertyValue {
+pub enum PropertyValue {
     Text(String),
     Number(f64),
     Flag(bool),

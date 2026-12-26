@@ -30,6 +30,7 @@ pub mod js;
 pub mod markdown;
 pub mod markdown_context;
 pub mod mcp_error;
+pub mod memory;
 pub mod meta;
 pub mod order;
 pub mod paging;
