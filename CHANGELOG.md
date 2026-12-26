@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Markdown output and the `logseq://page/{name}` resource now say near the top when a result is partial or has a warning (#380). One line, `(this result is partial or qualified: see the end for details)`, follows the title and any resolved-from note when the result has a warning or `hasMore: true`, or when the resource cut the page at its 50,000-character limit. The footer and the cut notice are unchanged, and a complete result is as before. The line counts against the 30,000-character budget and the resource's limit, so a result at a limit may hold a little less. JSON and TOON output, the tool list and the LogSeq calls are unchanged. Recorded Markdown results changed.
 
+### Fixed
+
+- Markdown output and the `logseq://page/{name}` resource now say `(this page has no blocks)` only when LogSeq answered with no blocks (#908). Before, a page with blocks could be called empty: on the later pages of a `logseq_explore_context` cursor read, with `max_blocks: 0`, past the end of a shortened `logseq_get_page` read, or for a page whose one block holds its properties. A page whose blocks LogSeq did not answer was called empty too. Those results now say nothing about blocks, and their warnings are as before. JSON and TOON output, the tool list and the LogSeq calls are unchanged. Recorded Markdown results changed.
+
 ## [2.6.1] - 2026-12-26
 
 A fix release, with no tool-contract change: `tools/list` and the recorded tool results are as in 2.6.0. The recorded result of the `logseq://guide` resource changed, in text only.
