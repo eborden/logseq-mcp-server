@@ -104,6 +104,23 @@ When the ranking can't be made, `query` is searched as the exact phrase, as `tex
 
 A LogSeq that is down is still an error, as for every tool. The embedder and the index are an optional cache, so their failure falls back and is said.
 
+## Memory tools (opt-in, not available yet)
+
+A `memory` section will turn on tools that keep the model's memories as LogSeq pages ([ADR-0046](adr/0046-write-only-through-memory-tools.md), [ADR-0047](adr/0047-memory-tool-kind.md)). **The tools arrive in later releases.** The server reads and checks the section now, and it changes nothing else: no tool is added or listed, and nothing is written to the graph.
+
+```json
+{
+  "authToken": "your-token-here",
+  "memory": { "namespace": "agent/memories" }
+}
+```
+
+| Setting | Default | What it does |
+|---|---|---|
+| `memory.namespace` | `agent/memories` (`"memory": {}` uses it) | The namespace memory pages will live in: page names separated by `/`, each made of lowercase letters and digits joined by single `-` or `_`, at most 8 names and 64 characters in all. No leading or trailing `/`, no capitals, spaces, dots, `#` or `[[ ]]` |
+
+A section that is present must be valid, or the server stops at startup with a configuration error that names the field (`memory` or `memory.namespace`), never its value. So a config file that already has a `memory` key that is not such a section (`null`, `true` or a string included) now stops the server: remove the key or make it a valid section. Unknown keys inside the section are ignored.
+
 ## Environment variables
 
 - `LOGSEQ_MCP_CONFIG`: an absolute path to load the config from instead of `~/.logseq-mcp/config.json`. A relative path, or one that is not valid UTF-8, stops the server at startup with a configuration error. The integration tests use it to run against a per-worktree LogSeq instance (`tests/integration/setup.md`).
