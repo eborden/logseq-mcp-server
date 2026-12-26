@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::memory::MemoryConfig;
 use crate::semantic::config::SemanticConfig;
 
 /// The API URL when the file sets none (or an empty one).
@@ -51,6 +52,8 @@ pub struct Config {
     pub tips: Option<bool>,
     /// Opt-in semantic search (#781): `None` when the file has no `semantic` section, which is off.
     pub semantic: Option<SemanticConfig>,
+    /// Opt-in memory tools (#905): `None` when the file has no `memory` section, which is off.
+    pub memory: Option<MemoryConfig>,
 }
 
 /// Never prints the token (ADR-0003), so a `{:?}` in a log line is safe.
@@ -62,6 +65,7 @@ impl fmt::Debug for Config {
             .field("timeout_ms", &self.timeout_ms)
             .field("tips", &self.tips)
             .field("semantic", &self.semantic)
+            .field("memory", &self.memory)
             .finish()
     }
 }
@@ -153,8 +157,10 @@ pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
 
     // 3. The optional `semantic` section, checked after every older field so a file without it fails exactly as before.
     let semantic = SemanticConfig::parse_section(object.get("semantic"))?;
+    // 4. The optional `memory` section, last for the same reason.
+    let memory = MemoryConfig::parse_section(object.get("memory"))?;
 
-    Ok(Config { api_url, auth_token, timeout_ms, tips, semantic })
+    Ok(Config { api_url, auth_token, timeout_ms, tips, semantic, memory })
 }
 
 /// An `apiUrl` as the base the client appends `/api` to: an absolute `http` or `https` URL with a host,
@@ -201,6 +207,7 @@ fn json_error_detail(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::Namespace;
 
     const TOKEN: &str = "s3cret-token-value";
 
@@ -225,8 +232,76 @@ mod tests {
                 timeout_ms: Some(1500),
                 tips: Some(false),
                 semantic: None,
+                memory: None,
             }
         );
+    }
+
+    fn memory_of(section: &str) -> Result<Option<MemoryConfig>, (String, String)> {
+        match parse_config(&format!(r#"{{"authToken":"x","memory":{section}}}"#)) {
+            Ok(config) => Ok(config.memory),
+            Err(ConfigError::Validation { field, problem }) => Err((field, problem)),
+            other => panic!("memory {section}: expected a config or a validation error, got {other:?}"),
+        }
+    }
+
+    fn memory_in(namespace: &str) -> Result<Option<MemoryConfig>, (String, String)> {
+        Ok(Some(MemoryConfig { namespace: Namespace::parse(namespace).unwrap() }))
+    }
+
+    #[test]
+    fn a_file_with_no_memory_section_has_memory_off() {
+        assert_eq!(parse_config(r#"{"authToken":"x"}"#).unwrap().memory, None);
+    }
+
+    #[test]
+    fn a_memory_section_turns_memory_on_with_the_default_or_its_own_namespace() {
+        assert_eq!(memory_of("{}"), memory_in("agent/memories"));
+        assert_eq!(memory_of(r#"{"other":1}"#), memory_in("agent/memories"));
+        assert_eq!(memory_of(r#"{"namespace":"notes/claude"}"#), memory_in("notes/claude"));
+    }
+
+    #[test]
+    fn a_wrong_memory_section_stops_the_load_naming_the_field() {
+        let error = |field: &str, problem: &str| Err((field.to_owned(), problem.to_owned()));
+        for section in ["null", "true", "false", r#""agent/memories""#, "[]", "1"] {
+            assert_eq!(memory_of(section), error("memory", "must be an object"), "{section}");
+        }
+        for namespace in ["null", "1", "true", "[]", "{}"] {
+            assert_eq!(memory_of(&format!(r#"{{"namespace":{namespace}}}"#)), error("memory.namespace", NOT_A_STRING), "{namespace}");
+        }
+        for namespace in ["", " ", "/agent", "agent/", "a//b", "..", "Agent", "[[agent]]", "#agent", "agent memories"] {
+            assert_eq!(
+                memory_of(&format!(r#"{{"namespace":"{namespace}"}}"#)),
+                error(
+                    "memory.namespace",
+                    "must be page names separated by /, each lowercase letters and digits joined by single - or _, at most 8 names and 64 characters in all"
+                ),
+                "{namespace:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_memory_error_never_shows_the_value() {
+        let error = parse_config(&format!(r#"{{"authToken":"x","memory":{{"namespace":"Secret Name {TOKEN}"}}}}"#)).unwrap_err();
+        let message = error.to_string();
+        assert!(message.starts_with("Configuration validation failed: memory.namespace must be"), "{message}");
+        assert!(!message.contains(TOKEN) && !message.contains("Secret"), "{message}");
+    }
+
+    #[test]
+    fn the_memory_section_is_checked_after_every_older_field() {
+        assert_eq!(validation(r#"{"authToken":"x","memory":1,"semantic":1}"#).0, "semantic");
+        assert_eq!(validation(r#"{"authToken":"x","memory":1,"tips":1}"#).0, "tips");
+    }
+
+    #[test]
+    fn debug_output_redacts_the_namespace() {
+        // a namespace can be the name of a user's own page, which is never logged (ADR-0004)
+        let config = parse_config(r#"{"authToken":"x","memory":{"namespace":"project-atlas"}}"#).unwrap();
+        let debug = format!("{config:?}");
+        assert!(debug.contains("MemoryConfig") && !debug.contains("project-atlas"), "{debug}");
     }
 
     #[test]

@@ -409,6 +409,7 @@ async fn a_logseq_error_on_a_miss_is_an_error_and_not_an_empty_page() {
         timeout_ms: Some(2000),
         tips: None,
         semantic: None,
+        memory: None,
     });
     let args = json!({"cursor": outline_token(&|_| {})});
     let error = get_page::call(&dead, true, &snapshots(), arguments(args)).await.unwrap_err();
