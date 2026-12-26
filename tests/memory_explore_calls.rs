@@ -819,6 +819,69 @@ async fn timeline_caps_and_the_cursor_count_only_the_blocks_that_are_left() {
     assert_eq!(memory_queries(&logseq).len(), 1, "a later page is read from the snapshot");
 }
 
+// ---- an ordinary page with aliases ----
+
+/// `Project Zephyr` is the user's page and goes by `zephyr` too, so its links are read by the queries over the alias
+/// group, not the ones for a single page. A memory block links it under each name, and `Quasar` is linked by one of
+/// those alone.
+const ALIASED_PAGES: &[Page] = &[
+    page(2, "Alice"),
+    page(3, "Bob"),
+    page(5, "Quasar"),
+    Page { alias: &[17], ..page(6, "Project Zephyr") },
+    memory(10, "agent/memories/terse-prs"),
+    Page { alias: &[6], written: false, ..page(17, "zephyr") },
+];
+
+const ALIASED_BLOCKS: &[Block] = &[
+    block(301, 2, &[6, 3]),
+    block(302, 10, &[6, 5]),
+    block(303, 10, &[17]),
+    block(304, 3, &[17]),
+    block(305, 6, &[10]),
+];
+
+const ALIASED: Graph = Graph { pages: ALIASED_PAGES, blocks: ALIASED_BLOCKS };
+
+/// One call about `Project Zephyr` with the memory tools off and on, each on a fresh server, and what each asked.
+async fn off_and_on_aliased(tool: Tool) -> [(Value, MockLogseq); 2] {
+    let namespace = Namespace::default();
+    let run = |memory| async move {
+        let logseq = logseq_of(ALIASED).await;
+        let body = call(tool, &logseq, &snapshots(), memory, json!({"page": "Project Zephyr"})).await.unwrap();
+        (body, logseq)
+    };
+    [run(None).await, run(Some(&namespace)).await]
+}
+
+#[tokio::test]
+async fn context_of_a_page_with_aliases_leaves_memory_blocks_out_of_its_references_and_totals() {
+    let [(before, without), (after, with)] = off_and_on_aliased(Tool::Context).await;
+
+    assert_eq!(after["resolvedAliases"], json!(["Project Zephyr", "zephyr"]));
+    assert!(!methods(&with).contains(&LINKED.to_owned()), "the references of an alias group are a query");
+    assert_eq!(reference_blocks(&before), [302, 303, 301, 304]);
+    assert_eq!(reference_blocks(&after), [301, 304]);
+    assert_eq!(related(&after), [2, 3]);
+    assert_eq!(before["totals"], json!({"blocks": 1, "relatedPages": 3, "references": 4}));
+    assert_eq!(after["totals"], json!({"blocks": 1, "relatedPages": 2, "references": 2}));
+    assert_eq!(after["directBlocks"], before["directBlocks"]);
+    one_call_more(&with, &without);
+}
+
+#[tokio::test]
+async fn timeline_of_a_page_with_aliases_leaves_memory_blocks_out_of_its_mentions_counts_and_concepts() {
+    let [(before, without), (after, with)] = off_and_on_aliased(Tool::Timeline).await;
+
+    assert_eq!(after["resolvedAliases"], json!(["Project Zephyr", "zephyr"]));
+    assert_eq!(days(&before), [(None, vec![305, 301, 302, 303, 304])]);
+    assert_eq!(days(&after), [(None, vec![305, 301, 304])]);
+    assert_eq!((before["summary"]["totalBlocks"].as_i64(), after["summary"]["totalBlocks"].as_i64()), (Some(5), Some(3)));
+    assert_eq!(concepts(&before), named(&[("Bob", 1), ("Quasar", 1)]));
+    assert_eq!(concepts(&after), named(&[("Bob", 1)]));
+    one_call_more(&with, &without);
+}
+
 // ---- errors and the namespace ----
 
 #[tokio::test]
