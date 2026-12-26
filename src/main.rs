@@ -50,6 +50,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let tips_enabled = env.tips.tips_enabled(config.tips);
 
     let mut server = LogseqServer::new(LogseqClient::new(&config), tips_enabled).with_clock(env.clock).with_file_dirs(&env.file_dirs);
+    // Opt-in (ADR-0047): with no `memory` section no memory tool is listed or answers.
+    if let Some(memory) = config.memory.clone() {
+        server = server.with_memory(memory);
+    }
     // Opt-in (#781): with no `semantic` section there is no status, no task, no file and no call.
     let semantic = config.semantic.clone().map(|section| (section, Arc::new(StatusCell::new())));
     if let Some((section, status)) = &semantic {

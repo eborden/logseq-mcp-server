@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, GetPromptRequestParams, GetPromptResponse, Implementation,
-    CacheScope, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig,
+    CacheScope, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
@@ -17,6 +17,7 @@ use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::env::FileDirs;
 use crate::instructions::SERVER_INSTRUCTIONS;
+use crate::memory::MemoryConfig;
 use crate::prompts;
 use crate::resources;
 use crate::semantic::search::SemanticSearch;
@@ -26,7 +27,8 @@ use crate::tools;
 use crate::tools::check_links::FileTextReader;
 
 /// How long a client may keep the lists the process never changes (`tools/list`, `prompts/list`, `resources/list`):
-/// an hour. They are fixed at build time, so only a restart changes them (SEP-2549, #589).
+/// an hour. They are fixed when the server starts (the build, and whether the config turns the memory tools on), so only
+/// a restart changes them (SEP-2549, #589).
 pub const STATIC_LIST_TTL_MS: u64 = 3_600_000;
 /// The static lists hold no graph data, so any client or intermediary may share them.
 pub const STATIC_LIST_CACHE_SCOPE: CacheScope = CacheScope::Public;
@@ -65,6 +67,8 @@ pub struct LogseqServer {
     /// Semantic search (#789), when it is configured: the status of the background reconciler (#788) and the means to embed a query.
     /// `None` means the config has no `semantic` section, and `query` on `find_blocks` searches literally and says so.
     semantic: Option<Arc<SemanticSearch>>,
+    /// The memory tools (ADR-0047), when the config has a `memory` section. `None` lists none and refuses their names.
+    memory: Option<MemoryConfig>,
 }
 
 impl LogseqServer {
@@ -73,7 +77,7 @@ impl LogseqServer {
         // server must not hand out a key a client still holds
         let started = Clock::System.now_ms().max(0) as u64;
         let files = FileTextReader::new(Vec::new(), client.timeout());
-        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files, semantic: None }
+        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files, semantic: None, memory: None }
     }
 
     /// The same server reading files from the directories `LOGSEQ_MCP_FILE_DIRS` names, besides the temp and graph
@@ -89,6 +93,21 @@ impl LogseqServer {
         self
     }
 
+    /// The same server with the memory tools, which list and answer only when this is set.
+    pub fn with_memory(mut self, memory: MemoryConfig) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
+    /// The tools this server has, as `tools/list` shows them.
+    fn tools(&self) -> Vec<Tool> {
+        let mut tools = tools::list();
+        if self.memory.is_some() {
+            tools.extend(tools::memory_list());
+        }
+        tools
+    }
+
     /// Semantic search: `None` when it is not configured.
     pub fn semantic(&self) -> Option<&Arc<SemanticSearch>> {
         self.semantic.as_ref()
@@ -101,7 +120,7 @@ impl LogseqServer {
     }
 
     async fn dispatch(&self, request: CallToolRequestParams) -> CallToolResult {
-        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, &self.files, self.semantic.as_deref(), request.arguments).await {
+        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, &self.files, self.semantic.as_deref(), self.memory.as_ref(), request.arguments).await {
             Some(outcome) => into_result(outcome),
             None => error_result(&format!("Unknown tool: {}", request.name)),
         }
@@ -120,7 +139,7 @@ impl ServerHandler for LogseqServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let result = ListToolsResult::with_all_items(tools::list());
+        let result = ListToolsResult::with_all_items(self.tools());
         Ok(if carries_cache_hints(&context) {
             result.with_ttl_ms(STATIC_LIST_TTL_MS).with_cache_scope(STATIC_LIST_CACHE_SCOPE)
         } else {
