@@ -1,13 +1,15 @@
-//! Which pages are memories, for the reads that leave them out when the memory tools are on (ADR-0047 point 8): the
-//! `find` and `explore` tools, and the semantic index and `query` (#918). A memory page is under the configured
+//! Which pages are memories, for the reads that leave them out when the memory tools are on (ADR-0047 point 8, and
+//! ADR-0048 for name resolution, suggestions, `logseq_check_links` and `resolve_refs`): the `find` and `explore` tools,
+//! and the semantic index and `query` (#918). A memory page is under the configured
 //! namespace **and** marked (ADR-0046 point 3). Any other page, the namespace page itself and an unmarked page under it
 //! included, is not, and is read as usual.
 //!
-//! One rule, two ways in: [`is_memory_page`] for a page already read with its name and properties (no call), and
-//! [`memory_page_ids`] for a read that holds only page ids (1 call, whatever the number of memories). A caller still
+//! One rule, two ways in: [`is_memory_page`] (or [`is_marked_memory`]) for a page already read with its name and
+//! properties (no call), and [`memory_page_ids`] for a read that holds only page ids (1 call, whatever the number of
+//! memories). [`hidden_name_ids`] takes a list of every page and adds the names only memory pages go by. A caller still
 //! reads the page its own call names: that is the caller's to say, not this module's ([`hidden_page_ids`] takes it).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -28,7 +30,51 @@ fn below(namespace: &Namespace) -> String {
 
 /// Whether the page with this `:block/name` and these properties is a memory of `namespace`.
 pub fn is_memory_page(namespace: &Namespace, name: &str, properties: Option<&Properties>) -> bool {
-    name.starts_with(&below(namespace)) && is_memory(properties)
+    is_marked_memory(namespace, name, is_memory(properties))
+}
+
+/// [`is_memory_page`] for a page whose properties are already judged: `marked` says it carries the marker.
+pub fn is_marked_memory(namespace: &Namespace, name: &str, marked: bool) -> bool {
+    marked && name.starts_with(&below(namespace))
+}
+
+/// A page of a list of every page, as [`hidden_name_ids`] reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct ListedName<'a> {
+    pub id: i64,
+    /// The page is backed by a file. One that is not is a name other pages declare, or only link.
+    pub written: bool,
+    /// The page is a memory page ([`is_memory_page`])
+    pub memory: bool,
+    /// The ids in its `alias`
+    pub alias_ids: &'a [i64],
+}
+
+/// The ids of the pages of a full list that a listing or a suggestion leaves out: the memory pages, and the names only
+/// they go by. A page with no file goes with its declarers, the pages with a file it has an alias link with (in either
+/// direction): it is left out when they are all memory pages, and kept when one of them is not, since it is that page's
+/// name too.
+pub fn hidden_name_ids(pages: &[ListedName<'_>]) -> HashSet<i64> {
+    let by_id: HashMap<i64, ListedName<'_>> = pages.iter().map(|page| (page.id, *page)).collect();
+    // for each page with no file, whether each page that declares it is a memory page
+    let mut declarers: HashMap<i64, Vec<bool>> = HashMap::new();
+    for page in pages {
+        for other in page.alias_ids.iter().filter_map(|id| by_id.get(id)) {
+            for (name, declarer) in [(page, other), (other, page)] {
+                if !name.written && declarer.written {
+                    declarers.entry(name.id).or_default().push(declarer.memory);
+                }
+            }
+        }
+    }
+    pages
+        .iter()
+        .filter(|page| match declarers.get(&page.id) {
+            Some(declarers) if !page.written => declarers.iter().all(|&memory| memory),
+            _ => page.memory,
+        })
+        .map(|page| page.id)
+        .collect()
 }
 
 /// Every page under `namespace`, with its properties and the pages its alias links lead to, two links deep: an alias
@@ -180,6 +226,27 @@ mod tests {
         let custom = Namespace::parse("notes/claude").unwrap();
         assert!(is_memory_page(&custom, "notes/claude/a", Some(&marked)));
         assert!(!is_memory_page(&custom, "agent/memories/a", Some(&marked)));
+    }
+
+    #[test]
+    fn a_name_is_hidden_with_its_memory_pages_and_kept_when_another_page_declares_it() {
+        let page = |id, written, memory, alias_ids| ListedName { id, written, memory, alias_ids };
+        let pages = [
+            page(1, true, true, &[10, 11, 12][..]),
+            page(2, true, true, &[12]),
+            page(3, true, false, &[11]),
+            // 10 a memory's alone, 11 with an ordinary page, 12 both memory pages'
+            page(10, false, false, &[1]),
+            page(11, false, false, &[1, 3]),
+            page(12, false, false, &[1, 2, 13]),
+            // 13 links only other names, 14 is linked from the memory's side only
+            page(13, false, false, &[12]),
+            page(14, false, false, &[]),
+            page(4, true, true, &[14]),
+            // a page with a file is its own page, whatever links it
+            page(5, true, false, &[1]),
+        ];
+        assert_eq!(hidden_name_ids(&pages), HashSet::from([1, 2, 4, 10, 12, 14]));
     }
 
     #[test]
