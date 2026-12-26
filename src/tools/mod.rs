@@ -85,7 +85,8 @@ pub fn list() -> Vec<Tool> {
 }
 
 /// Run the tool called `name`, or `None` when there is none. A memory tool is none unless `memory` is configured, and
-/// with it the `find` and `explore` tools leave memory pages out (ADR-0047 point 8).
+/// with it the `find` and `explore` tools leave memory pages out (ADR-0047 point 8) and `resolve_refs` follows no ref
+/// into a memory page the call does not name (ADR-0048).
 pub async fn call(
     name: &str,
     client: &LogseqClient,
@@ -108,10 +109,10 @@ pub async fn call(
             Some(find_blocks::call_with(client, tips_enabled, clock, snapshots, semantic, namespace, arguments).await)
         }
         find_pages::NAME => Some(find_pages::call_with(client, tips_enabled, snapshots, memory.map(|memory| &memory.namespace), arguments).await),
-        get_block::NAME => Some(get_block::call(client, tips_enabled, snapshots, arguments).await),
+        get_block::NAME => Some(get_block::call_with(client, tips_enabled, snapshots, memory.map(|m| &m.namespace), arguments).await),
         get_current::NAME => Some(get_current::call(client, tips_enabled, arguments).await),
         get_graph::NAME => Some(get_graph::call(client, tips_enabled, arguments).await),
-        get_page::NAME => Some(get_page::call(client, tips_enabled, snapshots, arguments).await),
+        get_page::NAME => Some(get_page::call_with(client, tips_enabled, snapshots, memory.map(|m| &m.namespace), arguments).await),
         _ => {
             let namespace = &memory?.namespace;
             let tool = MEMORY_TOOLS.iter().find(|tool| tool.name == name)?;

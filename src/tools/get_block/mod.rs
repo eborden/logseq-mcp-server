@@ -40,7 +40,9 @@ use crate::markdown::{FooterMeta, render_block, with_footer};
 use crate::output_format::OutputFormat;
 use crate::paging::refuse_with_cursor;
 use crate::params::{ParamAliases, resolve_param_aliases};
-use crate::resolve_refs::{resolve_block_refs, with_meta};
+use crate::resolve_refs::{MemoryRefs, resolve_block_refs, with_meta};
+use crate::entity::id_of;
+use crate::memory::Namespace;
 use crate::snapshots::Snapshots;
 use crate::tool::{CursorSchema, input_schema, read_only_annotations, success_result};
 use crate::tree_paging::{Resume, Root, Spec, Tree, read};
@@ -124,7 +126,19 @@ fn needs_uuid() -> ToolError {
 /// A call with a `cursor` takes no other argument (they are in the token, ADR-0038), and is refused as such on the
 /// arguments after the alias is folded, so `{ cursor, block_uuid }` is not a cursor alone (BR-0008). It reads the next
 /// page of a block with its children. A call with neither `uuid` nor `cursor` is refused here, not by the schema.
-pub async fn call(client: &LogseqClient, _tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, tips_enabled, snapshots, None, arguments).await
+}
+
+/// [`call`] with the memory tools' namespace (`None` when they are off): `resolve_refs` follows a ref into no memory
+/// page but the one the block sits on (ADR-0048). The block named is read, memory or not.
+pub async fn call_with(
+    client: &LogseqClient,
+    _tips_enabled: bool,
+    snapshots: &Snapshots,
+    memory: Option<&Namespace>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let arguments = resolve_param_aliases(ALIASES, arguments)?;
     let asked = parse_args::<Args>(arguments.as_ref())?;
     let (args, resume) = match asked.cursor.clone() {
@@ -143,12 +157,12 @@ pub async fn call(client: &LogseqClient, _tips_enabled: bool, snapshots: &Snapsh
     let text = |block: &Value| if markdown { with_footer(render_block(block), &FooterMeta::of_result(block, &[])) } else { block.to_string() };
     // Without `include_children` the children are unfetched `["uuid", "<id>"]` tuples, and the result is one block
     if !args.include_children {
-        let block = get_block(client, uuid, false, args.resolve_refs).await?;
+        let block = get_block_in(client, uuid, false, args.resolve_refs, memory).await?;
         return Ok(success_result(vec![ContentBlock::text(text(&block))]));
     }
     let stored = resume.as_ref().map_or_else(|| stored_arguments(&args, uuid), |resume| resume.cursor.args.clone());
     let spec = Spec { tool: NAME, root: Root::Block, markdown };
-    let build = || async { Ok::<_, ToolError>(Tree::new(Root::Block, get_block(client, uuid, true, args.resolve_refs).await?)) };
+    let build = || async { Ok::<_, ToolError>(Tree::new(Root::Block, get_block_in(client, uuid, true, args.resolve_refs, memory).await?)) };
     let texts = |block: &Value| vec![text(block)];
     let sent = read(snapshots, resume.as_ref(), &stored, &spec, Instant::now(), build, &texts).await?;
     Ok(success_result(sent.into_iter().map(ContentBlock::text).collect()))
@@ -169,6 +183,17 @@ fn not_found(uuid: &str) -> ToolError {
 ///
 /// Fails with a "Block not found" error when LogSeq answers `null`.
 pub async fn get_block(client: &LogseqClient, uuid: &str, include_children: bool, resolve_refs: bool) -> Result<Value, ToolError> {
+    get_block_in(client, uuid, include_children, resolve_refs, None).await
+}
+
+/// [`get_block`] with the memory tools' namespace, `None` when they are off (ADR-0048).
+pub async fn get_block_in(
+    client: &LogseqClient,
+    uuid: &str,
+    include_children: bool,
+    resolve_refs: bool,
+    memory: Option<&Namespace>,
+) -> Result<Value, ToolError> {
     let mut call_args = vec![Value::from(uuid)];
     if include_children {
         call_args.push(serde_json::json!({ "includeChildren": true }));
@@ -179,7 +204,10 @@ pub async fn get_block(client: &LogseqClient, uuid: &str, include_children: bool
     if !resolve_refs {
         return Ok(block);
     }
-    let resolved = resolve_block_refs(client, std::slice::from_ref(&block)).await?;
+    // the block's own page: the call names the block, so its page is read
+    let named: Vec<i64> = block.get("page").and_then(|page| id_of(Some(page))).into_iter().collect();
+    let memory = memory.map(|namespace| MemoryRefs { namespace, named: &named });
+    let resolved = resolve_block_refs(client, std::slice::from_ref(&block), memory).await?;
     let annotated = resolved.blocks.into_iter().next().expect("one block in, one block out");
     // `{ ...blocks[0], ...buildResultMeta(warnings) }`: a block is an object, and anything else spreads to nothing
     let fields = match annotated {

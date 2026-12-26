@@ -61,7 +61,7 @@ use crate::memory::Namespace;
 use crate::meta::ResultWarning;
 use crate::paging::{Cut, PagedCut, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::period::{Period, Selection, resolve_period};
-use crate::resolve_refs::resolve_block_refs;
+use crate::resolve_refs::{MemoryRefs, resolve_block_refs};
 use crate::slim::{DEFAULT_SLIM_RESULTS, to_slim_block};
 use crate::snapshots::{Snapshots, resident_weight};
 use crate::snippet::{first_chars, first_non_blank_line};
@@ -292,6 +292,9 @@ struct Found {
     /// The ids of the pages the roll-up leaves out: the page asked about and its aliases (every mention links them), and
     /// the memory pages
     not_concepts: HashSet<i64>,
+    /// The ids of the pages the call names (the page's alias group, none for a period alone): `resolve_refs` follows a
+    /// ref into no other memory page (ADR-0048)
+    named: Vec<i64>,
 }
 
 /// The first non-blank line of a block, trimmed and shortened, as the page outline
@@ -446,6 +449,8 @@ struct Timeline {
     summary: Value,
     /// `summary.topConcepts[0].name`
     top_concept: Option<String>,
+    /// The ids of the pages the call names, as [`Found::named`] has them
+    named: Vec<i64>,
 }
 
 impl Timeline {
@@ -502,7 +507,7 @@ async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period
         (None, Some(period)) => journals::fetch(client, period, newest_first, memory.filter(|_| args.top_concepts_limit > 0)).await?,
         (None, None) => unreachable!("a call with neither a page nor a period was refused before"),
     };
-    let Found { entries, mut refs_by_block, warnings, answered, span, not_concepts } = found;
+    let Found { entries, mut refs_by_block, warnings, answered, span, not_concepts, named } = found;
 
     // The days the result covers: the period, or for a page with no period the span of its dated blocks
     let range = period.map(|Period { start, end }| (start, end)).or(span);
@@ -526,7 +531,7 @@ async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period
     };
     let top_concept = top.first().map(|concept| concept.name.clone());
     let keys = keys_of(&entries, args.include_content);
-    Ok(Timeline { entries, keys, warnings, answered, date_range, summary: Value::Object(summary), top_concept })
+    Ok(Timeline { entries, keys, warnings, answered, date_range, summary: Value::Object(summary), top_concept, named })
 }
 
 /// One page of the timeline: the list from the snapshot a cursor names (no LogSeq call to read the list) or from [`read_timeline`], where
@@ -586,7 +591,8 @@ async fn read_page(
     let mut resolved_warnings: Vec<ResultWarning> = Vec::new();
     if nested && args.resolve_refs {
         let roots: Vec<Value> = page_entries.iter().flat_map(|entry| entry.blocks.iter().cloned()).collect();
-        let resolved = resolve_block_refs(client, &roots).await?;
+        let memory = memory.map(|namespace| MemoryRefs { namespace, named: &timeline.named });
+        let resolved = resolve_block_refs(client, &roots, memory).await?;
         let mut offset = 0;
         for entry in &mut page_entries {
             let len = entry.blocks.len();
@@ -857,6 +863,7 @@ mod tests {
             entries: Vec::new(),
             keys: Vec::new(),
             warnings: Vec::new(),
+            named: Vec::new(),
             answered,
             date_range: with_range.then(|| json!({"start": 20250101, "end": 20250131})),
             summary: json!({"totalDays": 1, "totalBlocks": 1}),

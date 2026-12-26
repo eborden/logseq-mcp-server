@@ -13,6 +13,10 @@
 //! Depth: a ref in the returned block is level 1, a ref inside its target level 2, and so on.
 //! Refs deeper than `max_depth` are left as written (`depth_limit`).
 //!
+//! Memory pages (ADR-0048): with the memory tools on, a target that sits on a memory page is not followed unless the
+//! call names that page. The ref or embed stays as written with status `memory`, and nothing of the target (its text,
+//! its page's name) is in the result. The same queries pull the properties that say so, at no further call.
+//!
 //! A `null` answer (BR-0011, #260): when LogSeq answers a level's query with `null`, its refs
 //! were never looked up. They stay as written with status `unavailable` (not `missing`, #272),
 //! and a `refs_unavailable` warning counts them. A real empty answer still means `missing`.
@@ -38,6 +42,8 @@ use crate::block_tree::order_siblings;
 use crate::client::LogseqClient;
 use crate::edn::{BlockUuid, PageName};
 use crate::errors::ToolError;
+use crate::memory::Namespace;
+use crate::memory_scope::is_marked_memory;
 use crate::meta::ResultWarning;
 use crate::tool::result_value;
 
@@ -62,6 +68,27 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options { max_depth: DEFAULT_REF_DEPTH, embed_limit: DEFAULT_EMBED_LIMIT }
+    }
+}
+
+/// What the memory tools keep a ref from showing (ADR-0048).
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryRefs<'a> {
+    /// The memory tools' namespace
+    pub namespace: &'a Namespace,
+    /// The ids of the pages the call names, whose blocks are shown, memory or not
+    pub named: &'a [i64],
+}
+
+impl MemoryRefs<'_> {
+    /// Whether `target` sits on, or is, a memory page the call does not name.
+    fn hides(&self, target: &RefTarget) -> bool {
+        // a block has a page; a page entity is its own
+        let (id, name, marked) = match &target.page {
+            Some(page) => (page.id, page.name.as_deref(), page.marked),
+            None => (Some(target.id), target.name.as_deref(), target.marked),
+        };
+        name.is_some_and(|name| is_marked_memory(self.namespace, name, marked)) && id.is_none_or(|id| !self.named.contains(&id))
     }
 }
 
@@ -100,6 +127,9 @@ struct RefStore {
     /// different thing: that is a `None` in `blocks`, or a page with no entity. These were never
     /// looked up.
     unavailable: HashSet<String>,
+    /// The uuid or `page:<name>` of every target on a memory page the call does not name (ADR-0048). Nothing of it is
+    /// kept.
+    memory: HashSet<String>,
 }
 
 /// Strings in the order they were first added (a set that keeps insertion order).
@@ -177,7 +207,15 @@ fn walk_descendants(root: &Row, children_of: &HashMap<i64, Vec<Row>>, levels: us
     members
 }
 
-fn ingest(store: &mut RefStore, rows: &[Row], block_uuids: &OrderedSet, descendant_uuids: &OrderedSet, page_names: &OrderedSet) {
+fn ingest(
+    store: &mut RefStore,
+    rows: &[Row],
+    block_uuids: &OrderedSet,
+    descendant_uuids: &OrderedSet,
+    page_names: &OrderedSet,
+    memory: Option<MemoryRefs<'_>>,
+) {
+    let hidden = |row: &Row| memory.is_some_and(|memory| memory.hides(row));
     let mut by_uuid: HashMap<String, Row> = HashMap::new();
     let mut children_of: HashMap<i64, Vec<Row>> = HashMap::new();
     for row in rows {
@@ -191,7 +229,11 @@ fn ingest(store: &mut RefStore, rows: &[Row], block_uuids: &OrderedSet, descenda
 
     // A placeholder counts as not found: its ref or embed is `missing`, not `ok` with empty text (#138)
     for uuid in &block_uuids.items {
-        let row = by_uuid.get(uuid).filter(|row| !is_placeholder(row)).cloned();
+        let mut row = by_uuid.get(uuid).filter(|row| !is_placeholder(row)).cloned();
+        if row.as_ref().is_some_and(&hidden) {
+            store.memory.insert(uuid.clone());
+            row = None;
+        }
         store.blocks.insert(uuid.clone(), row);
     }
 
@@ -204,6 +246,10 @@ fn ingest(store: &mut RefStore, rows: &[Row], block_uuids: &OrderedSet, descenda
 
     for name in &page_names.items {
         let entity = rows.iter().find(|row| row.name.as_deref().is_some_and(|row_name| row_name.to_lowercase() == *name)).cloned();
+        if entity.as_ref().is_some_and(&hidden) {
+            store.memory.insert(format!("page:{name}"));
+            continue;
+        }
         let top = entity.as_ref().map_or_else(Vec::new, |entity| sort_siblings(children_of.get(&entity.id).cloned().unwrap_or_default()));
         store.pages.insert(name.clone(), PageEmbed { entity, top });
     }
@@ -214,7 +260,12 @@ fn uuids_of(set: &OrderedSet) -> Result<Vec<BlockUuid>, ToolError> {
     set.items.iter().map(|uuid| BlockUuid::parse(uuid).map_err(ToolError::from)).collect()
 }
 
-async fn fetch_levels(client: &LogseqClient, root_texts: Vec<String>, options: Options) -> Result<RefStore, ToolError> {
+async fn fetch_levels(
+    client: &LogseqClient,
+    root_texts: Vec<String>,
+    options: Options,
+    memory: Option<MemoryRefs<'_>>,
+) -> Result<RefStore, ToolError> {
     let mut store = RefStore::default();
     let mut scanned: HashSet<String> = HashSet::new();
     let mut texts = root_texts;
@@ -265,14 +316,14 @@ async fn fetch_levels(client: &LogseqClient, root_texts: Vec<String>, options: O
         // A block embed's uuid is in `block_uuids` as well, so `descendant_uuids` needs no test of its own
         if !block_uuids.is_empty() || !page_names.is_empty() {
             let pages: Vec<PageName> = page_names.items.iter().map(|name| PageName::new(name)).collect();
-            let query = ref_targets(&uuids_of(&block_uuids)?, &uuids_of(&descendant_uuids)?, &pages);
+            let query = ref_targets(&uuids_of(&block_uuids)?, &uuids_of(&descendant_uuids)?, &pages, memory.is_some());
             let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
             match target_rows(&answer)? {
                 // `null` is not `[]` (BR-0011, #260): the targets were not looked up, so none of them is "missing"
                 None => store.unavailable.extend(asked.iter().map(Token::identity)),
                 Some(rows) => {
                     let rows: Vec<Row> = rows.into_iter().flatten().map(Arc::new).collect();
-                    ingest(&mut store, &rows, &block_uuids, &descendant_uuids, &page_names);
+                    ingest(&mut store, &rows, &block_uuids, &descendant_uuids, &page_names, memory);
                 }
             }
         }
@@ -397,6 +448,11 @@ impl<'a> Renderer<'a> {
             if !is_page {
                 sink[entry].page = page_name_of(store.blocks.get(&token.key).and_then(|row| row.as_deref()));
             }
+            return token.raw.clone();
+        }
+        if store.memory.contains(&path_key) {
+            // Checked before depth for the reason `unavailable` is: it was looked up, and nothing of it is shown
+            sink[entry].status = "memory";
             return token.raw.clone();
         }
         if store.unavailable.contains(&token.identity()) {
@@ -540,12 +596,19 @@ fn collect_contents(blocks: &[Value], into: &mut Vec<String>) {
 ///
 /// Infrastructure errors (connection, timeout, auth) and answers this server can't read
 /// propagate: unresolved blocks are never returned as if nothing had gone wrong (BR-0003).
-pub async fn resolve_block_refs(client: &LogseqClient, roots: &[Value]) -> Result<Resolved, ToolError> {
-    resolve_block_refs_with(client, roots, Options::default()).await
+///
+/// `memory` is what the memory tools keep a ref from showing, `None` when they are off (ADR-0048): see [`MemoryRefs`].
+pub async fn resolve_block_refs(client: &LogseqClient, roots: &[Value], memory: Option<MemoryRefs<'_>>) -> Result<Resolved, ToolError> {
+    resolve_block_refs_with(client, roots, Options::default(), memory).await
 }
 
 /// [`resolve_block_refs`] under other caps.
-pub async fn resolve_block_refs_with(client: &LogseqClient, roots: &[Value], options: Options) -> Result<Resolved, ToolError> {
+pub async fn resolve_block_refs_with(
+    client: &LogseqClient,
+    roots: &[Value],
+    options: Options,
+    memory: Option<MemoryRefs<'_>>,
+) -> Result<Resolved, ToolError> {
     assert!(options.embed_limit >= 1, "Invalid embed limit: {} (expected an integer, 1 or more)", options.embed_limit);
 
     let mut contents = Vec::new();
@@ -554,7 +617,7 @@ pub async fn resolve_block_refs_with(client: &LogseqClient, roots: &[Value], opt
         return Ok(Resolved { blocks: roots.to_vec(), warnings: Vec::new() });
     }
 
-    let store = fetch_levels(client, contents, options).await?;
+    let store = fetch_levels(client, contents, options, memory).await?;
     let mut renderer = Renderer::new(&store, options);
     let blocks = roots.iter().map(|root| renderer.annotate(root)).collect();
     Ok(Resolved { blocks, warnings: renderer.all_warnings() })

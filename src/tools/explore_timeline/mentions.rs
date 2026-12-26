@@ -181,5 +181,6 @@ pub async fn fetch(client: &LogseqClient, name: &str, period: Option<Period>, wi
     if let Some(names) = alias_set.resolved_aliases() {
         answered.push(("resolvedAliases", Value::from(names)));
     }
-    Ok(Found { entries, refs_by_block, warnings, answered, span, not_concepts })
+    let named = alias_set.members.iter().map(|member| member.id).collect();
+    Ok(Found { entries, refs_by_block, warnings, answered, span, not_concepts, named })
 }

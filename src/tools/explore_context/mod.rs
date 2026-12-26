@@ -74,7 +74,7 @@ use crate::paging::{Cut, NEXT_PAGE, PagedCut, Resumed, Stale, paged_warning, ref
 use crate::params::{ParamAliases, resolve_param_aliases};
 use crate::resolve::alias::{AliasSet, alias_set_warnings, resolve_alias_set};
 use crate::resolve::{RETRY_ADVICE, ResolvedPage, require_page};
-use crate::resolve_refs::resolve_block_refs;
+use crate::resolve_refs::{MemoryRefs, resolve_block_refs};
 use crate::snapshots::{Snapshots, resident_weight};
 use crate::tool::{CursorSchema, input_schema, read_only_annotations, result_value, success_result};
 use crate::truncation::{INLINE_BLOCKS, INLINE_REFERENCES, INLINE_RELATED_PAGES, SizeCut, large_result_note, size_truncation_warning};
@@ -297,7 +297,7 @@ pub async fn call_with(
     let (start, stale) = resume.as_ref().map_or(([0; 3], Vec::new()), |resume| resume.starts(list));
     let token = Token { args: stored.clone(), key: served.key, before: resume.as_ref().map(|resume| resume.anchors).unwrap_or_default() };
     let mut view = View::new(list, start, request.caps, resume.is_none(), stale, Some(token));
-    view.resolve_refs(client, request.caps.resolve_refs).await?;
+    view.resolve_refs(client, request.caps.resolve_refs, memory).await?;
     // Compact output has no block bodies to resolve refs in. Say so rather than drop the request silently.
     if request.compact && request.resolve_refs {
         view.after.push(ResultWarning::new(
@@ -421,6 +421,9 @@ pub struct ContextList {
     temporal_context: TemporalContext,
     /// What the read warned of (an alias group cut or not looked up, a part LogSeq did not answer): every page says it
     warnings: Vec<ResultWarning>,
+    /// The ids of the pages the call names (the page's alias group): `resolve_refs` follows a ref into no other memory
+    /// page (ADR-0048)
+    named: Vec<i64>,
 }
 
 impl ContextList {
@@ -620,13 +623,14 @@ impl<'a> View<'a> {
 
     /// Opt-in (#18): one resolver pass over the blocks and references this page takes. Done before the budget measures
     /// the page, since the resolved text is part of what is sent.
-    async fn resolve_refs(&mut self, client: &LogseqClient, resolve: bool) -> Result<(), ToolError> {
+    async fn resolve_refs(&mut self, client: &LogseqClient, resolve: bool, memory: Option<&Namespace>) -> Result<(), ToolError> {
         if !resolve {
             return Ok(());
         }
         let candidates = &mut self.candidates;
         let roots: Vec<Value> = candidates.blocks.iter().cloned().chain(candidates.references.iter().map(|reference| reference.block.clone())).collect();
-        let resolved = resolve_block_refs(client, &roots).await?;
+        let memory = memory.map(|namespace| MemoryRefs { namespace, named: &self.list.named });
+        let resolved = resolve_block_refs(client, &roots, memory).await?;
         let (direct, referenced) = resolved.blocks.split_at(candidates.blocks.len());
         candidates.blocks = direct.to_vec();
         for (reference, block) in candidates.references.iter_mut().zip(referenced) {
@@ -916,6 +920,7 @@ async fn read_context(client: &LogseqClient, page_name: &str, memory: Option<&Na
     }
 
     Ok(ContextList {
+        named: alias_set.members.iter().map(|member| member.id).collect(),
         page: page_name.to_owned(),
         resolved_from: resolved_from(page_name, &resolved),
         resolved_aliases: alias_set.resolved_aliases(),
@@ -937,7 +942,7 @@ async fn read_context(client: &LogseqClient, page_name: &str, memory: Option<&Na
 pub async fn explore_page_context(client: &LogseqClient, page_name: &str, caps: Caps) -> Result<TopicContext, ToolError> {
     let list = read_context(client, page_name, None).await?;
     let mut view = View::new(&list, [0; 3], caps, true, Vec::new(), None);
-    view.resolve_refs(client, caps.resolve_refs).await?;
+    view.resolve_refs(client, caps.resolve_refs, None).await?;
     Ok(view.result(view.total(), false, false))
 }
 
@@ -980,6 +985,7 @@ mod tests {
     fn list_of(blocks: usize, references: usize, related: usize, length: usize) -> ContextList {
         let text = "x".repeat(length);
         ContextList {
+            named: Vec::new(),
             page: "atlas".into(),
             resolved_from: Some(json!({"name": "atlas", "matchedBy": "alias", "resolvedTo": "Project Atlas"})),
             resolved_aliases: Some(vec!["Atlas".into(), "Project Atlas".into()]),

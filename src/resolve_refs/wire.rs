@@ -3,7 +3,8 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::wire::{DATALOG_METHOD, EntityRef, Id, ResponseError, parse};
+use crate::memory::is_memory;
+use crate::wire::{DATALOG_METHOD, EntityRef, Id, Properties, ResponseError, parse};
 
 /// The page a target block sits on: the parts the lookup pulls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,8 @@ pub struct TargetPage {
     pub id: Option<i64>,
     pub name: Option<String>,
     pub original_name: Option<String>,
+    /// It carries the memory marker; `false` when the lookup pulled no properties
+    pub marked: bool,
 }
 
 /// A block or page the lookup pulled. A block has `uuid`, `content`, `left`,
@@ -29,6 +32,8 @@ pub struct RefTarget {
     /// The `id` of `:block/parent`
     pub parent_id: Option<i64>,
     pub page: Option<TargetPage>,
+    /// It carries the memory marker itself, which only a page entity's says anything
+    pub marked: bool,
 }
 
 /// What a row is read as: `id` is the one field a row must have.
@@ -43,6 +48,7 @@ struct Pulled {
     left: Option<EntityRef>,
     parent: Option<EntityRef>,
     page: Option<PulledPage>,
+    properties: Option<Properties>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +57,7 @@ struct PulledPage {
     name: Option<String>,
     #[serde(rename = "original-name")]
     original_name: Option<String>,
+    properties: Option<Properties>,
 }
 
 impl From<Pulled> for RefTarget {
@@ -67,7 +74,9 @@ impl From<Pulled> for RefTarget {
                 id: page.id.map(|id| id.0),
                 name: page.name,
                 original_name: page.original_name,
+                marked: is_memory(page.properties.as_ref()),
             }),
+            marked: is_memory(pulled.properties.as_ref()),
         }
     }
 }
@@ -105,7 +114,8 @@ mod tests {
                 original_name: None,
                 left_id: Some(5),
                 parent_id: Some(3),
-                page: Some(TargetPage { id: Some(2), name: Some("alice".into()), original_name: Some("Alice".into()) }),
+                page: Some(TargetPage { id: Some(2), name: Some("alice".into()), original_name: Some("Alice".into()), marked: false }),
+                marked: false,
             })]
         );
     }
@@ -118,6 +128,24 @@ mod tests {
         assert_eq!((rows[0].as_ref().unwrap().page.clone(), rows[0].as_ref().unwrap().name.clone()), (None, None));
         assert_eq!(rows[1].as_ref().unwrap().name.as_deref(), Some("alice"));
         assert_eq!(rows[1].as_ref().unwrap().content, None);
+    }
+
+    #[test]
+    fn the_memory_marker_is_read_from_a_page_entity_and_from_a_block_s_page() {
+        let rows = target_rows(&json!([
+            [{"id": 1, "name": "a", "properties": {"agent-memory": true}}],
+            [{"id": 2, "page": {"id": 1, "name": "a", "properties": {"agent-memory": "true"}}}],
+            [{"id": 3, "page": {"id": 4, "name": "b", "properties": {"agent-memory": false}}}]
+        ]))
+        .unwrap()
+        .unwrap();
+        let marks: Vec<(bool, Option<bool>)> =
+            rows.iter().flatten().map(|row| (row.marked, row.page.as_ref().map(|page| page.marked))).collect();
+        assert_eq!(marks, [(true, None), (false, Some(true)), (false, Some(false))]);
+        assert_eq!(
+            problem(target_rows(&json!([[{"id": 1, "page": {"properties": []}}]]))),
+            "answer[0][0].page.properties: expected an object, got a list"
+        );
     }
 
     #[test]

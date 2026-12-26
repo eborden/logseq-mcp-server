@@ -58,7 +58,9 @@ use crate::output_format::ListFormat;
 use crate::paging::refuse_with_cursor;
 use crate::params::{ParamAliases, resolve_param_aliases};
 use crate::resolve::{ResolvedPage, require_page};
-use crate::resolve_refs::{resolve_block_refs, with_meta};
+use crate::entity::id_of;
+use crate::memory::Namespace;
+use crate::resolve_refs::{MemoryRefs, resolve_block_refs, with_meta};
 use crate::snapshots::Snapshots;
 use crate::tips::tips_content;
 use crate::tool::{CursorSchema, input_schema, read_only_annotations, success_result};
@@ -164,6 +166,18 @@ fn needs_page() -> ToolError {
 /// arguments after the aliases are folded, so `{ cursor, name }` is not a cursor alone (BR-0008). It reads the next
 /// page of the blocks of a full page, or of an outline. A call with neither `page` nor `cursor` is refused here, not by the schema.
 pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, tips_enabled, snapshots, None, arguments).await
+}
+
+/// [`call`] with the memory tools' namespace (`None` when they are off): `resolve_refs` follows no ref into a memory
+/// page the call does not name (ADR-0048).
+pub async fn call_with(
+    client: &LogseqClient,
+    tips_enabled: bool,
+    snapshots: &Snapshots,
+    memory: Option<&Namespace>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let arguments = resolve_param_aliases(ALIASES, arguments)?;
     let asked = parse_args::<Args>(arguments.as_ref())?;
     let (args, resume) = match asked.cursor.clone() {
@@ -196,14 +210,14 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapsho
         texts
     };
     if !full {
-        let page = get_page(client, page_name, false, args.resolve_refs).await?;
+        let page = get_page_in(client, page_name, false, args.resolve_refs, memory).await?;
         return Ok(success_result(texts(&page).into_iter().map(ContentBlock::text).collect()));
     }
     // A full page is cut to the budget and read to the end with the cursor. The token carries the arguments, so a
     // snapshot is served only to a call that asks for the page it was built from
     let stored = resume.as_ref().map_or_else(|| stored_arguments(&args, page_name), |resume| resume.cursor.args.clone());
     let spec = Spec { tool: NAME, root: Root::Page, markdown };
-    let build = || async { Ok::<_, ToolError>(Tree::new(Root::Page, get_page(client, page_name, true, args.resolve_refs).await?)) };
+    let build = || async { Ok::<_, ToolError>(Tree::new(Root::Page, get_page_in(client, page_name, true, args.resolve_refs, memory).await?)) };
     let sent = read(snapshots, resume.as_ref(), &stored, &spec, Instant::now(), build, &texts).await?;
     Ok(success_result(sent.into_iter().map(ContentBlock::text).collect()))
 }
@@ -261,6 +275,18 @@ async fn editor_page(client: &LogseqClient, name: &str) -> Result<Option<Value>,
 /// Fails with [`ToolError::PageNotFound`] (guidance with the closest names) if no page matches,
 /// and [`ToolError::AmbiguousPage`] (with the candidates) if several do.
 pub async fn get_page(client: &LogseqClient, page_name: &str, include_children: bool, resolve_refs: bool) -> Result<Value, ToolError> {
+    get_page_in(client, page_name, include_children, resolve_refs, None).await
+}
+
+/// [`get_page`] with the memory tools' namespace, `None` when they are off (ADR-0048): `resolve_refs` follows a ref into
+/// no memory page but the one named.
+pub async fn get_page_in(
+    client: &LogseqClient,
+    page_name: &str,
+    include_children: bool,
+    resolve_refs: bool,
+    memory: Option<&Namespace>,
+) -> Result<Value, ToolError> {
     let lookup = js::trim(page_name);
     let direct = editor_page(client, lookup).await?;
 
@@ -303,7 +329,8 @@ pub async fn get_page(client: &LogseqClient, page_name: &str, include_children: 
         return Ok(Value::Object(if warnings.is_empty() { result } else { with_meta(result, &warnings) }));
     }
     let roots: Vec<Value> = result.get("children").and_then(Value::as_array).cloned().unwrap_or_default();
-    let resolved = resolve_block_refs(client, &roots).await?;
+    let named: Vec<i64> = id_of(Some(&Value::Object(result.clone()))).into_iter().collect();
+    let resolved = resolve_block_refs(client, &roots, memory.map(|namespace| MemoryRefs { namespace, named: &named })).await?;
     // `{ ...result, ...(result.children ? { children: blocks } : {}), ...buildResultMeta(warnings) }`
     let mut annotated: Map<String, Value> = result;
     if annotated.contains_key("children") {

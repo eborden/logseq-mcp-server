@@ -151,5 +151,5 @@ pub async fn fetch(client: &LogseqClient, period: Period, newest_first: bool, me
             Entry { date: Some(journal.day), page: Value::Object(journal.page), blocks }
         })
         .collect();
-    Ok(Found { entries, refs_by_block, warnings: unavailable, answered: Vec::new(), span: None, not_concepts })
+    Ok(Found { entries, refs_by_block, warnings: unavailable, answered: Vec::new(), span: None, not_concepts, named: Vec::new() })
 }
