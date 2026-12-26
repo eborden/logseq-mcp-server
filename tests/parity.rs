@@ -22,7 +22,7 @@
 
 mod parity_support;
 
-use parity_support::cases::{Case, load_cases, load_clock_cases, load_comparator_table, load_tool_list, perturb_value, without_clock_cases};
+use parity_support::cases::{Case, is_memory_case, load_cases, load_clock_cases, load_comparator_table, load_tool_list, perturb_value, without_clock_cases};
 use parity_support::compare::{check_wrong_lists, compare_calls, compare_results, compare_tool_lists, minified_failures, normalize_schema, same_text, values_equal};
 use parity_support::server::{PARITY_NOW_MS, Run, run_parity};
 use parity_support::stub::Call;
@@ -38,6 +38,7 @@ fn cases_for_this_build() -> Vec<Case> {
 #[test]
 fn every_parity_case_matches_its_golden_result() {
     let cases = cases_for_this_build();
+    assert!(cases.iter().any(is_memory_case), "with no memory case, nothing holds the memory tools' list to its recording");
     let report = run_parity(&Run { cases: &cases, unperturbed: &cases, expected_tool_list: &load_tool_list(), now_ms: PARITY_NOW_MS, settle_ms: 2000, record: false });
     assert!(
         report.failures.is_empty(),

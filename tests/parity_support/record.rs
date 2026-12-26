@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::cases::{Case, case_of, group_files_in, load_cases_for_recording, load_ceilings_in, load_tool_list_in, render_ceilings};
+use super::cases::{Case, case_of, group_files_in, load_cases_for_recording, load_ceilings_in, load_memory_tool_list_in, load_tool_list_in, render_ceilings};
 use super::compare::{compare_results, compare_tool_lists};
 use super::server::{PARITY_NOW_MS, Run, run_parity};
 use super::suggestion_rules::{candidates_of, check_reference_lists, missing_required_cases};
@@ -248,6 +248,15 @@ pub fn record_goldens(dir: &Path, require_suggestion_cases: bool) -> Result<Reco
             writes.push((dir.join("tool-list.json"), render_tool_list(&plan.tools)));
         }
         None => out.lines.push("tools/list: no change in meaning; the file is left as it is".to_owned()),
+    }
+    if !report.memory_tool_list.is_empty() {
+        match plan_tool_list(&load_memory_tool_list_in(dir), &report.memory_tool_list) {
+            Some(plan) => {
+                out.lines.extend(plan.changes.iter().map(|line| format!("memory tools/list changed: {line}")));
+                writes.push((dir.join("tool-list-memory.json"), render_tool_list(&plan.tools)));
+            }
+            None => out.lines.push("memory tools/list: no change in meaning; the file is left as it is".to_owned()),
+        }
     }
     let ceilings = plan_ceilings(&load_ceilings_in(dir, true), &cases, &report.call_counts)?;
     if !ceilings.changes.is_empty() {

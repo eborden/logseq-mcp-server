@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use super::cases::{Case, Request};
+use super::cases::{is_memory_case, load_memory_tool_list};
 use super::compare::{compare_calls, compare_results, compare_tool_lists, stale_ceiling};
 use super::stub::Stub;
 use super::suggestion_rules::{candidates_of, check_reference_lists, missing_required_cases};
@@ -290,6 +291,8 @@ pub struct Report {
     pub call_counts: HashMap<String, usize>,
     /// The server's `tools/list` in the recorded projection
     pub tool_list: Vec<Value>,
+    /// The memory tools of the list of the server that has them, empty when no memory case was run
+    pub memory_tool_list: Vec<Value>,
 }
 
 /// A fresh empty folder for the run, under the target directory cargo gives integration tests.
@@ -303,10 +306,37 @@ pub fn scratch_dir(label: &str) -> PathBuf {
     dir
 }
 
-/// Run every case against one server process and report what differs from the golden results, the recorded
-/// calls and the recorded tool list.
+/// Run every case against the server and report what differs from the golden results, the recorded calls and the
+/// recorded tool list. The cases of the memory tools run against a second server, whose config has a `memory`
+/// section; its list is held to `run.expected_tool_list` and the recorded memory tools together. Every other case
+/// runs with no such section, which is how the feature off stays held to the recording.
 pub fn run_parity(run: &Run) -> Report {
-    run_parity_with(run, &|config_path, home, now_ms| Server::start(config_path, home, now_ms))
+    let start = |config_path: &Path, home: &Path, now_ms: i64| Server::start(config_path, home, now_ms);
+    let (memory, plain): (Vec<Case>, Vec<Case>) = run.cases.iter().cloned().partition(is_memory_case);
+    if memory.is_empty() {
+        return run_parity_with(run, &start);
+    }
+    let mut report = run_parity_with(&Run { cases: &plain, ..*run }, &start);
+    let expected: Vec<Value> = if run.record { Vec::new() } else { run.expected_tool_list.iter().cloned().chain(load_memory_tool_list()).collect() };
+    let second = run_parity_with(&Run { cases: &memory, expected_tool_list: &expected, ..*run }, &|config_path, home, now_ms| {
+        add_memory_section(config_path);
+        start(config_path, home, now_ms)
+    });
+    // a failure of the whole recording (the closest-name rules) is found by both runs, and said once
+    let new: Vec<String> = second.failures.into_iter().filter(|failure| !report.failures.contains(failure)).collect();
+    report.failures.extend(new);
+    report.stderr.push_str(&second.stderr);
+    report.results.extend(second.results);
+    report.call_counts.extend(second.call_counts);
+    report.memory_tool_list = second.tool_list.into_iter().filter(|tool| tool["name"].as_str().is_some_and(|name| name.starts_with("logseq_memory_"))).collect();
+    report
+}
+
+/// The `memory` section, added to the config the harness wrote: it turns the memory tools on (ADR-0047).
+fn add_memory_section(config_path: &Path) {
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(config_path).expect("the config the run wrote")).expect("it is JSON");
+    config["memory"] = json!({});
+    fs::write(config_path, config.to_string()).expect("write the config");
 }
 
 /// [`run_parity`] with a server of the caller's making: it is given the config file the stub is written into,
@@ -399,5 +429,5 @@ pub fn run_parity_with(run: &Run, launch: &dyn Fn(&Path, &Path, i64) -> Server) 
     drop(server);
     drop(stub);
     let _ = fs::remove_dir_all(&dir);
-    Report { failures, stderr, results, call_counts, tool_list }
+    Report { failures, stderr, results, call_counts, tool_list, memory_tool_list: Vec::new() }
 }

@@ -6,7 +6,9 @@
 //! parity_record -- --nocapture` (`record.rs`) fills in or rewrites the `expected` of the cases whose result
 //! changed in meaning. `tool-list.json` is the recorded `tools/list`, `clock-cases.json` lists the cases that
 //! read today's date, and `call-ceilings.json` holds each case's call ceiling (ADR-0034 Decision 5), apart from
-//! the call fixtures so that adding or rewriting a fixture can't raise it. None of the three is a group file.
+//! the call fixtures so that adding or rewriting a fixture can't raise it. `tool-list-memory.json` is the tools a
+//! `memory` section adds to the list (ADR-0047), and the cases of those tools run against a server that has one
+//! (`server.rs`). None of the four is a group file.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -17,7 +19,12 @@ use serde_json::{Map, Value, json};
 const RECORD: &str = "record it: PARITY_RECORD=1 cargo test --test parity_record -- --nocapture";
 
 /// The files in the data folder that are not case groups.
-pub const NOT_GROUPS: [&str; 3] = ["tool-list", "clock-cases", "call-ceilings"];
+pub const NOT_GROUPS: [&str; 4] = ["tool-list", "tool-list-memory", "clock-cases", "call-ceilings"];
+
+/// Whether a case calls a memory tool, which only a server with a `memory` section has.
+pub fn is_memory_case(case: &Case) -> bool {
+    case.tool.starts_with("logseq_memory_")
+}
 
 /// A LogSeq call the server should make, with the answer the stub gives.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +264,22 @@ pub fn load_tool_list() -> Vec<Value> {
 
 pub fn load_tool_list_in(dir: &Path) -> Vec<Value> {
     read_json(&dir.join("tool-list.json")).as_array().expect("the tool list is a list").clone()
+}
+
+/// The recorded tools a `memory` section adds, in the same projection. Empty when the folder has no such file.
+pub fn load_memory_tool_list_in(dir: &Path) -> Vec<Value> {
+    let file = dir.join("tool-list-memory.json");
+    if !file.exists() {
+        return Vec::new();
+    }
+    read_json(&file).as_array().expect("the memory tool list is a list").clone()
+}
+
+/// The recorded memory tools of the committed data, which have to be there.
+pub fn load_memory_tool_list() -> Vec<Value> {
+    let recorded = load_memory_tool_list_in(&data_dir());
+    assert!(!recorded.is_empty(), "tests/data/parity/tool-list-memory.json is missing or empty\n{RECORD}");
+    recorded
 }
 
 /// The cases that read today's date: the release binary ignores the fixed clock, so they leave its run.
