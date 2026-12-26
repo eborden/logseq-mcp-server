@@ -14,7 +14,7 @@ use logseq_mcp_server::edn::BlockUuid;
 use logseq_mcp_server::env::Env;
 use logseq_mcp_server::semantic::embedder::{Embedder, EmbedderIdentity, FakeEmbedder};
 use logseq_mcp_server::semantic::store::{
-    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_REKEYED_PAGES, MAX_TOP_K, MAX_TOUCHED_PAGES, Manifest, ManifestField, OpenOutcome, PageLabel, PageRecord, PageSignal,
+    Chunk, ContentHash, GraphId, IndexPath, IndexReader, IndexWriter, Inspection, inspect, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_REKEYED_PAGES, MAX_TOP_K, MAX_TOUCHED_PAGES, Manifest, ManifestField, OpenOutcome, PageLabel, PageRecord, PageSignal,
     PageUuid, PathRefusal, RebuildReason, SCHEMA_VERSION, StoreError, WriterOptions, default_index_path,
 };
 use rusqlite::Connection;
@@ -612,6 +612,38 @@ async fn a_writer_whose_lease_ran_out_but_was_not_taken_renews_it_by_writing() {
     // Over its time, and nobody took it: the writer still holds it, and a write renews it for another 100 ms.
     writer.replace_page(&record(1, "s1", BOAT_PAGE).await).unwrap();
     assert_eq!(IndexWriter::open(&scratch.index(), &manifest(), &short).err(), Some(StoreError::LeaseHeld));
+}
+
+// ---- what a server with no writer can see (#893) ----
+
+#[tokio::test]
+async fn an_inspection_says_who_holds_the_lease_and_what_the_index_was_built_with_and_writes_nothing() {
+    let scratch = Scratch::new();
+    // No file: nothing is held, nothing is built, and nothing is made.
+    assert_eq!(inspect(&scratch.index(), 1_000, BUSY), Ok(Inspection::default()));
+    assert!(!scratch.index().as_path().exists() && !scratch.index().as_path().parent().unwrap().exists());
+
+    let (writer, _) = IndexWriter::open(&scratch.index(), &manifest(), &at(1_000)).unwrap();
+    let digest = embedder().identity().digest;
+    let held = Inspection { lease_held: true, digest: Some(digest.clone()), last_reconciled_ms: None };
+    assert_eq!(inspect(&scratch.index(), 1_000 + 29_999, BUSY), Ok(held.clone()));
+    // Run out by the time asked about, as `IndexWriter::open` judges it, and asking took nothing.
+    assert_eq!(inspect(&scratch.index(), 1_000 + 30_000, BUSY), Ok(Inspection { lease_held: false, ..held }));
+    writer.mark_reconciled().unwrap();
+    let finished = inspect(&scratch.index(), 1_000, BUSY).unwrap();
+    assert_eq!((finished.lease_held, finished.last_reconciled_ms), (true, Some(1_000)));
+    writer.heartbeat().expect("the lease is still the writer's");
+    drop(writer);
+    assert_eq!(inspect(&scratch.index(), 1_000, BUSY), Ok(Inspection { lease_held: false, digest: Some(digest), last_reconciled_ms: Some(1_000) }), "a released lease");
+}
+
+#[test]
+fn an_inspection_refuses_a_database_that_is_not_the_index() {
+    let scratch = Scratch::new();
+    let index = scratch.index();
+    std::fs::create_dir_all(index.as_path().parent().unwrap()).unwrap();
+    Connection::open(index.as_path()).unwrap().execute_batch("CREATE TABLE notes (text TEXT)").unwrap();
+    assert_eq!(inspect(&index, 1_000, BUSY), Err(StoreError::NotAnIndex));
 }
 
 // ---- a reader during writes ----
