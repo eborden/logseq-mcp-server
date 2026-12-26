@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Markdown output and the `logseq://page/{name}` resource now say near the top when a result is partial or has a warning (#380). One line, `(this result is partial or qualified: see the end for details)`, follows the title and any resolved-from note when the result has a warning or `hasMore: true`, or when the resource cut the page at its 50,000-character limit. The footer and the cut notice are unchanged, and a complete result is as before. The line counts against the 30,000-character budget and the resource's limit, so a result at a limit may hold a little less. JSON and TOON output, the tool list and the LogSeq calls are unchanged. Recorded Markdown results changed.
+
 ## [2.6.1] - 2026-12-26
 
 A fix release, with no tool-contract change: `tools/list` and the recorded tool results are as in 2.6.0. The recorded result of the `logseq://guide` resource changed, in text only.

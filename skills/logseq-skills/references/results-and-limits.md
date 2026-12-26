@@ -18,7 +18,7 @@ A tool never cuts a result silently. If a list was capped, cut to fit the budget
 |------|----------------------------------------------|
 | `logseq_find_blocks` | The second content block, `{ "meta": { hasMore, warnings, totals } }`, always there. The first block is the bare array of hits. `totals.matches` counts every match, skipped and cut ones included |
 | every other tool | The result object itself, `hasMore` and `warnings` first. `logseq_find_pages` and `logseq_get_current` carry them only when something is missing |
-| markdown output | A footer after `---` |
+| markdown output | A footer after `---`. A result that is partial or has a warning also says so in one line under the title |
 
 A trailing `{ "meta": { "tips": [...] } }` block may name a next call with ready arguments. Tips are advisory: ignore one that doesn't help, and never read a tip as a sign that a result was cut. Only `warnings` says that.
 
