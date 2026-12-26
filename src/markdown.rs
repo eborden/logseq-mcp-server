@@ -27,6 +27,7 @@
 use serde_json::{Map, Value};
 
 use crate::js;
+use crate::meta::PAGE_BLOCKS_UNAVAILABLE;
 use crate::snippet::{Snippet, first_chars};
 
 /// Shown after the start of a first block that alone exceeds the limit.
@@ -39,6 +40,15 @@ pub const PARTIAL_BLOCK_MARKER: &str = "\n[This block was truncated here.]";
 /// Says under the title of a result that it is not all there or carries a warning (BR-0013). It doesn't say "cut":
 /// some warnings report something else, such as a read LogSeq did not answer.
 pub const STATUS_LINE: &str = "(this result is partial or qualified: see the end for details)";
+
+/// Stands in place of the blocks of a page LogSeq answered it has none of, and of no other (BR-0005, BR-0011).
+pub const NO_BLOCKS_LINE: &str = "(this page has no blocks)";
+
+/// Whether a result carries a warning with `code`.
+pub(crate) fn has_warning(result: &Value, code: &str) -> bool {
+    let warnings = result.get("warnings").and_then(Value::as_array);
+    warnings.is_some_and(|warnings| warnings.iter().any(|warning| warning.get("code").and_then(Value::as_str) == Some(code)))
+}
 
 /// What a renderer made: a result's text without its footer, to be sent through [`with_footer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,7 +336,7 @@ pub fn property_lines(properties: Option<&Value>, blocks: Option<&[Value]>) -> P
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PageRenderOptions<'a> {
     /// Whether the blocks were asked for. A page fetched without them gets a title and properties
-    /// only; a fetched page with no blocks says so instead of looking empty.
+    /// only; a fetched page LogSeq answered has no blocks says so instead of looking empty ([`NO_BLOCKS_LINE`]).
     pub blocks_fetched: bool,
     /// Cut the page here and append `cut_notice`: the property lines count first, then the outline.
     /// Unlimited when `None`.
@@ -335,6 +345,13 @@ pub struct PageRenderOptions<'a> {
     pub cut_notice: Option<&'a str>,
     /// Title when the page entity has no name
     pub fallback_title: Option<&'a str>,
+}
+
+/// Whether LogSeq answered that a page of `get_page` has no blocks. Such a page has no `children` key, and neither has
+/// one whose block tree LogSeq did not answer, which carries a warning. An empty `children` list is neither: it is a
+/// later page of a cursor read with nothing left of a tree that had blocks (`crate::tree_paging`).
+fn answered_no_blocks(page: &Value) -> bool {
+    !matches!(page.get("children"), Some(Value::Array(_))) && !has_warning(page, PAGE_BLOCKS_UNAVAILABLE)
 }
 
 /// The property lines that fit a budget, and what they leave of it.
@@ -437,10 +454,11 @@ fn lay_out_page(page: &Value, options: PageRenderOptions<'_>) -> Body {
         Some(notice) if cut => format!("\n\n{notice}"),
         _ => String::new(),
     };
-    let body = match (outline.lines.is_empty(), options.blocks_fetched && !cut) {
-        (false, _) => outline.lines.join("\n"),
-        (true, true) => "(this page has no blocks)".to_owned(),
-        (true, false) => return body_of(format!("{}{notice}\n", js::trim_end(&head))),
+    let body = match outline.lines.is_empty() {
+        false => outline.lines.join("\n"),
+        true if options.blocks_fetched && !cut && answered_no_blocks(page) => NO_BLOCKS_LINE.to_owned(),
+        // No bullet to show, which by itself does not mean the page has no blocks: the title and properties stand alone
+        true => return body_of(format!("{}{notice}\n", js::trim_end(&head))),
     };
     body_of(format!("{head}\n{body}{notice}\n"))
 }
@@ -751,7 +769,8 @@ mod tests {
         assert_eq!(page(alice, true), format!("# Alice\n\n{}\n\n- real\n", pre.trim_end()));
         // without a properties map, and in the Editor API's spelling of the flag
         let bare = json!({"originalName": "Alice", "children": [{"content": "alias:: x", "preBlock?": true}]});
-        assert_eq!(page(bare, true), "# Alice\n\nalias:: x\n\n(this page has no blocks)\n");
+        // the one block is shown as the properties: the page has a block, so it is not said to have none (#908)
+        assert_eq!(page(bare, true), "# Alice\n\nalias:: x\n");
         // a blank pre-block is no pre-block: the map is the fallback and the blank block is listed
         let blank = json!({"originalName": "Alice", "properties": {"a": "b"}, "children": [{"content": " \n", "pre-block?": true}]});
         // shown as it is: a bullet, and the second (empty) line indented under it
@@ -765,6 +784,19 @@ mod tests {
         assert_eq!(page(json!({"originalName": "Alice"}), true), "# Alice\n\n(this page has no blocks)\n");
         // `children` that isn't a list is no blocks
         assert_eq!(page(json!({"originalName": "Alice", "children": {}}), true), "# Alice\n\n(this page has no blocks)\n");
+    }
+
+    #[test]
+    fn a_page_is_said_to_have_no_blocks_only_when_logseq_answered_with_none_908() {
+        let none = format!("# Alice\n\n{NO_BLOCKS_LINE}\n");
+        // `get_page` writes no `children` for a page with none, warned of something else or not
+        assert_eq!(page(json!({"originalName": "Alice"}), true), none);
+        assert!(page(json!({"originalName": "Alice", "warnings": [{"code": "other"}]}), true).ends_with(&none[9..]));
+        // no answer is not none
+        let unanswered = json!({"originalName": "Alice", "warnings": [{"code": "other"}, {"code": PAGE_BLOCKS_UNAVAILABLE}]});
+        assert_eq!(page(unanswered, true), "# Alice\n");
+        // a later page of a cursor read with nothing left of the tree
+        assert_eq!(page(json!({"originalName": "Alice", "children": []}), true), "# Alice\n");
     }
 
     #[test]
@@ -820,7 +852,7 @@ mod tests {
         // a line that doesn't fit is left out whole, and the blocks after it too
         assert_eq!(cut_at(&pre, 13), "# A\n\naa:: 1\n\n[Cut here.]\n");
         // the map is the fallback without a pre-block, and counts the same way
-        let map = json!({"originalName": "A", "properties": {"aa": "1", "bb": "2"}, "children": []});
+        let map = json!({"originalName": "A", "properties": {"aa": "1", "bb": "2"}});
         assert_eq!(cut_at(&map, 13), "# A\n\naa:: 1\n\n[Cut here.]\n");
         assert_eq!(cut_at(&map, 14), "# A\n\naa:: 1\nbb:: 2\n\n(this page has no blocks)\n");
     }

@@ -49,11 +49,11 @@ async fn a_page_with_no_blocks_says_so_and_an_alias_says_where_it_came_from() {
 }
 
 #[tokio::test]
-async fn a_null_block_tree_adds_the_footer_and_a_page_with_no_blocks_does_not() {
-    // BR-0011: `null` is no answer, and the text must not read as a page with nothing on it without saying why
+async fn a_null_block_tree_adds_the_footer_and_is_not_a_page_with_no_blocks() {
+    // BR-0011: `null` is no answer, and the text must say why nothing is there, not that the page has no blocks (#908)
     let logseq = mock_logseq(vec![editor_page(10, "project atlas", "Project Atlas"), Value::Null]).await;
     let text = text_of(&resources::read(&client(&logseq), "logseq://page/Project%20Atlas").await.unwrap());
-    assert!(text.starts_with(&format!("# Project Atlas\n\n{STATUS_LINE}\n\n(this page has no blocks)\n\n---\nWarnings:\n- page_blocks_unavailable: ")), "{text}");
+    assert!(text.starts_with(&format!("# Project Atlas\n\n{STATUS_LINE}\n\n---\nWarnings:\n- page_blocks_unavailable: ")), "{text}");
     assert!(text.ends_with("check which graph is open.\n"), "{text}");
     assert!(!text.contains("hasMore"), "{text}");
 

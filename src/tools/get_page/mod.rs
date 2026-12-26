@@ -53,7 +53,7 @@ use crate::client::LogseqClient;
 use crate::errors::{InvalidParameter, MatchedBy, PageNotFound, ToolError};
 use crate::js;
 use crate::markdown::{FooterMeta, PageRenderOptions, render_page, with_footer};
-use crate::meta::ResultWarning;
+use crate::meta::{PAGE_BLOCKS_UNAVAILABLE, ResultWarning};
 use crate::output_format::ListFormat;
 use crate::paging::refuse_with_cursor;
 use crate::params::{ParamAliases, resolve_param_aliases};
@@ -316,7 +316,7 @@ pub async fn get_page(client: &LogseqClient, page_name: &str, include_children: 
 /// The warning for a `null` answer to the page's block tree.
 fn blocks_unavailable() -> ResultWarning {
     ResultWarning::new(
-        "page_blocks_unavailable",
+        PAGE_BLOCKS_UNAVAILABLE,
         "LogSeq returned no answer when looking up the blocks of this page (possibly no graph open or a re-index in progress), \
          so the page is returned without its children. This does not mean the page has no blocks. \
          Retry in a moment, or call logseq_get_graph to check which graph is open."
