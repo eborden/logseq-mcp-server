@@ -66,6 +66,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::client::LogseqClient;
+use crate::memory::Namespace;
 use crate::semantic::chunker::CHUNKER_VERSION;
 use crate::semantic::config::SemanticConfig;
 use crate::semantic::embedder::{EmbedError, Embedder};
@@ -120,11 +121,13 @@ pub struct Setup {
     pub start: Start,
     /// How the writer is opened: its lease and its lock wait. The default is what the server uses.
     pub writer: WriterOptions,
+    /// The memory namespace, when the config turns the memory tools on: its memory pages are not indexed (ADR-0047 point 8).
+    pub memory: Option<Namespace>,
 }
 
 impl Setup {
     pub fn new(client: Arc<LogseqClient>, config_path: PathBuf, repository_root: Option<PathBuf>) -> Setup {
-        Setup { client, config_path, repository_root, settings: Settings::default(), start: Start::default(), writer: WriterOptions::default() }
+        Setup { client, config_path, repository_root, settings: Settings::default(), start: Start::default(), writer: WriterOptions::default(), memory: None }
     }
 }
 
@@ -622,7 +625,8 @@ async fn start<E: Embedder + Send + Sync>(model: &mut Model<E>, setup: &Setup, s
         });
         model.settled(status);
 
-        let reconciler = Reconciler::new(writer, Arc::clone(&model.embedder), Arc::clone(&setup.client), setup.settings, Arc::clone(status));
+        let reconciler = Reconciler::new(writer, Arc::clone(&model.embedder), Arc::clone(&setup.client), setup.settings, Arc::clone(status))
+            .leaving_out_memory(setup.memory.clone());
         match reconciler.pass().await {
             Ok(report) => {
                 eprintln!("semantic index: {}", pass_summary(&report));

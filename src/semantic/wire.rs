@@ -10,10 +10,10 @@ use serde_json::Value;
 
 use crate::edn::{BlockUuid, PageId};
 use crate::semantic::store::PageUuid;
-use crate::wire::{DATALOG_METHOD, EntityRef, Id, ResponseError, items, parse};
+use crate::wire::{DATALOG_METHOD, EntityRef, Id, Properties, ResponseError, items, parse};
 
 /// A page as the reconciler lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListedPage {
     pub id: PageId,
     pub uuid: PageUuid,
@@ -22,6 +22,8 @@ pub struct ListedPage {
     /// `:block/name`, lowercase. It is part of the change signal, so that a rename is a change.
     pub name: String,
     pub is_journal: bool,
+    /// Its properties, when the query pulled them (with the memory tools on) and it has some.
+    pub properties: Option<Properties>,
 }
 
 /// A page as a pull gives it. Both spellings of the id, since a pull of `:db/id` is `id` in LogSeq's answers and a test may say either.
@@ -36,6 +38,7 @@ struct PageCell {
     original_name: Option<String>,
     #[serde(rename = "journal?")]
     journal: Option<bool>,
+    properties: Option<Properties>,
 }
 
 /// The last-modified time of a page's file, when LogSeq sends it as text (an ISO-8601 string); any other kind is `Other`, and the
@@ -107,7 +110,7 @@ fn listed(cell: PageCell, at: &str) -> Result<ListedPage, ResponseError> {
     let uuid = PageUuid::parse(&uuid).map_err(|_| refuse(format!("{at}.uuid"), "expected a uuid"))?;
     let name = cell.name.ok_or_else(|| refuse(format!("{at}.name"), "required, but missing"))?;
     let title = cell.original_name.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| name.clone());
-    Ok(ListedPage { id, uuid, title, name, is_journal: cell.journal.unwrap_or(false) })
+    Ok(ListedPage { id, uuid, title, name, is_journal: cell.journal.unwrap_or(false), properties: cell.properties })
 }
 
 /// Rows of `[page, time]` (the listing of the pages that have a file), or `None` for a `null` answer.
