@@ -113,7 +113,7 @@ Each principle gives the rule, why it matters, how it looks in this repo, and th
 
 ### 4.5 Keep the server read-only and re-runnable
 
-**Rule.** Every tool call can be repeated safely. No tool call writes to the graph except through the opt-in memory tools ([ADR-0046 (write-only-through-memory-tools)](adr/0046-write-only-through-memory-tools.md)), whose writes are safe to repeat or say they were not repeated. The one file the server may write itself is the opt-in index of ADR-0040. See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
+**Rule.** Every tool call can be repeated safely. No tool call writes to the graph except through the opt-in memory tools ([ADR-0046 (write-only-through-memory-tools)](adr/0046-write-only-through-memory-tools.md)), whose writes are safe to repeat or say they were not repeated. Nothing else in the server writes to the graph. The one file the server may write itself is the opt-in index of ADR-0040. See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
 
 **Why.** MCP clients retry, and LLMs call the same tool twice. A read-only tool makes that harmless.
 
