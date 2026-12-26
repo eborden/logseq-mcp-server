@@ -13,6 +13,9 @@
 //! one Datalog query over the group). The ranking and the caps are applied after the fetch, so they
 //! cost no call. With `resolve_refs`, up to 2 more Datalog queries, none when no returned block holds a ref.
 //!
+//! With the memory tools on, memory pages and their blocks are left out of the references and related pages (ADR-0047
+//! point 8, `crate::memory_scope`), but never the page the call names: 1 more query on a list with a linking block.
+//!
 //! A `null` answer to the blocks or to the linked references is not "none" (BR-0011, #338): the context is built
 //! without that part and carries a `page_blocks_unavailable` or `backlinks_unavailable` warning, with no
 //! `howToFetchAll`.
@@ -63,6 +66,8 @@ use crate::entity::{id_of, journal_day_of, journal_flag};
 use crate::errors::{InvalidParameter, MatchedBy, ToolError};
 use crate::markdown::{FooterMeta, with_footer};
 use crate::markdown_context::{ContextRenderOptions, render_topic_context};
+use crate::memory::Namespace;
+use crate::memory_scope::hidden_page_ids;
 use crate::meta::{PAGE_BLOCKS_UNAVAILABLE, ResultWarning};
 use crate::output_format::OutputFormat;
 use crate::paging::{Cut, NEXT_PAGE, PagedCut, Resumed, Stale, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
@@ -261,7 +266,19 @@ fn needs_page() -> ToolError {
 /// A call with a `cursor` takes no other argument (they are in the token, ADR-0038), and is refused as such on the
 /// arguments after the aliases are folded, so `{ cursor, name }` is not a cursor alone (BR-0008). A call with neither
 /// `page` nor `cursor` is refused here, not by the schema.
-pub async fn call(client: &LogseqClient, _tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, tips_enabled, snapshots, None, arguments).await
+}
+
+/// [`call`] with the memory tools' namespace (`None` when they are off): the memory pages under it, and their blocks,
+/// are left out of the references and related pages.
+pub async fn call_with(
+    client: &LogseqClient,
+    _tips_enabled: bool,
+    snapshots: &Snapshots,
+    memory: Option<&Namespace>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let arguments = resolve_param_aliases(ALIASES, arguments)?;
     let asked = parse_args::<Args>(arguments.as_ref())?;
     let (request, resume) = match asked.cursor.clone() {
@@ -275,7 +292,7 @@ pub async fn call(client: &LogseqClient, _tips_enabled: bool, snapshots: &Snapsh
     let now = Instant::now();
     // The arguments the context was built from: the cursor's own, byte for byte, so the snapshot it names is the one asked for
     let stored = resume.as_ref().map_or_else(|| request.stored(), |resume| resume.cursor.args.clone());
-    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || read_context(client, &request.page)).await?;
+    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || read_context(client, &request.page, memory)).await?;
     let list = &*served.list;
     let (start, stale) = resume.as_ref().map_or(([0; 3], Vec::new()), |resume| resume.starts(list));
     let token = Token { args: stored.clone(), key: served.key, before: resume.as_ref().map(|resume| resume.anchors).unwrap_or_default() };
@@ -773,6 +790,15 @@ fn source_page_of(backlink: &Backlink, block: &Value) -> Option<Value> {
     }
 }
 
+/// Drops the linking blocks whose source page is one of `hidden`.
+fn leave_out(backlinks: &mut [Backlink], hidden: &HashSet<i64>) {
+    for backlink in backlinks {
+        let mut blocks = std::mem::take(&mut backlink.blocks);
+        blocks.retain(|block| source_page_of(backlink, block).and_then(|page| id_of(Some(&page))).is_none_or(|id| !hidden.contains(&id)));
+        backlink.blocks = blocks;
+    }
+}
+
 /// The pages that link the topic, each once, in the order of `backlinks` (LogSeq's, or by name for an alias group):
 /// the source page of each linking block.
 fn related_pages_of(backlinks: &[Backlink]) -> Vec<Value> {
@@ -841,9 +867,13 @@ fn backlinks_unavailable_warning(page: &str) -> ResultWarning {
 /// resolved first (BR-0010); with aliases, its blocks and references cover every name of the group
 /// (#69).
 ///
+/// With `memory`, the memory tools' namespace, the blocks on memory pages are no reference and their pages not related,
+/// before anything is ranked, counted or capped (ADR-0047 point 8). The page asked about is read, memory or not. That is
+/// 1 more call, made when a block links here.
+///
 /// Fails with [`ToolError::PageNotFound`] (guidance with the closest names) if no page matches, and
 /// [`ToolError::AmbiguousPage`] (with the candidates) if several do.
-async fn read_context(client: &LogseqClient, page_name: &str) -> Result<ContextList, ToolError> {
+async fn read_context(client: &LogseqClient, page_name: &str, memory: Option<&Namespace>) -> Result<ContextList, ToolError> {
     // Query 1: resolve the main page (exact name, alias or ISO date, in one query)
     let resolved = require_page(client, page_name).await?;
     let main_page = resolved.page.raw.clone();
@@ -867,7 +897,11 @@ async fn read_context(client: &LogseqClient, page_name: &str) -> Result<ContextL
     // (connection, timeout, auth, unexpected) propagates.
     let backlinks = fetch_backlinks(client, &resolved.lookup_name, &alias_set).await?;
     let backlinks_unavailable = backlinks.is_none();
-    let backlinks = backlinks.unwrap_or_default();
+    let mut backlinks = backlinks.unwrap_or_default();
+    if let Some(namespace) = memory.filter(|_| backlinks.iter().any(|backlink| !backlink.blocks.is_empty())) {
+        let hidden = hidden_page_ids(client, namespace, alias_set.members.iter().map(|member| member.id)).await?;
+        leave_out(&mut backlinks, &hidden);
+    }
     // The related pages stay in the order LogSeq gave them, and the references are ranked, most-linking pages first
     let related_pages = related_pages_of(&backlinks);
     let references = references_of(rank_backlinks(backlinks));
@@ -901,7 +935,7 @@ async fn read_context(client: &LogseqClient, page_name: &str) -> Result<ContextL
 ///
 /// Fails as [`read_context`] does.
 pub async fn explore_page_context(client: &LogseqClient, page_name: &str, caps: Caps) -> Result<TopicContext, ToolError> {
-    let list = read_context(client, page_name).await?;
+    let list = read_context(client, page_name, None).await?;
     let mut view = View::new(&list, [0; 3], caps, true, Vec::new(), None);
     view.resolve_refs(client, caps.resolve_refs).await?;
     Ok(view.result(view.total(), false, false))
