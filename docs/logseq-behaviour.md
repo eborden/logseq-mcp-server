@@ -5,7 +5,7 @@ What LogSeq's data and HTTP API do that a tool has to allow for. Each bullet is 
 ## Data shapes (verified by `scripts/probe-constraints.ts`)
 
 - [ ] `:block/journal-day` is an integer `YYYYMMDD` (e.g. `20260422`). Parse its digits (`JournalDay::parse`); never treat it as a timestamp.
-- [ ] A scheduled or deadline date does not put `:block/journal-day` on a block (#140; probed on the fixture, LogSeq 0.10.15: `SCHEDULED`, `DEADLINE` and both, on journal and non-journal pages, 0 of 6). What does carry it is a block LogSeq **creates in the app** on a journal page, whatever its text (today's empty first block; blocks added with `Editor.insertBlock`, scheduled or not); no block on a file-backed page of the ~146-page fixture carries it, on LogSeq 0.10.15 (the `insertBlock` result is a hand check on a throwaway copy that the probe does not repeat, since it never writes). A query for journal pages must still require `[?page :block/name]`, or those blocks match as duplicate "pages" for the same day. The same query without it returns one extra row on a fresh fixture instance, the auto-created block of today's journal.
+- [ ] A scheduled or deadline date does not put `:block/journal-day` on a block (#140; probed on the fixture, LogSeq 0.10.15: `SCHEDULED`, `DEADLINE` and both, on journal and non-journal pages, 0 of 6). What does carry it is a block LogSeq **creates in the app** on a journal page, whatever its text (today's empty first block; blocks added with `Editor.insertBlock`, scheduled or not); no block on a file-backed page of the ~146-page fixture carries it, on LogSeq 0.10.15 (the `insertBlock` result is a hand check on a throwaway copy that the probe does not repeat). A query for journal pages must still require `[?page :block/name]`, or those blocks match as duplicate "pages" for the same day. The same query without it returns one extra row on a fresh fixture instance, the auto-created block of today's journal.
 - [ ] `logseq.Editor.getBlock` returns `page` and `parent` as bare `{id}` objects. Resolve them; don't expect names.
 - [ ] `:block/path-refs` includes refs inherited from ancestor blocks. Use it for "anything under a block tagged X".
 - [ ] A nested pull works on refs: `(pull ?block [* {:block/refs [:db/id :block/name :block/original-name :block/journal? :block/journal-day]}])` returns each ref as a page map in the same call (`explore_timeline` uses it for `topConcepts`, for a period and for a page's mentions). A ref to a block (`((uuid))`) has no `name`, and journal pages carry `journal?` true and `journal-day`.
@@ -45,3 +45,95 @@ How to tell which pages changed since the last run, in a bounded number of calls
 - [ ] `LOGSEQ_MCP_CONFIG=<absolute path>` replaces `~/.logseq-mcp/config.json` for the server (read once, in `Env::from_process` in `src/env.rs`; a relative path is a `ConfigError::Validation`). Nothing else reads an environment variable or the home directory (`tests/env_reads.rs`), and the config path is never hard-coded. The integration tests and the probe use `resolveFixtureConfigPath()` (`tests/integration/helpers/instance-config.ts`) instead, which has no fallback to `~/.logseq-mcp/config.json`. `scripts/logseq-instance.ts start` prints the value for this worktree's instance (#118).
 - [ ] A fresh LogSeq profile opens the demo graph with no API server. Seeding it takes the localStorage keys `current-repo` and `http-server-enabled` plus an empty graph cache file, and isolating `~/.logseq` takes both HOME and `CFFIXED_USER_HOME`. Details: `scripts/logseq-instance/local-storage.ts` and `instance.ts`. The API answers CORS `*` and can run commands, so an instance's token is random per start and never committed.
 - [ ] LogSeq writes to the graph it opens: it rewrites `logseq/config.edn` and adds `logseq/bak/`, today's journal and `pages/contents.md`. The instance therefore opens a copy, `.logseq-instance/graph/`, made fresh on every `start` without `logseq/bak/`, and the committed fixture is only read (#151). `stop` leaves the copy for inspection.
+
+## Writing (probed in #906, for the memory tools of #905)
+
+What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.0.0 app bundle. The server calls none of them today. Each bullet says how it is known. **Probe** means `PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts` re-runs it: it writes only to this worktree's instance copy of the fixture (`scripts/lib/write-target.ts` refuses any other graph, and any page the run did not make), and removes what it made. **Hand check** means it was tried once on that copy and the probe does not repeat it. Nothing here was tried across a restart or a re-index of LogSeq. "Re-read" means LogSeq parsed the page's file again after an edit from outside.
+
+### What breaks or limits the #905 design
+
+- [ ] `createPage` on a page that already exists does nothing, and a page that only a `[[link]]` made already exists. So it can't be the whole of `create` (see createPage and Page properties).
+- [ ] `insertBatchBlock` silently cuts a block's text at a line that reads as a bullet or a heading. `updateBlock` and `appendBlockInPage` keep it, and a re-read then splits it into separate blocks. Text a tool is given must be split into blocks first, or refused.
+- [ ] A property value with a newline adds other properties and blocks on re-read. A value with a `[[link]]` keeps its text only in `:block/properties-text-values`.
+- [ ] After `updateBlock` writes a page's first block with property lines, a later `createPage` with properties can fail (see "Pages without a uuid").
+- [ ] "Writes only inside the namespace" does not hold for `renamePage`, `removeBlock` or page creation. They change or add pages anywhere in the graph. A rename onto an existing page merges the two.
+- [ ] `deletePage` leaves links dangling, and creating the page again does not restore its backlinks until the linking files are re-read.
+- [ ] No insert is idempotent, and a write that did nothing answers like one that worked (`null`, or an entity). A tool must read the graph to tell.
+
+### createPage
+
+- [ ] A namespaced name works (probe). It keeps its case in `original-name`, has `:block/namespace`, and makes each parent as a page with no file. A page with no blocks and no properties gets no file.
+- [ ] Options (probe): `redirect` and `createFirstBlock` are both `true` by default, which moves the app to the page and adds an empty block. `{"redirect": false, "createFirstBlock": false}` does neither. `journal` adds nothing: a date title (`Dec 29th, 2024`) is a journal page without it, and `journal: true` on another title does not make one.
+- [ ] On an existing page it answers that page and ignores the properties and options: no navigation, no new block, no error (probe). This holds for a page only a `[[link]]` made and for a namespace parent. A second identical call is therefore harmless, and a second call with other properties changes nothing.
+- [ ] The name is trimmed, and a leading `#`, surrounding `[[ ]]` and a trailing `/` are stripped (probe). `//` and `..` are kept, so a tool that builds a name from a path must reject them itself.
+- [ ] With no options, the new empty block can open in edit mode (hand check, on a fresh instance; it depends on the app window drawing the block). `insertBlock` and `appendBlockInPage` take `focus: false`.
+
+### Page properties
+
+- [ ] Set at creation, `createPage(name, {key: value})` writes a first block of `key:: value` lines and sets the page's `:block/properties` at once (probe). A linked page in a value is a reference at once and is created if missing. A `[[date]]` creates that journal page (no file). An array value is written as `[[a]], [[b]]`, so each item becomes a page.
+- [ ] Keys (probe): dashed keys are stored as given (`:my-key` in Datalog, `myKey` from the Editor API). Uppercase letters and underscores are kept in the database until a re-read, which lowercases them and turns `_` into `-`.
+- [ ] Values change type on re-read (probe): at once `"2024"` and `"true"` are strings, after it a number and a boolean. A value holding a `[[link]]` becomes the set of linked names, and the rest of the text is gone from `:block/properties`. `:block/properties-text-values` holds the raw text of each value after a re-read; it is absent right after `createPage`.
+- [ ] A value with newlines is written as it is (probe). On re-read, a `key:: value` line in it is another property and a `- ` line is a block.
+- [ ] To change properties, `updateBlock` the first block with all the lines: the page's properties are replaced at once by what the text holds (probe).
+- [ ] `upsertBlockProperty` and `removeBlockProperty` on the first block change the block's content, but the page's `:block/properties` is stale until a re-read (probe). `upsertBlockProperty` on a content block changes that block only. Each answers `null`, a second time too.
+- [ ] `upsertBlockProperty` with a **page** uuid sets the page's properties in the database and writes nothing to the file (probe). They survive a re-read of the file, so a re-index or restart is what would drop them (not tried). Don't use it.
+- [ ] `insertBlock` of a property line before the first block sets the page's properties only after a re-read. `removeBlock` of the first block clears them at once (probe).
+- [ ] To give properties to an existing page with no blocks: `appendBlockInPage` a placeholder, then `updateBlock` it with the lines. It becomes the pre-block and the page's properties are set at once (probe).
+
+### Pages without a uuid
+
+- [ ] When `updateBlock` writes property lines into a page's **first** block, a property-key page or a linked page that did not exist is created **without `:block/uuid`** (probe). `createPage` with that property key, or with a value linking that page, then fails with `Cannot store nil as a value at ...` and creates nothing. `createPage` without properties works. The same text in another block gives the pages a uuid, and appending a block to a uuid-less page gives it one.
+
+### insertBatchBlock
+
+- [ ] Nesting and order are kept, and it answers `null`, so read the page back for the uuids (probe). The same call again adds a second copy.
+- [ ] Position (probe): `sibling: true` puts the blocks after the target and its children, with `before: true` before it; `sibling: false` makes them the target's **first** children. With no `sibling` at all it depends on the target: first children if it has any, else after it. So always pass `sibling`.
+- [ ] The target is a block uuid, or the uuid of a page made by `createPage`. On a page only a `[[link]]` made, the block is stored with a literal `* ` in front (probe). The empty block `createPage` adds by default stays when blocks go after it.
+- [ ] A uuid no block has answers `null` and writes nothing; a string that is no uuid is an error (probe).
+- [ ] What a failure leaves (probe): a node that is not an object, `children` that is not an array, or a `keepUUID` uuid already in use is an error and **nothing** of the batch is written. Other bad input is accepted: `null` or missing `content` writes an empty block, a number writes its text, and `properties` that is not a map writes a junk property. LogSeq stopping part-way was not tried.
+- [ ] A line starting with `- ` (indented or not) or `## ` cuts the block's content there: that line and all after it are dropped, with no error (probe). `* `, `1. ` and lines inside a code fence are kept.
+
+### One block per call: appendBlockInPage and insertBlock
+
+- [ ] Both answer the new block, with its uuid, and a repeat of either adds another (probe).
+- [ ] On a page that does not exist, `appendBlockInPage` creates it with an empty first block and stays where the app was. `insertBlock` creates it and **navigates** to it (probe). A uuid no block has answers `null`.
+
+### Multi-line content (updateBlock and appendBlockInPage)
+
+- [ ] The database keeps the text as given at once; the file and a re-read may not (probe). Two lines, blank lines, a leading `- `, a fenced block and text followed by a property line come back the same.
+- [ ] A `- ` line, indented or not, becomes a child block on re-read, and a `## ` line becomes the next block. Content that is only a property line becomes the page's pre-block and so a page property. Surrounding blanks are trimmed (`updateBlock` at once, `appendBlockInPage` on re-read).
+
+### updateBlock
+
+- [ ] It keeps the block uuid, at once and after a re-read (probe).
+- [ ] It replaces the whole content: a property line that is not in the new text is **gone**. The `properties` option adds lines to the new text only (probe). Send back the property lines you want to keep.
+- [ ] A second identical call, and a uuid no block has, answer `null` and change no block (probe).
+- [ ] A block another block refers to gets an `id::` line in the file, which is what keeps `((uuid))` across a re-index. A block that already has a property got none within 3 s (probe). A re-read of the file kept the uuids of both.
+- [ ] On a block open in the editor, the call answers `null` and a Datalog query still reads the old content; the new content showed within a few seconds (hand check).
+
+### removeBlock
+
+- [ ] It removes the block and its descendants (probe). A `((uuid))` or `{{embed ((uuid))}}` of any of them, **on any page**, is replaced by the removed text, in that page's file too.
+- [ ] A second call answers `null` and changes no block; a string that is no uuid is an error. Removing a page's last block leaves the page and an empty file (probe).
+- [ ] An `{{embed ((uuid))}}` written through the API creates a page named by that uuid (probe).
+
+### deletePage
+
+- [ ] It removes the blocks, moves the file to `logseq/.recycle/` (`pages_<file name>`) and removes the page entity (probe). The app goes to the home view, even when another page was open (probe: it leaves that page).
+- [ ] A page with namespace children loses its blocks and file but **stays as an entity**; the children are untouched. Deleting it again after they are gone removes it (probe).
+- [ ] Referring blocks keep their `[[name]]` and `((uuid))` text. References to a removed page are dropped, and creating it again does not restore them until the referring file is re-read (probe).
+- [ ] A missing page, or a second call, answers `null` (probe).
+
+### renamePage
+
+- [ ] The page keeps its `:db/id` and uuid and its blocks keep theirs; the file is renamed and the app **navigates** to the new name (probe). A third argument of `false` did not stop it (probe).
+- [ ] It rewrites `[[old]]` and `#old` in every referring block and file, renames namespace children, and renames any page whose title holds `[[old]]` (probe). A property line naming the page is rewritten too, but that page's `:block/properties` is stale until a re-read.
+- [ ] It creates missing namespace parents of the new name and leaves the old ones (probe).
+- [ ] **Onto a page that exists, it merges**: the blocks move there, the old page is gone, with no error (probe).
+- [ ] A missing page, a second call or an unchanged name answers `null`. A change of case changes `original-name` (probe).
+
+### Read after write, and the file
+
+- [ ] After `createPage`, `appendBlockInPage`, `insertBatchBlock`, `updateBlock`, `removeBlock`, `renamePage` and `deletePage`, the next Datalog query sees the write (probe). The exceptions are above: page properties after the property methods or a rename, references after a page is created again, and a block open in the editor.
+- [ ] The file follows about a second later (probe: within 3 s for each of those methods). A write that is read from the file, or compared with `:file/last-modified-at`, has to wait for it.
+- [ ] A method or query that answers one bare string (`[:find ?n . ...]`, or `checkEditing` while editing) sends it as **plain text, not JSON** (the query: probe; `checkEditing`: hand check).

@@ -82,7 +82,7 @@ tests/                             - Rust integration tests (Cargo reads tests/*
 └── fixtures/                      - The made-up graph (graph/) and the hub fixture
 
 scripts/
-├── probe-constraints.ts           - Verifies the Datalog/API constraints against a live LogSeq (use the fixture)
+├── probe-constraints.ts           - Verifies the Datalog/API constraints against a live LogSeq (use the fixture); write probes behind PROBE_WRITE=1
 ├── measure-api-calls.ts           - Counts API calls per tool against a live graph (baseline: the real graph)
 ├── measure-output-size.ts         - Output bytes per tool, slim vs full and markdown/compact vs json, through the MCP server
 ├── measure-footprint.ts, measure-latency.ts - Start-up, memory and size of the release binary (#126), and per-tool latency and call counts (#353), against a stub LogSeq (`lib/stub-logseq.ts`)
