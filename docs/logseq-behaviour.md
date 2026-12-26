@@ -92,15 +92,20 @@ What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.
 - [ ] A uuid no block has answers `null` and writes nothing; a string that is no uuid is an error (probe).
 - [ ] What a failure leaves (probe): a node that is not an object, `children` that is not an array, or a `keepUUID` uuid already in use is an error and **nothing** of the batch is written. Other bad input is accepted: `null` or missing `content` writes an empty block, a number writes its text, and `properties` that is not a map writes a junk property. LogSeq stopping part-way was not tried.
 - [ ] Content is cut at the first line, **after the first**, that is a `-` or a run of `#` (one to seven tried) followed by a space or the end of the line, whether or not spaces or a tab indent it: that line and all after it are dropped, with no error (probe). So `- b`, `# b`, `### b`, a lone `-` or `#`, `-` followed by a tab, and `- b` after a CRLF all cut.
-- [ ] Kept (probe): a first line that starts that way (`- a`, `## a`), `-b`, `#tag`, `* `, `+ `, `1. `, `> - `, `---`, and lines inside a closed code fence (backticks or tildes). After a fence that is not closed, the cut still applies, and some text before a fence keeps it from being read as one (below).
+- [ ] Kept (probe): a first line that starts that way (`- a`, `## a`), `-b`, `#tag`, `* `, `+ `, `1. `, `> - `, `---`, and lines inside a closed code fence (backticks or tildes). After a fence that is not closed, the cut still applies.
 - [ ] A `key:: value` line is stored as text. As the first block of a new page (`createPage`, then `insertBatchBlock` on the page uuid) it gives the page no property at once; after a re-read it is the pre-block and the page has the property (probe).
 - [ ] Each line after the first loses up to two blanks of its indentation (a space or a tab counts one), at once, a code block's included: `"a\n    b"` is stored as `"a\n  b"`. With two more spaces in front of every later line the content is stored as given. `appendBlockInPage` and `updateBlock` keep indentation (hand check, #915).
 - [ ] A block that starts with `#` and is the first thing in its page's file is written without `- `, and a re-read takes up to two more blanks off each of its later lines. On a page with a property pre-block no body block is first (hand check, #915).
 
 ### Text LogSeq reads as more than it looks
 
-What the block parser (mldoc) did with content written through `insertBatchBlock`, then re-read (hand check, #915). `src/memory/file_text.rs` refuses each of these.
+What the block parser (mldoc) did with content written through `insertBatchBlock`, then re-read (hand check, #915). `src/memory/file_text.rs` accepts a narrow subset of Markdown, and each of these is outside it.
 
+- [ ] Some text before ``` on its line keeps it from being read as a fence, so the cut applies to what only looks fenced.
+- [ ] `[#X]`, with one ASCII character `X`, is a priority, and a fence after it opens. `[#abc]`, `[#é]` or `[#]` before ``` leave it no fence. A `-` or `#` marker right after a priority (`[#A]- x`) cuts the block there.
+- [ ] Only a bare `<name/>` closes itself. `<br />` or `<img src=x />` waits for `</name>` as an opening tag does, and takes the fence lines up to it, or from a later block the blocks.
+- [ ] A line holding only NBSP, U+3000 or U+000B is text, not blank: it ends no quote or paragraph. LogSeq drops a leading U+FEFF when it reads the file again, so what follows it is read as the block's start.
+- [ ] A `[:` form that holds a list or quote line is not read as hiccup, so that list or quote takes a fence after it.
 - [ ] A line that starts `#+BEGIN_x`, `$$`, `\begin{x}`, `[:` or with an HTML tag or comment takes the lines after it until its end, fence lines included. A `- ` line that then only looks fenced is cut. Unclosed in its block, a later block of the file can close it, and the re-read merges the blocks.
 - [ ] What follows the end of such a construct on its line is read as a new line: `<br /> - x` and `$$a$$ - x` cut at `- x`.
 - [ ] A fence right after a `>` or `[^1]:` line, with no blank line between, is read as part of the quote or footnote.
