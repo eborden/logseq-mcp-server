@@ -74,7 +74,8 @@ pub fn list() -> Vec<Tool> {
     ]
 }
 
-/// Run the tool called `name`, or `None` when there is none. A memory tool is none unless `memory` is configured.
+/// Run the tool called `name`, or `None` when there is none. A memory tool is none unless `memory` is configured, and
+/// with it the `find` tools leave memory pages out (ADR-0047 point 8).
 pub async fn call(
     name: &str,
     client: &LogseqClient,
@@ -91,8 +92,11 @@ pub async fn call(
         explore_context::NAME => Some(explore_context::call(client, tips_enabled, snapshots, arguments).await),
         explore_network::NAME => Some(explore_network::call(client, tips_enabled, snapshots, arguments).await),
         explore_timeline::NAME => Some(explore_timeline::call(client, tips_enabled, clock, snapshots, arguments).await),
-        find_blocks::NAME => Some(find_blocks::call_with(client, tips_enabled, clock, snapshots, semantic, arguments).await),
-        find_pages::NAME => Some(find_pages::call(client, tips_enabled, snapshots, arguments).await),
+        find_blocks::NAME => {
+            let namespace = memory.map(|memory| &memory.namespace);
+            Some(find_blocks::call_with(client, tips_enabled, clock, snapshots, semantic, namespace, arguments).await)
+        }
+        find_pages::NAME => Some(find_pages::call_with(client, tips_enabled, snapshots, memory.map(|memory| &memory.namespace), arguments).await),
         get_block::NAME => Some(get_block::call(client, tips_enabled, snapshots, arguments).await),
         get_current::NAME => Some(get_current::call(client, tips_enabled, arguments).await),
         get_graph::NAME => Some(get_graph::call(client, tips_enabled, arguments).await),

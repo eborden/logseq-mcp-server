@@ -14,6 +14,11 @@
 //! (`re-pattern` / `re-find` over the text with its metacharacters escaped; `:block/properties` for the property),
 //! results are sorted here, newest first (highest block id), since Datalog here has no `:limit`.
 //!
+//! With the memory tools on, blocks on memory pages are left out (ADR-0047 point 8), before the list is counted or
+//! cut. That is 1 more call (`crate::memory_scope`), made only when the search found blocks, and never when `page` is
+//! given: its blocks are all on the page the call names, which is read. A `query` ranked by meaning with no other
+//! filter is not filtered here (#918).
+//!
 //! The whole match list is read in that one query and cut here into pages (ADR-0038). A page holds at most `limit`
 //! hits and at most the character budget (#506, `crate::budget`), the oldest hits last, and when hits are left it
 //! carries a `nextCursor` and says so with a `results_truncated` (the count) or `result_size_truncated` (the budget)
@@ -48,6 +53,8 @@ use crate::dates::{CalendarDate, Clock, DatePreset};
 use crate::edn::PageId;
 use crate::entity::{id_of, page_display_name};
 use crate::errors::{InvalidParameter, ToolError};
+use crate::memory::Namespace;
+use crate::memory_scope::memory_page_ids;
 use crate::meta::{ResultMeta, ResultWarning};
 use crate::pages_by_ids::pages_by_ids;
 use crate::paging::{Cut, PagedCut, STALE_CODE, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
@@ -388,7 +395,7 @@ impl Listing {
 /// position says, if the last hit the page before sent is just before it, and otherwise right after that hit in block
 /// order, with a `cursor_stale` warning (BR-0006).
 pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
-    call_with(client, tips_enabled, clock, snapshots, None, arguments).await
+    call_with(client, tips_enabled, clock, snapshots, None, None, arguments).await
 }
 
 /// What the next cursor carries as arguments: the list's own, and whether it was ranked.
@@ -401,13 +408,15 @@ fn token_args(stored: &Map<String, Value>, ranked: bool) -> Map<String, Value> {
 }
 
 /// [`call`] with semantic search (#789): a `query` is ranked by meaning when `semantic` can do it, and is searched literally, with a warning
-/// that says why, when it can't (`None` is a server with no `semantic` section).
+/// that says why, when it can't (`None` is a server with no `semantic` section). With the memory tools' namespace in
+/// `memory` (`None` when they are off), the blocks on its memory pages are left out.
 pub async fn call_with(
     client: &LogseqClient,
     tips_enabled: bool,
     clock: Clock,
     snapshots: &Snapshots,
     semantic: Option<&SemanticSearch>,
+    memory: Option<&Namespace>,
     arguments: Option<JsonObject>,
 ) -> Result<CallToolResult, ToolError> {
     let asked = parse_args::<Args>(arguments.as_ref())?;
@@ -426,7 +435,7 @@ pub async fn call_with(
         Some(resume) => resume.cursor.args.clone(),
         None => stored_arguments(&args, &filters),
     };
-    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || listing_of(client, &args, &filters, semantic, clock)).await?;
+    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || listing_of(client, &args, &filters, semantic, memory, clock)).await?;
     let listing = &*served.list;
     let first_page = resume.is_none();
     let Some(matches) = &listing.matches else {
@@ -498,12 +507,19 @@ pub async fn call_with(
 
 /// The list of a first call, or of a cursor whose snapshot is gone: the pages named are resolved, then the one search
 /// runs. These are the first page's calls and no more, so no call ceiling rises (ADR-0038).
-async fn listing_of(client: &LogseqClient, args: &Args, filters: &Filters, semantic: Option<&SemanticSearch>, clock: Clock) -> Result<Listing, ToolError> {
+async fn listing_of(
+    client: &LogseqClient,
+    args: &Args,
+    filters: &Filters,
+    semantic: Option<&SemanticSearch>,
+    memory: Option<&Namespace>,
+    clock: Clock,
+) -> Result<Listing, ToolError> {
     // The pages, resolved after every argument is checked, so a refusal makes no call
     let scope = resolve_scope(client, args.page.as_deref(), args.links_to.as_deref().unwrap_or_default()).await?;
     let filters = filters.clone().scoped(scope);
-    let Some(query) = filters.query.as_deref() else { return read_listing(client, &filters).await };
-    match semantic::rank(client, semantic, query, &filters, clock).await? {
+    let Some(query) = filters.query.as_deref() else { return read_listing(client, &filters, memory).await };
+    match semantic::rank(client, semantic, query, &filters, memory, clock).await? {
         semantic::Outcome::Ranked(ranked) => {
             let mut notes = filters.scope.notes.clone();
             notes.warnings.extend(ranked.warnings);
@@ -512,7 +528,7 @@ async fn listing_of(client: &LogseqClient, args: &Args, filters: &Filters, seman
         semantic::Outcome::Unanswered => Ok(Listing { matches: None, notes: filters.scope.notes.clone(), asked: filters.describe(), searched_text: None, ranking: None }),
         // The search that can still run is run, and the warning says what was done instead and why (BR-0003, BR-0006)
         semantic::Outcome::Literal(warning) => {
-            let mut listing = read_listing(client, &filters.as_literal()).await?;
+            let mut listing = read_listing(client, &filters.as_literal(), memory).await?;
             listing.notes.warnings.push(warning);
             Ok(listing)
         }
@@ -520,8 +536,8 @@ async fn listing_of(client: &LogseqClient, args: &Args, filters: &Filters, seman
 }
 
 /// The one search, with the pages of `filters` resolved.
-async fn read_listing(client: &LogseqClient, filters: &Filters) -> Result<Listing, ToolError> {
-    Ok(Listing { matches: find(client, filters).await?, notes: filters.scope.notes.clone(), asked: filters.describe(), searched_text: filters.text.clone(), ranking: None })
+async fn read_listing(client: &LogseqClient, filters: &Filters, memory: Option<&Namespace>) -> Result<Listing, ToolError> {
+    Ok(Listing { matches: find(client, filters, memory).await?, notes: filters.scope.notes.clone(), asked: filters.describe(), searched_text: filters.text.clone(), ranking: None })
 }
 
 /// The two content blocks of a search LogSeq did not answer: `[]` and the warning, which is no `howToFetchAll`, so
@@ -724,7 +740,7 @@ impl SearchResults {
 /// which only [`call`] applies (#506, ADR-0038): it reads the first page of the list and keeps no snapshot, so a cut
 /// carries no `nextCursor` (`hasMore` is false) and its warning offers the raise of `limit` alone.
 pub async fn find_blocks_with_meta(client: &LogseqClient, filters: &Filters, limit: u64, include_context: bool, slim_results: bool) -> Result<SearchResults, ToolError> {
-    let listing = read_listing(client, filters).await?;
+    let listing = read_listing(client, filters, None).await?;
     let Some(matches) = &listing.matches else { return Ok(SearchResults { results: Vec::new(), meta: unavailable_meta(&listing) }) };
     let page_size = limit.min(MAX_FIND_LIMIT) as usize;
     let shown = page_size.min(matches.len());
@@ -899,11 +915,17 @@ fn full_result(block: &Value, context: Option<&Context>) -> Value {
 }
 
 /// The blocks that match `filters`, newest first (highest block id first) and not cut, or `None` when LogSeq
-/// answers `null`. One call.
-async fn find(client: &LogseqClient, filters: &Filters) -> Result<Option<Vec<Value>>, ToolError> {
+/// answers `null`. One call, and with `memory` 1 more when blocks were found and no `page` is named: the ids of the
+/// memory pages, whose blocks are left out.
+async fn find(client: &LogseqClient, filters: &Filters, memory: Option<&Namespace>) -> Result<Option<Vec<Value>>, ToolError> {
     let search = queries::find_blocks(&filters.matching());
     let answer = client.execute_datalog_query(&search.text, &search.inputs).await?;
     let Some(mut matches) = wire::hits(&answer, filters.text.is_some())? else { return Ok(None) };
+    // With `page`, every hit is on the page the call names, so there is nothing to leave out
+    if let Some(namespace) = memory.filter(|_| filters.scope.page.is_none() && !matches.is_empty()) {
+        let memories = memory_page_ids(client, namespace).await?;
+        matches.retain(|block| block_page_id(block).is_none_or(|page| !memories.contains(&page)));
+    }
     // Ids are unique, and a sort that keeps ties in order
     matches.sort_by_key(|block| std::cmp::Reverse(block_id(block)));
     Ok(Some(matches))

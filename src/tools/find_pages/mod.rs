@@ -4,7 +4,7 @@
 //! with `null` and the closest names) and `property` with `value` (a page property).
 //!
 //! Calls: 1 (`logseq.Editor.getAllPages`), whatever the filter, `limit`, number of names or number
-//! of aliases. The `alias` ids, `file` and `properties` ride on every page entity, so the alias groups are
+//! of aliases, with the memory tools on or off. The `alias` ids, `file` and `properties` ride on every page entity, so the alias groups are
 //! folded here (#171), the names are resolved here, the property is matched here, and the list is cut into pages
 //! here. Resolving a name does the name and alias routes of the page resolver (BR-0010) over that one answer. The
 //! namespace-leaf and ISO-date routes are not part of it: they find a page by something other than a name it
@@ -17,6 +17,11 @@
 //! snapshot the first call kept, with no LogSeq call, or, when the snapshot is gone, with the one call the first page
 //! made, resuming at the first page named after the last one sent (`cursor_stale` says when the list moved). A page is
 //! never cut inside its names (BR-0007), so a first page over the budget comes back alone and the cursor moves past it.
+//!
+//! With the memory tools on, memory pages are left out (ADR-0047 point 8, `crate::memory_scope`), told from the
+//! properties on the same answer, before the list is counted or cut. A page `names` finds is still read; no suggestion
+//! for a missed name is a memory page or one of its aliases.
+//!
 //! The `names` answers are the request as the server read it: page 1 carries them, never cut, and the pages after it
 //! don't repeat them: they describe the request, which page 1 said and the token carries (maintainer, #551: "No need to repeat them."). A list under the budget and the limit is as it was, byte for byte.
 //!
@@ -42,6 +47,8 @@ use crate::cursor::{Anchor, Cursor, Position, SnapshotKey, decode, encode, inval
 use crate::errors::{InvalidParameter, MAX_CANDIDATES, ToolError};
 use crate::fuzzy;
 use crate::js;
+use crate::memory::Namespace;
+use crate::memory_scope::is_memory_page;
 use crate::meta::ResultWarning;
 use crate::order;
 use crate::output_format::ListFormat;
@@ -190,6 +197,17 @@ fn stored_arguments(args: &Args) -> Map<String, Value> {
 /// position says, if the last page the page before sent is just before it, and otherwise right after that page in name
 /// order, with a `cursor_stale` warning (BR-0006).
 pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, tips_enabled, snapshots, None, arguments).await
+}
+
+/// [`call`] with the memory tools' namespace (`None` when they are off): the memory pages under it are left out.
+pub async fn call_with(
+    client: &LogseqClient,
+    tips_enabled: bool,
+    snapshots: &Snapshots,
+    memory: Option<&Namespace>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let asked = parse_args::<Args>(arguments.as_ref())?;
     let now = Instant::now();
     let (args, resume) = match asked.cursor.clone() {
@@ -207,7 +225,7 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, snapshots: &Snapsho
         Some(resume) => resume.cursor.args.clone(),
         None => stored_arguments(&args),
     };
-    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || listing_of(client, &args, property.as_ref())).await?;
+    let served = serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || listing_of(client, &args, property.as_ref(), memory)).await?;
     let listing = &*served.list;
     let total = listing.pages.len();
     let (start, stale) = match &resume {
@@ -443,6 +461,19 @@ fn answer_names(names: &[String], entries: &[Entry<'_>], pages: &[&ListedEntity]
     (answers, found)
 }
 
+/// The pages a missed name may be answered with as a suggestion: every page but the memory pages, their aliases
+/// among them. An alias that a listed page declares too stays, since it is that page's name as well.
+fn suggestable<'a>(pages: &[&'a ListedEntity], entries: &[Entry<'_>], hidden: &[bool]) -> Vec<&'a ListedEntity> {
+    let listed: HashSet<i64> = entries
+        .iter()
+        .zip(hidden)
+        .filter(|(_, hidden)| !**hidden)
+        .flat_map(|(entry, _)| std::iter::once(entry.page).chain(entry.aliases.iter().copied()))
+        .map(|page| page.id)
+        .collect();
+    pages.iter().copied().filter(|page| listed.contains(&page.id)).collect()
+}
+
 /// Non-journal pages in name order, at most `limit` of them (#61). Each page carries its aliases, which use no
 /// `limit` slots (#171). `text` matches the page's name or any alias, and returns the page with all its aliases.
 /// `names` keeps the pages one of the names finds, and `property` with `value` or `any_of` the pages that have the property; all
@@ -456,7 +487,7 @@ fn answer_names(names: &[String], entries: &[Entry<'_>], pages: &[&ListedEntity]
 /// This is the first page before the character budget (#507), which only [`call`] applies.
 pub async fn find_pages(client: &LogseqClient, args: &Args) -> Result<FindPagesResult, ToolError> {
     let property = property_filter(args)?;
-    let listing = listing_of(client, args, property.as_ref()).await?;
+    let listing = listing_of(client, args, property.as_ref(), None).await?;
     let view = View {
         listing: &listing,
         start: 0,
@@ -621,7 +652,7 @@ impl View<'_> {
 
 /// The list of a first call, or of a cursor whose snapshot is gone: the one `getAllPages` call, then every filter
 /// applied. These are the first page's calls and no more, so no call ceiling rises (ADR-0038).
-async fn listing_of(client: &LogseqClient, args: &Args, property: Option<&PropertyFilter>) -> Result<Listing, ToolError> {
+async fn listing_of(client: &LogseqClient, args: &Args, property: Option<&PropertyFilter>, memory: Option<&Namespace>) -> Result<Listing, ToolError> {
     let answer = client.call_api(wire::METHOD, &[]).await?;
     // `null` is not `[]` (BR-0011). An empty array is a graph with no pages. `null` may mean no graph
     // is open or LogSeq is re-indexing, so the empty list is reported with a warning instead of
@@ -648,9 +679,15 @@ async fn listing_of(client: &LogseqClient, args: &Args, property: Option<&Proper
     let mut entries = nest_aliases(&pages);
     entries.sort_by(|a, b| by_name(a.page, b.page));
 
+    // Which entries are memory pages: left out below unless `names` finds them, the pages the call itself names
+    let hidden: Vec<bool> = entries
+        .iter()
+        .map(|entry| memory.is_some_and(|namespace| is_memory_page(namespace, &entry.page.name, entry.page.properties.as_ref())))
+        .collect();
+
     let (names, named) = match args.names.as_deref() {
         Some(names) => {
-            let (answers, found) = answer_names(names, &entries, &pages);
+            let (answers, found) = answer_names(names, &entries, &suggestable(&pages, &entries, &hidden));
             (Some(answers), Some(found))
         }
         None => (None, None),
@@ -661,6 +698,10 @@ async fn listing_of(client: &LogseqClient, args: &Args, property: Option<&Proper
     entries.retain(|entry| {
         let at = position;
         position += 1;
+        // a memory page stays only when `names` finds it
+        if hidden[at] && !named.as_ref().is_some_and(|found| found.contains(&at)) {
+            return false;
+        }
         text.as_ref().is_none_or(|lower| {
             entry.page.name.to_lowercase().contains(lower) || entry.aliases.iter().any(|alias| alias.name.to_lowercase().contains(lower))
         }) && named.as_ref().is_none_or(|found| found.contains(&at))

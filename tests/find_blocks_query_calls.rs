@@ -18,6 +18,7 @@ use common::{MockLogseq, client, methods, mock_logseq_answering, uuid};
 use logseq_mcp_server::dates::Clock;
 use logseq_mcp_server::edn::BlockUuid;
 use logseq_mcp_server::errors::ToolError;
+use logseq_mcp_server::memory::Namespace;
 use logseq_mcp_server::semantic::chunker::CHUNKER_VERSION;
 use logseq_mcp_server::semantic::config::SemanticConfig;
 use logseq_mcp_server::semantic::embedder::{Embedder, FakeEmbedder};
@@ -223,7 +224,7 @@ fn arguments(value: Value) -> Option<rmcp::model::JsonObject> {
 }
 
 async fn call_at(clock: Clock, logseq: &MockLogseq, snapshots: &Snapshots, search: Option<&SemanticSearch>, args: Value) -> Result<(Vec<Value>, Value), ToolError> {
-    let result = find_blocks::call_with(&client(logseq), true, clock, snapshots, search, arguments(args)).await?;
+    let result = find_blocks::call_with(&client(logseq), true, clock, snapshots, search, None, arguments(args)).await?;
     let content = serde_json::to_value(&result).unwrap()["content"].clone();
     let results = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
     let meta = serde_json::from_str::<Value>(content[1]["text"].as_str().unwrap()).unwrap()["meta"].clone();
@@ -351,6 +352,33 @@ async fn the_other_filters_are_applied_first_and_the_ranking_is_over_what_they_l
     assert_eq!(methods(&logseq), [DATALOG], "the one filtered list is the only call, and it holds the blocks already");
     assert_eq!((meta["ranking"]["ranked"].clone(), meta["ranking"]["candidates"].clone()), (json!(3), json!(3)));
     assert_eq!(meta["totals"]["matches"], 3);
+}
+
+#[tokio::test]
+async fn with_the_memory_tools_on_a_filtered_ranking_holds_no_block_of_a_memory_page() {
+    // Page 6 (block 3 of the `doing` blocks 2, 3 and 5) is a memory: the filtered list loses it before it is ranked
+    let graph = main_graph();
+    let logseq = mock_logseq_answering(move |request| {
+        if request["args"][0].as_str().is_some_and(|query| query.contains("clojure.string/starts-with?")) {
+            json!([[{"id": 6, "properties": {"agent-memory": true}}]])
+        } else {
+            answer(&graph, request)
+        }
+    })
+    .await;
+    let index = main_index().await;
+    let search = index.search();
+    let args = arguments(json!({"query": "importer crashes on files", "property": "status", "value": "doing"}));
+    let result = find_blocks::call_with(&client(&logseq), false, NOW, &snapshots(), Some(&search), Some(&Namespace::default()), args).await.unwrap();
+    let content = serde_json::to_value(&result).unwrap()["content"].clone();
+    let results: Vec<Value> = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let meta = serde_json::from_str::<Value>(content[1]["text"].as_str().unwrap()).unwrap()["meta"].clone();
+
+    let expected = ranked(&index, "importer crashes on files", Some(&[2, 5])).await;
+    assert_eq!(ids(&results), expected.iter().map(|id| uuid(*id)).collect::<Vec<_>>());
+    assert_eq!((meta["ranking"]["candidates"].clone(), meta["totals"]["matches"].clone()), (json!(2), json!(2)));
+    assert_eq!(codes(&meta), Vec::<String>::new(), "leaving memory pages out warns of nothing");
+    assert_eq!(methods(&logseq), [DATALOG, DATALOG]);
 }
 
 #[tokio::test]
