@@ -180,6 +180,8 @@ export interface SectionOptions {
   /** Replaces the stub's endpoint, for a test of an endpoint that is not there. */
   endpoint?: string;
   dimension?: number;
+  /** Adds a `memory` section with its defaults, which turns the memory tools on (#918). */
+  memory?: boolean;
 }
 
 /**
@@ -228,6 +230,7 @@ export class SemanticDir {
         documentPrefix: DOCUMENT_PREFIX,
       };
     }
+    if (options.memory) config.memory = {};
     await writeFile(this.configPath, JSON.stringify(config), { mode: 0o600 });
   }
 

@@ -65,6 +65,8 @@ npm run test:integration -- tests/integration/semantic-query.test.ts
 
 It takes about two minutes: one test waits out the 15 seconds the server gives an embedder that never answers, two wait out the 30 seconds of a writer lease (one left by a killed server, since the MCP client's `close` kills the process, and one of a server the test suspends with `SIGSTOP`), and each server builds its index of the fixture (about 2 seconds).
 
+`memory-semantic.test.ts` (#918) uses the same helpers with a `memory` section added: it builds an index with the memory tools off, restarts the server over it with them on, and so waits out one 30-second writer lease.
+
 How it differs from the other suites (`helpers/semantic-setup.ts`):
 
 - **Its own config, outside the repo.** The index is kept next to the config file (`semantic-index.sqlite`) and the server refuses a path inside the repository it was started from or inside the graph directory. The instance's config, `.logseq-instance/config.json`, is inside the repository, so the suite would get no index from it. Each server therefore gets a fresh `mkdtemp` directory under the OS temp directory, holding a config with the instance's `apiUrl` and `authToken` (copied from `connectFixture()`, mode 0600) and a `semantic` section, passed to the server in `LOGSEQ_MCP_CONFIG`. A directory inside the checkout or the fixture graph is refused before anything is written. Every directory is its own, so two files, workers or runs never share an index or its lease, and each is removed when its tests are done. No new config key moves the index.
