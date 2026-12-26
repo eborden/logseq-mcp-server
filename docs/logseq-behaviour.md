@@ -53,7 +53,7 @@ What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.
 ### What breaks or limits the #905 design
 
 - [ ] `createPage` on a page that already exists does nothing, and a page that only a `[[link]]` made already exists. So it can't be the whole of `create` (see createPage and Page properties).
-- [ ] `insertBatchBlock` silently cuts a block's text at a line that reads as a bullet or a heading. `updateBlock` and `appendBlockInPage` keep it, and a re-read then splits it into separate blocks. Text a tool is given must be split into blocks first, or refused.
+- [ ] `insertBatchBlock` silently drops a block's text from a later line that starts with `-` or `#` (the rule is under insertBatchBlock). `updateBlock` and `appendBlockInPage` keep it, and a re-read then splits it into separate blocks. Text a tool is given must be split into blocks first, or refused.
 - [ ] A property value with a newline adds other properties and blocks on re-read. A value with a `[[link]]` keeps its text only in `:block/properties-text-values`.
 - [ ] After `updateBlock` writes a page's first block with property lines, a later `createPage` with properties can fail (see "Pages without a uuid").
 - [ ] "Writes only inside the namespace" does not hold for `renamePage`, `removeBlock` or page creation. They change or add pages anywhere in the graph. A rename onto an existing page merges the two.
@@ -75,14 +75,14 @@ What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.
 - [ ] Values change type on re-read (probe): at once `"2024"` and `"true"` are strings, after it a number and a boolean. A value holding a `[[link]]` becomes the set of linked names, and the rest of the text is gone from `:block/properties`. `:block/properties-text-values` holds the raw text of each value after a re-read; it is absent right after `createPage`.
 - [ ] A value with newlines is written as it is (probe). On re-read, a `key:: value` line in it is another property and a `- ` line is a block.
 - [ ] To change properties, `updateBlock` the first block with all the lines: the page's properties are replaced at once by what the text holds (probe).
-- [ ] `upsertBlockProperty` and `removeBlockProperty` on the first block change the block's content, but the page's `:block/properties` is stale until a re-read (probe). `upsertBlockProperty` on a content block changes that block only. Each answers `null`, a second time too.
+- [ ] `upsertBlockProperty` and `removeBlockProperty` on the first block change the block and the file, but the page's `:block/properties` is stale until a re-read (probe). `upsertBlockProperty` on a content block changes that block only. Each answers `null`, a second time too.
 - [ ] `upsertBlockProperty` with a **page** uuid sets the page's properties in the database and writes nothing to the file (probe). They survive a re-read of the file, so a re-index or restart is what would drop them (not tried). Don't use it.
 - [ ] `insertBlock` of a property line before the first block sets the page's properties only after a re-read. `removeBlock` of the first block clears them at once (probe).
 - [ ] To give properties to an existing page with no blocks: `appendBlockInPage` a placeholder, then `updateBlock` it with the lines. It becomes the pre-block and the page's properties are set at once (probe).
 
 ### Pages without a uuid
 
-- [ ] When `updateBlock` writes property lines into a page's **first** block, a property-key page or a linked page that did not exist is created **without `:block/uuid`** (probe). `createPage` with that property key, or with a value linking that page, then fails with `Cannot store nil as a value at ...` and creates nothing. `createPage` without properties works. The same text in another block gives the pages a uuid, and appending a block to a uuid-less page gives it one.
+- [ ] When `updateBlock` writes property lines into a page's **first** block, a property-key page or a linked page that did not exist is created **without `:block/uuid`** (probe). `createPage` with that property key, or with a value linking that page, then fails with `Cannot store nil as a value at ...` and creates nothing. `createPage` without properties works. A new key and link written the same way into a later block give both pages a uuid, and appending a block to a uuid-less page gives it one.
 
 ### insertBatchBlock
 
@@ -91,7 +91,9 @@ What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.
 - [ ] The target is a block uuid, or the uuid of a page made by `createPage`. On a page only a `[[link]]` made, the block is stored with a literal `* ` in front (probe). The empty block `createPage` adds by default stays when blocks go after it.
 - [ ] A uuid no block has answers `null` and writes nothing; a string that is no uuid is an error (probe).
 - [ ] What a failure leaves (probe): a node that is not an object, `children` that is not an array, or a `keepUUID` uuid already in use is an error and **nothing** of the batch is written. Other bad input is accepted: `null` or missing `content` writes an empty block, a number writes its text, and `properties` that is not a map writes a junk property. LogSeq stopping part-way was not tried.
-- [ ] A line starting with `- ` (indented or not) or `## ` cuts the block's content there: that line and all after it are dropped, with no error (probe). `* `, `1. ` and lines inside a code fence are kept.
+- [ ] Content is cut at the first line, **after the first**, that is a `-` or a run of `#` (one to seven tried) followed by a space or the end of the line, whether or not spaces or a tab indent it: that line and all after it are dropped, with no error (probe). So `- b`, `# b`, `### b`, a lone `-` or `#`, `-` followed by a tab, and `- b` after a CRLF all cut.
+- [ ] Kept (probe): a first line that starts that way (`- a`, `## a`), `-b`, `#tag`, `* `, `+ `, `1. `, `> - `, `---`, and lines inside a closed code fence (backticks or tildes). After a fence that is not closed, the cut still applies.
+- [ ] A `key:: value` line is stored as text. As the first block of a new page (`createPage`, then `insertBatchBlock` on the page uuid) it gives the page no property at once; after a re-read it is the pre-block and the page has the property (probe).
 
 ### One block per call: appendBlockInPage and insertBlock
 
@@ -100,15 +102,17 @@ What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.
 
 ### Multi-line content (updateBlock and appendBlockInPage)
 
-- [ ] The database keeps the text as given at once; the file and a re-read may not (probe). Two lines, blank lines, a leading `- `, a fenced block and text followed by a property line come back the same.
-- [ ] A `- ` line, indented or not, becomes a child block on re-read, and a `## ` line becomes the next block. Content that is only a property line becomes the page's pre-block and so a page property. Surrounding blanks are trimmed (`updateBlock` at once, `appendBlockInPage` on re-read).
+- [ ] At once the database holds the text apart from surrounding blanks: `appendBlockInPage` drops the leading ones, `updateBlock` both (probe). The file and a re-read may differ further. These come back the same: two lines, blank lines, a leading `- ` or `## `, a closed fence, text followed by a property line, and later lines starting with `#tag` or `+ `.
+- [ ] On re-read (probe), a later line starting with `- ` (indented by spaces or a tab, or after a CRLF) or a lone `-` becomes a child block, and one starting with `# `, `## ` or `### ` becomes the next block. Content that is only a property line becomes the page's pre-block and so a page property. The trailing blanks `appendBlockInPage` kept are trimmed.
 
 ### updateBlock
 
 - [ ] It keeps the block uuid, at once and after a re-read (probe).
 - [ ] It replaces the whole content: a property line that is not in the new text is **gone**. The `properties` option adds lines to the new text only (probe). Send back the property lines you want to keep.
 - [ ] A second identical call, and a uuid no block has, answer `null` and change no block (probe).
-- [ ] A block another block refers to gets an `id::` line in the file, which is what keeps `((uuid))` across a re-index. A block that already has a property got none within 3 s (probe). A re-read of the file kept the uuids of both.
+- [ ] A block another block refers to gets an `id::` line in the file. A block that already has a property got none, neither within 3 s of the reference nor after a later `updateBlock` (probe).
+- [ ] A re-read after an outside edit kept the uuid of all three: a referred block with an `id::` line, a referred block with a property and no line, and an unreferenced block (probe).
+- [ ] Background, not tried here: LogSeq relies on the `id::` line to keep a uuid across a re-index. If it does, a `((uuid))` to a block that has a property would not survive one.
 - [ ] On a block open in the editor, the call answers `null` and a Datalog query still reads the old content; the new content showed within a few seconds (hand check).
 
 ### removeBlock
