@@ -9,6 +9,7 @@ use crate::wire::{Properties, PropertyValue};
 // A module of its own, so nothing else here (the write code to come included) can reach the private fields of
 // `MemoryPath` and `Namespace` and build one without parsing (ADR-0046 point 4).
 mod path;
+pub mod file_text;
 pub mod lines;
 
 pub use path::{DEFAULT_NAMESPACE, MAX_NAMESPACE_CHARS, MAX_PATH_CHARS, MAX_SEGMENTS, MemoryPath, Namespace};
