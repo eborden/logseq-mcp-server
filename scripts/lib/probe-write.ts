@@ -211,18 +211,19 @@ async function probeCreatePage(h: Harness) {
 
   const existing = `${PROBE_PREFIX} existing`;
   await h.create(existing, { [`${PROBE_PREFIX}-type`]: 'first' });
-  const again = await h.attempt('logseq.Editor.createPage', existing, { [`${PROBE_PREFIX}-type`]: 'second' }, { redirect: true });
-  line('on an existing page, new properties: answers', described(again));
+  const again = await h.effect('logseq.Editor.createPage', existing, { [`${PROBE_PREFIX}-type`]: 'second' }, { redirect: true });
+  line('on an existing page, new properties and default options', again);
   line('  properties afterwards / navigated', `${JSON.stringify((await h.properties(existing)).properties)} / ${(await h.currentPage()) === existing}`);
 
   const linker = `${PROBE_PREFIX} linker`;
   await h.create(linker);
   await h.append(linker, `to [[${PROBE_PREFIX} stub]]`);
-  const onStub = await h.attempt('logseq.Editor.createPage', `${PROBE_PREFIX} stub`, { [`${PROBE_PREFIX}-type`]: 'x' }, { redirect: false });
-  line('on a page that only a link made, with properties', described(onStub));
+  const onStub = await h.effect('logseq.Editor.createPage', `${PROBE_PREFIX} stub`, { [`${PROBE_PREFIX}-type`]: 'x' }, { redirect: false });
+  line('on a page that only a link made, with properties', onStub);
   line('  its properties / blocks', `${JSON.stringify((await h.properties(`${PROBE_PREFIX} stub`)).properties)} / ${(await h.tree(`${PROBE_PREFIX} stub`)).length}`);
-  await h.create(`${PROBE_PREFIX}/create`, { [`${PROBE_PREFIX}-type`]: 'x' });
-  line('on a namespace parent, with properties: its properties', (await h.properties(`${PROBE_PREFIX}/create`)).properties);
+  const onParent = await h.effect('logseq.Editor.createPage', `${PROBE_PREFIX}/create`, { [`${PROBE_PREFIX}-type`]: 'x' }, { redirect: false });
+  line('on a namespace parent, with properties', onParent);
+  line('  its properties', (await h.properties(`${PROBE_PREFIX}/create`)).properties);
 }
 
 async function probeProperties(h: Harness) {
@@ -283,12 +284,17 @@ async function probeProperties(h: Harness) {
   const removedAgain = await h.attempt('logseq.Editor.removeBlockProperty', preNow, k('desc'));
   line('removeBlockProperty on the pre-block, twice', [described(removed), described(removedAgain)].join(', '));
   line('  pre-block content / page properties at once', `${JSON.stringify(await h.content(preNow))} / ${JSON.stringify((await h.properties(change)).properties)}`);
-  const updated = await h.update(preNow, `${k('type')}:: project\n${k('desc')}:: d2`);
+  const unsaved = await h.until(async () => (await h.fileText(change))?.includes(`${k('desc')}::`) === false);
+  if (unsaved === undefined) throw new Error('removeBlockProperty did not reach the file within 10 s');
+  await h.reread(change);
+  line('  page properties after re-reading the file', (await h.properties(change)).properties);
+  const preLast = await h.firstUuid(change);
+  const updated = await h.update(preLast, `${k('type')}:: project\n${k('desc')}:: d2`);
   line('updateBlock on the pre-block with property lines', described(updated));
   line('  page properties at once', (await h.properties(change)).properties);
-  await h.update(preNow, `${k('type')}:: reference`);
+  await h.update(preLast, `${k('type')}:: reference`);
   line('  updateBlock again with one line: properties', (await h.properties(change)).properties);
-  await h.write('logseq.Editor.removeBlock', preNow);
+  await h.write('logseq.Editor.removeBlock', preLast);
   line('removeBlock of the pre-block: page properties / blocks', `${JSON.stringify((await h.properties(change)).properties)} / ${await h.shown(change)}`);
 
   const onContent = `${PROBE_PREFIX} content-property`;
@@ -348,8 +354,10 @@ async function probeUuidlessPages(h: Harness) {
   line('  then createPage without properties', described(bare));
 
   const second = (await h.tree(host))[1].uuid;
-  await h.update(second, `${PROBE_PREFIX}-otherkey:: v`);
-  line('updateBlock of another block: key page has a uuid', await hasUuid(`${PROBE_PREFIX}-otherkey`));
+  const otherKey = `${PROBE_PREFIX}-otherkey`;
+  const otherLink = `${PROBE_PREFIX} otherlink`;
+  await h.update(second, `${otherKey}:: see [[${otherLink}]]`);
+  line('the same in another block', `key page has a uuid: ${await hasUuid(otherKey)}, linked page: ${await hasUuid(otherLink)}`);
   await h.append(link, 'body');
   await h.until(async () => hasUuid(link), 5000);
   line('appending a block to the uuid-less page: it has one now', await hasUuid(link));
@@ -441,7 +449,31 @@ async function probeBatch(h: Harness) {
     ['star', 'a\n* b'],
     ['number', 'a\n1. b'],
     ['plain', 'a\nb'],
-    ['fenced dash', '```\n- b\n```\nafter']
+    ['fenced dash', '```\n- b\n```\nafter'],
+    ['dash on the first line', '- a'],
+    ['heading on the first line', '## a'],
+    ['dash on the first of two', '- a\nb'],
+    ['one hash', 'a\n# b'],
+    ['three hashes', 'a\n### b'],
+    ['six hashes', 'a\n###### b'],
+    ['seven hashes', 'a\n####### b'],
+    ['indented heading', 'a\n  ## b'],
+    ['tab dash', 'a\n\t- b'],
+    ['CRLF dash', 'a\r\n- b'],
+    ['lone dash last', 'a\n-'],
+    ['lone dash between', 'a\n-\nb'],
+    ['lone hash last', 'a\n#'],
+    ['dash without a space', 'a\n-b'],
+    ['hash without a space', `a\n#${PROBE_PREFIX}-tag`],
+    ['tab heading', 'a\n\t# b'],
+    ['dash then a tab', 'a\n-\tb'],
+    ['plus', 'a\n+ b'],
+    ['rule', 'a\n---\nb'],
+    ['quoted dash', 'a\n> - b'],
+    ['fenced heading', '```\n# b\n```\nafter'],
+    ['tilde fence', '~~~\n- b\n~~~\nafter'],
+    ['unclosed fence', 'a\n```\n- b'],
+    ['property after text', `a\n${k('key')}:: v`]
   ];
   for (const [label, text] of variants) {
     const page = `${PROBE_PREFIX} batch-content ${label}`;
@@ -449,6 +481,16 @@ async function probeBatch(h: Harness) {
     await h.batch((await h.page(page)).uuid, [{ content: text }], { sibling: false });
     line(`${label}: ${JSON.stringify(text)} is stored as`, JSON.stringify((await h.tree(page))[0]?.content));
   }
+
+  heading('insertBatchBlock content that reads as a property');
+  const viaBatch = `${PROBE_PREFIX} batch-property`;
+  await h.create(viaBatch);
+  await h.batch((await h.page(viaBatch)).uuid, [{ content: `${k('key')}:: v` }, { content: 'body' }], { sibling: false });
+  line('a property line first, on a new page: blocks', await h.shown(viaBatch));
+  line('  page properties at once', (await h.properties(viaBatch)).properties);
+  await h.saved(viaBatch, 'body');
+  line('  after re-reading the file: blocks', await h.reread(viaBatch));
+  line('  after re-reading the file: page properties', (await h.properties(viaBatch)).properties);
 
   heading('the alternative: one block per call');
   await h.read('logseq.App.pushState', 'home');
@@ -480,6 +522,15 @@ async function probeContent(h: Harness) {
     ['property line only', `${PROBE_PREFIX}-key:: value`],
     ['text then property line', `text\n${PROBE_PREFIX}-key:: value`],
     ['fenced bullet', '```\n- in a fence\n```'],
+    ['one hash line', 'line one\n# a heading'],
+    ['three hashes line', 'line one\n### a heading'],
+    ['tab bullet', 'line one\n\t- tabbed'],
+    ['CRLF bullet', 'line one\r\n- a bullet'],
+    ['lone dash line', 'line one\n-'],
+    ['hash without a space', `line one\n#${PROBE_PREFIX}-tag`],
+    ['plus line', 'line one\n+ plus'],
+    ['leading heading', '## starts with a heading'],
+    ['fenced heading', '```\n# in a fence\n```'],
     ['padded', '  padded  \n\n']
   ];
   for (const method of ['appendBlockInPage', 'updateBlock'] as const) {
@@ -527,9 +578,12 @@ async function probeUpdate(h: Harness) {
   await h.update(a.uuid, 'gamma', { properties: { [`${PROBE_PREFIX}-other`]: 'o' } });
   line('with the properties option', JSON.stringify(await h.content(a.uuid)));
   await h.saved(name, 'gamma');
+  line('then, id:: in the file for the block with a property', ((await h.fileText(name)) ?? '').includes(a.uuid));
   await h.reread(name);
-  line('after re-reading the file: referenced block keeps uuid', (await h.block(a.uuid)) !== undefined);
-  line('  unreferenced block keeps uuid', (await h.block(loose.uuid)) !== undefined);
+  line('after re-reading the file, the uuid is kept by', '');
+  line('  the referred block with an id:: line', (await h.block(plain.uuid)) !== undefined);
+  line('  the referred block with a property', (await h.block(a.uuid)) !== undefined);
+  line('  the unreferenced block', (await h.block(loose.uuid)) !== undefined);
   line('  the reference still reads', JSON.stringify(await h.content(ref.uuid)));
   line('updateBlock on a uuid no block has', await h.effect('logseq.Editor.updateBlock', NO_SUCH_UUID, 'z'));
 }
@@ -695,9 +749,12 @@ async function probeTiming(h: Harness) {
   await report('removeBlock', (await h.block(a.uuid)) === undefined, h.until(async () => !(await h.disk(path))?.includes('updated')));
   const renamed = `${name}-renamed`;
   await h.write('logseq.Editor.renamePage', name, renamed);
-  await report('renamePage', !!(await h.page(renamed)), h.until(async () => (await h.disk(path)) === null));
+  const renamedPath = `pages/${renamed}.md`;
+  // Both files: the new one has to be there for its removal below to measure anything
+  const moved = h.until(async () => (await h.disk(renamedPath)) !== null && (await h.disk(path)) === null);
+  await report('renamePage', !!(await h.page(renamed)), moved);
   await h.write('logseq.Editor.deletePage', renamed);
-  await report('deletePage', (await h.page(renamed)) === undefined, h.until(async () => (await h.disk(`pages/${renamed}.md`)) === null));
+  await report('deletePage', (await h.page(renamed)) === undefined, h.until(async () => (await h.disk(renamedPath)) === null));
 }
 
 /** Deletes every page the probe made, deepest namespace first, and the copies LogSeq kept of their files. */
