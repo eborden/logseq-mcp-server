@@ -82,6 +82,7 @@ git status                        # sanity check: nothing under tests/fixtures/g
 
 # Verify Datalog/API constraints (read-only); the fixture reproduces all of them
 npx tsx scripts/probe-constraints.ts   # uses the running instance; never the personal config
+PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts   # also the write probes (#906), on the instance copy only
 
 # Count API calls per tool (read-only): the default config is the real-graph baseline; the fixture gives reproducible counts
 npx tsx scripts/measure-api-calls.ts
