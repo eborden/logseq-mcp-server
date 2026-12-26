@@ -17,7 +17,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001-read-only-server](0001-read-only-server.md) | Keep the server read-only | accepted |
+| [0001-read-only-server](0001-read-only-server.md) | Keep the server read-only | superseded by 0046-write-only-through-memory-tools |
 | [0002-datalog-over-editor-api](0002-datalog-over-editor-api.md) | Query the graph with batched Datalog, not per-entity Editor API calls | accepted |
 | [0003-no-secrets-in-source](0003-no-secrets-in-source.md) | Keep secrets out of source, logs and error messages | accepted |
 | [0004-stderr-only-logging](0004-stderr-only-logging.md) | Log to stderr only, never to stdout | accepted |
@@ -62,6 +62,8 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0043-tooling-checks-on-latest-node-only](0043-tooling-checks-on-latest-node-only.md) | Run the tooling checks on the latest Node LTS major only | superseded by 0044-ci-runs-one-node-major-the-latest-lts |
 | [0044-ci-runs-one-node-major-the-latest-lts](0044-ci-runs-one-node-major-the-latest-lts.md) | Run all CI on one Node major, the latest LTS | accepted |
 | [0045-drop-the-intel-macos-release-build](0045-drop-the-intel-macos-release-build.md) | Stop building and shipping an Intel macOS binary and wheel | accepted |
+| [0046-write-only-through-memory-tools](0046-write-only-through-memory-tools.md) | Let only the opt-in memory tools write, and aim them at one namespace | proposed |
+| [0047-memory-tool-kind](0047-memory-tool-kind.md) | Add a `memory` tool kind beside get, find, explore and check | proposed |
 
 ## File naming rule
 

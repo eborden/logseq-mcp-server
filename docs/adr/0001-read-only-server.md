@@ -24,9 +24,9 @@ The invariants that keep this true (which hints each tool declares, the one non-
 
 ## Status
 
-accepted
+superseded by 0046-write-only-through-memory-tools
 
-Date: 2026-10-05
+Date: 2026-12-26
 
 ## Mechanical enforcement
 
