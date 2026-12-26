@@ -3,12 +3,15 @@
 //! looks the same wherever it is read. Never add a second renderer.
 //!
 //! Layout, the way LogSeq stores a page:
-//! - a `#` title, then page properties as `key:: value` lines;
+//! - a `#` title and any `(resolved from ...)` note, then page properties as `key:: value` lines;
 //! - blocks as `- ` bullets, one tab per nesting level, continuation lines of a multi-line block
 //!   indented under the bullet;
 //! - `((uuid))` refs stay exactly as written. With `resolve_refs` a block also shows its
 //!   `resolvedContent` on a `[resolved]` line below it;
-//! - a short footer for warnings, `hasMore` and tips ([`render_footer`]).
+//! - a short footer for warnings, `hasMore` and tips ([`render_footer`]);
+//! - when the result has a warning or `hasMore`, or was cut at its length limit, [`STATUS_LINE`] under the title and
+//!   notes, so a reader knows before the data (BR-0013). The renderers return a [`Body`], which only [`with_footer`]
+//!   turns into text, so no result goes out without the line it should have.
 //!
 //! The functions are pure: they take the tools' result objects (`serde_json::Value`, as LogSeq
 //! sent them) and return text. They read tolerantly, because the shapes
@@ -32,6 +35,27 @@ pub const TRUNCATED_BLOCK_MARKER: &str = "\n[This block is longer than the limit
 /// The same, for a first block after property lines: it is over what they left of the limit, which it may be
 /// well under on its own (#805).
 pub const PARTIAL_BLOCK_MARKER: &str = "\n[This block was truncated here.]";
+
+/// Says under the title of a result that it is not all there or carries a warning (BR-0013). It doesn't say "cut":
+/// some warnings report something else, such as a read LogSeq did not answer.
+pub const STATUS_LINE: &str = "(this result is partial or qualified: see the end for details)";
+
+/// What a renderer made: a result's text without its footer, to be sent through [`with_footer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Body {
+    text: String,
+    /// The bytes of the title and the notes under it, after which [`STATUS_LINE`] goes
+    head: usize,
+    /// True when `max_chars` cut the text
+    cut: bool,
+}
+
+impl Body {
+    /// `text`, which starts with the `head` lines: the title and the notes under it.
+    pub fn new(head: &[String], text: String) -> Self {
+        Body { head: js::trim_end(&head.join("\n")).len(), text, cut: false }
+    }
+}
 
 /// A string that isn't blank, as it is.
 fn non_empty(value: Option<&Value>) -> Option<&str> {
@@ -357,12 +381,29 @@ pub fn resolved_from_line(resolved_from: Option<&Value>) -> Option<String> {
 
 /// One page as Markdown: title, resolved-from note, page properties, then the block
 /// outline (children of the page entity). No footer; add one with [`with_footer`].
-pub fn render_page(page: &Value, options: PageRenderOptions<'_>) -> String {
+///
+/// With `max_chars`, a page that will carry [`STATUS_LINE`] is laid out again with that much less room, so the line
+/// counts against the cap like the data does.
+pub fn render_page(page: &Value, options: PageRenderOptions<'_>) -> Body {
+    let body = lay_out_page(page, options);
+    match options.max_chars {
+        Some(max_chars) if body.cut || FooterMeta::of_result(page, &[]).qualifies() => {
+            // the line and the blank line after it
+            let left = max_chars.saturating_sub(length(STATUS_LINE) + 2);
+            lay_out_page(page, PageRenderOptions { max_chars: Some(left), ..options })
+        }
+        _ => body,
+    }
+}
+
+/// [`render_page`] within exactly `max_chars`, the status line not yet allowed for.
+fn lay_out_page(page: &Value, options: PageRenderOptions<'_>) -> Body {
     let mut lines = vec![format!("# {}", page_title(page, options.fallback_title)), String::new()];
     if let Some(note) = resolved_from_line(page.get("resolvedFrom")) {
         lines.push(note);
         lines.push(String::new());
     }
+    let head_lines = lines.clone();
 
     let blocks: &[Value] = page.get("children").and_then(Value::as_array).map_or(&[], Vec::as_slice);
     let props = property_lines(page.get("properties"), options.blocks_fetched.then_some(blocks));
@@ -391,6 +432,7 @@ pub fn render_page(page: &Value, options: PageRenderOptions<'_>) -> String {
     let cut = properties.cut || outline.cut;
 
     let head = lines.join("\n");
+    let body_of = |text: String| Body { cut, ..Body::new(&head_lines, text) };
     let notice = match options.cut_notice {
         Some(notice) if cut => format!("\n\n{notice}"),
         _ => String::new(),
@@ -398,15 +440,15 @@ pub fn render_page(page: &Value, options: PageRenderOptions<'_>) -> String {
     let body = match (outline.lines.is_empty(), options.blocks_fetched && !cut) {
         (false, _) => outline.lines.join("\n"),
         (true, true) => "(this page has no blocks)".to_owned(),
-        (true, false) => return format!("{}{notice}\n", js::trim_end(&head)),
+        (true, false) => return body_of(format!("{}{notice}\n", js::trim_end(&head))),
     };
-    format!("{head}\n{body}{notice}\n")
+    body_of(format!("{head}\n{body}{notice}\n"))
 }
 
 /// One block with its children (as many as were fetched), under a `Block ((uuid))`
 /// heading. A block's own text is what it holds; its page is not rendered, because the Editor API
 /// returns only a page id for it.
-pub fn render_block(block: &Value) -> String {
+pub fn render_block(block: &Value) -> Body {
     let heading = match non_empty(block.get("uuid")) {
         Some(uuid) => format!("# Block (({uuid}))"),
         None => "# Block".to_owned(),
@@ -416,10 +458,13 @@ pub fn render_block(block: &Value) -> String {
     if block.get("continued") == Some(&Value::Bool(true)) {
         let children: &[Value] = block.get("children").and_then(Value::as_array).map_or(&[], Vec::as_slice);
         let outline = render_outline(children, OutlineOptions::default());
-        return format!("{heading} (continued)\n\n{}\n", outline.lines.join("\n"));
+        let heading = format!("{heading} (continued)");
+        let text = format!("{heading}\n\n{}\n", outline.lines.join("\n"));
+        return Body::new(&[heading], text);
     }
     let outline = render_outline(std::slice::from_ref(block), OutlineOptions::default());
-    format!("{heading}\n\n{}\n", outline.lines.join("\n"))
+    let text = format!("{heading}\n\n{}\n", outline.lines.join("\n"));
+    Body::new(&[heading], text)
 }
 
 /// A warning as the tools report it.
@@ -441,6 +486,12 @@ pub struct FooterMeta {
 }
 
 impl FooterMeta {
+    /// Whether the reader must know before the data that the result is partial or qualified (BR-0013). Tips are
+    /// advisory and never do (BR-0009).
+    fn qualifies(&self) -> bool {
+        !self.warnings.is_empty() || self.has_more
+    }
+
     /// The meta a tool's result carries in its own fields (`warnings`, `hasMore`): a tool passes the
     /// result itself, with the tips it made.
     pub fn of_result(result: &Value, tips: &[String]) -> Self {
@@ -504,11 +555,15 @@ pub fn render_footer(meta: &FooterMeta) -> String {
     if lines.is_empty() { String::new() } else { format!("---\n{}", lines.join("\n")) }
 }
 
-/// The body followed by the footer for `meta`, one paragraph apart. Just the body when
-/// the footer is empty.
-pub fn with_footer(body: String, meta: &FooterMeta) -> String {
+/// The body followed by the footer for `meta`, one paragraph apart, with [`STATUS_LINE`] under the title when the
+/// body was cut or `meta` qualifies it. Just the body when neither applies and the footer is empty.
+pub fn with_footer(body: Body, meta: &FooterMeta) -> String {
+    let Body { mut text, head, cut } = body;
+    if cut || meta.qualifies() {
+        text.insert_str(head, &format!("\n\n{STATUS_LINE}"));
+    }
     let footer = render_footer(meta);
-    if footer.is_empty() { body } else { format!("{}\n\n{footer}\n", js::trim_end(&body)) }
+    if footer.is_empty() { text } else { format!("{}\n\n{footer}\n", js::trim_end(&text)) }
 }
 
 #[cfg(test)]
@@ -522,8 +577,13 @@ mod tests {
         render_outline(blocks.as_array().unwrap(), OutlineOptions::default()).lines
     }
 
+    /// The text of a body with no footer to add.
+    fn text(body: Body) -> String {
+        with_footer(body, &FooterMeta::default())
+    }
+
     fn page(page: Value, blocks_fetched: bool) -> String {
-        render_page(&page, PageRenderOptions { blocks_fetched, ..Default::default() })
+        text(render_page(&page, PageRenderOptions { blocks_fetched, ..Default::default() }))
     }
 
     #[test]
@@ -717,7 +777,7 @@ mod tests {
     fn the_title_is_read_in_either_spelling_and_falls_back_to_the_given_one() {
         assert_eq!(page(json!({"original-name": "Bob"}), false), "# Bob\n");
         assert_eq!(page(json!({"originalName": " ", "name": "bob"}), false), "# bob\n");
-        assert_eq!(render_page(&json!({}), PageRenderOptions { fallback_title: Some("x y"), ..Default::default() }), "# x y\n");
+        assert_eq!(text(render_page(&json!({}), PageRenderOptions { fallback_title: Some("x y"), ..Default::default() })), "# x y\n");
         // the title line is trimmed with the rest of a page that has nothing after it
         assert_eq!(page(json!({}), false), "#\n");
     }
@@ -735,16 +795,18 @@ mod tests {
     fn a_cut_outline_gets_the_notice() {
         let blocks: Vec<Value> = (0..50).map(|i| json!({"content": format!("{i} {}", "x".repeat(30))})).collect();
         let alice = json!({"originalName": "Alice", "children": blocks});
-        let text = render_page(&alice, PageRenderOptions { blocks_fetched: true, max_chars: Some(200), cut_notice: Some("[Cut here.]"), ..Default::default() });
-        assert!(text.ends_with("\n\n[Cut here.]\n"), "{text}");
-        let uncut = render_page(&json!({"originalName": "A", "children": [{"content": "x"}]}), PageRenderOptions { blocks_fetched: true, max_chars: Some(200), cut_notice: Some("[Cut here.]"), ..Default::default() });
+        let cut = text(render_page(&alice, PageRenderOptions { blocks_fetched: true, max_chars: Some(200), cut_notice: Some("[Cut here.]"), ..Default::default() }));
+        assert!(cut.starts_with(&format!("# Alice\n\n{LINE}\n\n- 0 ")), "{cut}");
+        assert!(cut.ends_with("\n\n[Cut here.]\n"), "{cut}");
+        let uncut = text(render_page(&json!({"originalName": "A", "children": [{"content": "x"}]}), PageRenderOptions { blocks_fetched: true, max_chars: Some(200), cut_notice: Some("[Cut here.]"), ..Default::default() }));
         assert_eq!(uncut, "# A\n\n- x\n");
     }
 
     #[test]
     fn the_properties_count_against_the_cap_and_are_cut_in_whole_lines_805() {
+        // the layout within the cap, before `render_page` makes room for the status line
         let cut_at = |page: &Value, max_chars: usize| {
-            render_page(page, PageRenderOptions { blocks_fetched: true, max_chars: Some(max_chars), cut_notice: Some("[Cut here.]"), ..Default::default() })
+            lay_out_page(page, PageRenderOptions { blocks_fetched: true, max_chars: Some(max_chars), cut_notice: Some("[Cut here.]"), ..Default::default() }).text
         };
         // `aa:: 1` and `bb:: 2` cost 7 each with their newline, `- x` costs 4
         let pre = json!({"originalName": "A", "children": [{"content": "aa:: 1\nbb:: 2", "pre-block?": true}, {"content": "x"}]});
@@ -766,7 +828,7 @@ mod tests {
     #[test]
     fn a_first_property_line_over_the_cap_keeps_its_start_and_a_marker_805() {
         let long = json!({"originalName": "A", "properties": {"note": "y".repeat(500)}, "children": [{"content": "x"}]});
-        let text = render_page(&long, PageRenderOptions { blocks_fetched: true, max_chars: Some(100), cut_notice: Some("[Cut here.]"), ..Default::default() });
+        let text = lay_out_page(&long, PageRenderOptions { blocks_fetched: true, max_chars: Some(100), cut_notice: Some("[Cut here.]"), ..Default::default() }).text;
         let line = format!("note:: {}", "y".repeat(500));
         let kept = first_chars(&line, 100 - length(TRUNCATED_BLOCK_MARKER) - 1);
         assert_eq!(text, format!("# A\n\n{kept}{TRUNCATED_BLOCK_MARKER}\n\n[Cut here.]\n"));
@@ -775,9 +837,9 @@ mod tests {
     #[test]
     fn a_block_is_titled_by_its_uuid_and_shows_the_children_fetched() {
         let block = json!({"uuid": UUID_A, "content": "parent", "children": [{"content": "kid"}]});
-        assert_eq!(render_block(&block), format!("# Block (({UUID_A}))\n\n- parent\n\t- kid\n"));
-        assert_eq!(render_block(&json!({"content": "x"})), "# Block\n\n- x\n");
-        assert_eq!(render_block(&json!({"uuid": " ", "content": "x"})), "# Block\n\n- x\n");
+        assert_eq!(text(render_block(&block)), format!("# Block (({UUID_A}))\n\n- parent\n\t- kid\n"));
+        assert_eq!(text(render_block(&json!({"content": "x"}))), "# Block\n\n- x\n");
+        assert_eq!(text(render_block(&json!({"uuid": " ", "content": "x"}))), "# Block\n\n- x\n");
     }
 
     #[test]
@@ -841,10 +903,10 @@ mod tests {
     #[test]
     fn a_later_page_of_a_block_is_its_blocks_alone_under_a_continued_heading() {
         let block = json!({"uuid": UUID_A, "continued": true, "children": [{"content": "kid", "children": [{"content": "grandkid"}]}, {"content": "next", "ancestors": [{"snippet": "kid"}]}]});
-        assert_eq!(render_block(&block), format!("# Block (({UUID_A})) (continued)\n\n- kid\n\t- grandkid\n[under: kid]\n- next\n"));
+        assert_eq!(text(render_block(&block)), format!("# Block (({UUID_A})) (continued)\n\n- kid\n\t- grandkid\n[under: kid]\n- next\n"));
         // `continued` that is not true is no continuation
         let not = json!({"uuid": UUID_A, "continued": false, "content": "parent"});
-        assert_eq!(render_block(&not), format!("# Block (({UUID_A}))\n\n- parent\n"));
+        assert_eq!(text(render_block(&not)), format!("# Block (({UUID_A}))\n\n- parent\n"));
     }
 
     fn warning(code: Option<&str>, message: &str, how: Option<&str>) -> FooterWarning {
@@ -854,7 +916,7 @@ mod tests {
     #[test]
     fn the_footer_is_empty_when_there_is_nothing_to_say() {
         assert_eq!(render_footer(&FooterMeta::default()), "");
-        assert_eq!(with_footer("# A\n".to_owned(), &FooterMeta::default()), "# A\n");
+        assert_eq!(text(Body::new(&["# A".to_owned()], "# A\n".to_owned())), "# A\n");
     }
 
     #[test]
@@ -876,7 +938,7 @@ mod tests {
     #[test]
     fn the_footer_goes_one_paragraph_after_the_body() {
         let tips = FooterMeta { tips: vec!["t".to_owned()], ..Default::default() };
-        assert_eq!(with_footer("# A\n".to_owned(), &tips), "# A\n\n---\nTips:\n- t\n");
+        assert_eq!(with_footer(Body::new(&["# A".to_owned()], "# A\n".to_owned()), &tips), "# A\n\n---\nTips:\n- t\n");
     }
 
     #[test]
@@ -896,6 +958,61 @@ mod tests {
         assert_eq!(FooterMeta::of_result(&paged, &[]).next_cursor.as_deref(), Some("eyJ2IjoxfQ"));
         assert_eq!(FooterMeta::of_result(&json!({"nextCursor": ""}), &[]).next_cursor, None);
         assert_eq!(FooterMeta::of_result(&json!({"nextCursor": 5}), &[]).next_cursor, None);
+    }
+
+    /// The line, written out so a change to its wording is seen.
+    const LINE: &str = "(this result is partial or qualified: see the end for details)";
+
+    fn footed(body: &str, warnings: Vec<FooterWarning>, has_more: bool, tips: &[&str]) -> String {
+        let meta = FooterMeta { warnings, has_more, next_cursor: None, tips: tips.iter().map(|tip| (*tip).to_owned()).collect() };
+        let result = json!({"originalName": "Alice", "resolvedFrom": {"name": "al", "matchedBy": "alias"}, "properties": {"type": "person"}, "children": [{"content": body}]});
+        with_footer(render_page(&result, PageRenderOptions { blocks_fetched: true, ..Default::default() }), &meta)
+    }
+
+    #[test]
+    fn a_warning_is_announced_after_the_title_and_the_resolved_from_note_and_before_the_data_380() {
+        assert_eq!(
+            footed("x", vec![warning(Some("w"), "m", None)], false, &[]),
+            format!("# Alice\n\n(resolved from \"al\", matched by alias)\n\n{LINE}\n\ntype:: person\n\n- x\n\n---\nWarnings:\n- w: m\n")
+        );
+    }
+
+    #[test]
+    fn a_result_with_more_to_read_is_announced_the_same_way_380() {
+        assert_eq!(footed("x", Vec::new(), true, &[]), format!("# Alice\n\n(resolved from \"al\", matched by alias)\n\n{LINE}\n\ntype:: person\n\n- x\n\n---\nhasMore: true\n"));
+    }
+
+    #[test]
+    fn a_complete_result_and_tips_alone_get_no_line_380() {
+        let whole = "# Alice\n\n(resolved from \"al\", matched by alias)\n\ntype:: person\n\n- x\n";
+        assert_eq!(footed("x", Vec::new(), false, &[]), whole);
+        assert_eq!(footed("x", Vec::new(), false, &["t"]), format!("{whole}\n---\nTips:\n- t\n"));
+    }
+
+    #[test]
+    fn the_line_follows_the_title_of_a_block_and_of_a_page_with_nothing_else_380() {
+        let more = FooterMeta { has_more: true, ..Default::default() };
+        let block = json!({"uuid": UUID_A, "content": "x"});
+        assert_eq!(with_footer(render_block(&block), &more), format!("# Block (({UUID_A}))\n\n{LINE}\n\n- x\n\n---\nhasMore: true\n"));
+        let later = json!({"uuid": UUID_A, "continued": true, "children": [{"content": "y"}]});
+        assert_eq!(with_footer(render_block(&later), &more), format!("# Block (({UUID_A})) (continued)\n\n{LINE}\n\n- y\n\n---\nhasMore: true\n"));
+        let bare = render_page(&json!({"originalName": "Alice"}), PageRenderOptions::default());
+        assert_eq!(with_footer(bare, &more), format!("# Alice\n\n{LINE}\n\n---\nhasMore: true\n"));
+    }
+
+    #[test]
+    fn a_page_cut_at_its_cap_says_so_after_its_title_and_the_line_counts_against_the_cap_380() {
+        // ten bullets of 32 characters, 33 with the line break: 330 in all
+        let bullet = format!("- {}", "x".repeat(30));
+        let blocks: Vec<Value> = (0..10).map(|_| json!({"content": "x".repeat(30)})).collect();
+        let alice = json!({"originalName": "Alice", "children": blocks});
+        let sent = |max_chars: usize| {
+            let options = PageRenderOptions { blocks_fetched: true, max_chars: Some(max_chars), cut_notice: Some("[Cut here.]"), ..Default::default() };
+            with_footer(render_page(&alice, options), &FooterMeta::default())
+        };
+        assert_eq!(sent(330), format!("# Alice\n\n{}\n", vec![bullet.clone(); 10].join("\n")), "a page that fits has no line and loses nothing to it");
+        // the line and the blank line after it take 64 of the 329: 265 are left, which hold 8 bullets and not 9
+        assert_eq!(sent(329), format!("# Alice\n\n{LINE}\n\n{}\n\n[Cut here.]\n", vec![bullet; 8].join("\n")));
     }
 
     fn outline_with(blocks: Value, options: OutlineOptions) -> Vec<String> {
