@@ -83,5 +83,6 @@ Date: 2026-12-26
 - test: `tests/parity.rs` (with the feature off the server's `tools/list` equals the recorded one, `tests/data/parity/tool-list.json`)
 - test: `tests/rust-guards/tool-list-live.test.ts` (with the feature off no memory tool is listed and a memory tool's name is unknown; with it on the live list adds the memory tools, leaves every other tool as it was, and the added ones fit 6,000 characters)
 - test: `tests/guards/tool-list.test.ts` (the recorded memory tools fit 6,000 characters, measured apart from the other tools)
+- test: `tests/memory_find_calls.rs` (with the feature on, `find_pages` and `find_blocks` hold no memory page or block, and their totals and pages agree)
 - none-yet: #905 (integration tests for each command and a repeat of each write; `find`, `explore` and semantic results hold no memory page and their counts agree)
 - reviewer: a new memory tool or parameter is added to this kind's table by a new ADR

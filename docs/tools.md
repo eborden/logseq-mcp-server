@@ -40,7 +40,9 @@ Listed only when the config has a `memory` section ([configuration.md](configura
 |------|---------|
 | `memory_view` | `/memories` lists every memory with its path, page name, `type` and description; a memory's path returns its page as numbered lines (`view_range` picks some) and lists the memories under it; a path that only has memories under it lists them. Read to the end with a `cursor` |
 
-The line format, the limits and the errors are in [tool-behaviour.md](tool-behaviour.md). `find_blocks`, `find_pages` and the explore tools do not leave memory pages out yet.
+The line format, the limits and the errors are in [tool-behaviour.md](tool-behaviour.md).
+
+With a `memory` section, `find_pages` and `find_blocks` leave memory pages and their blocks out, so the model's own notes are not taken for yours ([ADR-0047](adr/0047-memory-tool-kind.md), point 8). This narrows what they search: lists and totals count what is left, and no warning says it. A page the call itself names is still read: a memory page listed in `find_pages` `names`, or given as `find_blocks` `page`. A memory page given as `links_to` names only the link's target, so memory blocks that link to it stay out. Not yet left out: the explore tools, and a `query` ranked by meaning with no other filter.
 
 ## Long results
 
