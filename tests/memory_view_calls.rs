@@ -11,10 +11,13 @@ use common::{MockLogseq, Reply, client, methods, mock_logseq_answering, mock_log
 use logseq_mcp_server::budget::{BUDGET_CHARS, size};
 use logseq_mcp_server::cursor::{Anchor, Cursor, Position, SnapshotKey, encode};
 use logseq_mcp_server::errors::ToolError;
-use logseq_mcp_server::memory::Namespace;
+use logseq_mcp_server::memory::{MemoryConfig, Namespace};
+use logseq_mcp_server::server::LogseqServer;
 use logseq_mcp_server::snapshots::{Limits, Snapshots};
 use logseq_mcp_server::tools::memory_view;
+use rmcp::ServiceExt;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const QUERY: &str = "logseq.DB.datascriptQuery";
 const TREE: &str = "logseq.Editor.getPageBlocksTree";
@@ -27,6 +30,8 @@ struct Page {
     original: String,
     properties: Option<Value>,
     blocks: Vec<Block>,
+    /// LogSeq can hold a page with no `:block/uuid` (docs/logseq-behaviour.md, "Pages without a uuid")
+    uuid_less: bool,
 }
 
 #[derive(Clone)]
@@ -51,12 +56,17 @@ fn memory(id: i64, name: &str, kind: &str, description: &str, blocks: Vec<Block>
         original: name.to_owned(),
         properties: Some(json!({"agent-memory": true, "memory-type": kind, "description": description})),
         blocks: all,
+        uuid_less: false,
     }
 }
 
 /// A page with no properties, as a link or a person's own page makes it.
 fn plain(id: i64, name: &str, blocks: Vec<Block>) -> Page {
-    Page { id, original: name.to_owned(), properties: None, blocks }
+    Page { id, original: name.to_owned(), properties: None, blocks, uuid_less: false }
+}
+
+fn without_uuid(page: Page) -> Page {
+    Page { uuid_less: true, ..page }
 }
 
 type Graph = Arc<Mutex<Vec<Page>>>;
@@ -109,6 +119,9 @@ fn answer(pages: &[Page], request: &Value) -> Value {
                         let mut pulled = json!({"id": page.id, "uuid": uuid(page.id), "name": page.original.to_lowercase(), "original-name": page.original});
                         if let Some(properties) = &page.properties {
                             pulled["properties"] = properties.clone();
+                        }
+                        if page.uuid_less {
+                            pulled.as_object_mut().unwrap().remove("uuid");
                         }
                         json!([pulled])
                     })
@@ -298,6 +311,65 @@ async fn a_missing_path_and_a_page_that_is_not_a_memory_say_which() {
         "/memories/scratch is not a memory: the page agent/memories/scratch has no agent-memory:: true property. Read it with logseq_get_page."
     );
     assert_eq!(methods(&logseq), [QUERY, QUERY], "one query each, and no page's blocks are read");
+}
+
+#[tokio::test]
+async fn a_page_without_a_uuid_under_the_namespace_does_not_fail_the_listing() {
+    let ghost = without_uuid(plain(9, "agent/memories/ghost", vec![]));
+    let pages = vec![memory(1, "agent/memories/terse", "user", "d", vec![]), ghost];
+    let logseq = logseq(&graph(pages)).await;
+    let body = view(&logseq, &snapshots(), json!({"path": "/memories"})).await.unwrap();
+    assert_eq!(body["totals"], json!({"memories": 1}));
+    assert!(error(&logseq, json!({"path": "/memories/ghost"})).await.contains("is not a memory"));
+    let body = view(&logseq, &snapshots(), json!({"path": "/memories/terse"})).await.unwrap();
+    assert_eq!(body["page"], "agent/memories/terse");
+}
+
+#[tokio::test]
+async fn a_memory_whose_page_has_no_uuid_is_listed_and_viewing_it_is_an_error() {
+    let logseq = logseq(&graph(vec![without_uuid(memory(1, "agent/memories/terse", "user", "d", vec![]))])).await;
+    let body = view(&logseq, &snapshots(), json!({"path": "/memories"})).await.unwrap();
+    assert_eq!(body["totals"], json!({"memories": 1}));
+    assert_eq!(
+        error(&logseq, json!({"path": "/memories/terse"})).await,
+        "LogSeq returned the memory page agent/memories/terse without a uuid, so its blocks can't be read."
+    );
+    assert!(!methods(&logseq).contains(&TREE.to_owned()), "{:?}", methods(&logseq));
+}
+
+/// The configured namespace reaches the read through the server, which is where a config's `memory` section goes.
+#[tokio::test]
+async fn a_configured_namespace_is_the_one_the_server_reads() {
+    let pages = vec![
+        memory(1, "notes/claude/terse", "user", "Short", vec![]),
+        memory(2, "agent/memories/elsewhere", "user", "Not this one", vec![]),
+    ];
+    let logseq = logseq(&graph(pages)).await;
+    let memory_config = MemoryConfig { namespace: Namespace::parse("notes/claude").unwrap() };
+    let server = LogseqServer::new(client(&logseq), false).with_memory(memory_config);
+    let (server_io, client_io) = tokio::io::duplex(1 << 16);
+    let running = tokio::spawn(async move {
+        let service = server.serve(tokio::io::split(server_io)).await.unwrap();
+        let _ = service.waiting().await;
+    });
+    let (read, mut write) = tokio::io::split(client_io);
+    let mut lines = BufReader::new(read).lines();
+    let mut answer = Value::Null;
+    for request in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": memory_view::NAME, "arguments": {"path": "/memories"}}}),
+    ] {
+        write.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        if request.get("id").is_some() {
+            answer = serde_json::from_str(&lines.next_line().await.unwrap().expect("a response line")).unwrap();
+        }
+    }
+    running.abort();
+
+    let body: Value = serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["memories"], json!([{"path": "/memories/terse", "page": "notes/claude/terse", "type": "user", "description": "Short"}]));
+    assert_eq!(logseq.seen.lock().unwrap()[0]["args"][1], json!("\"notes/claude/\""));
 }
 
 #[tokio::test]
