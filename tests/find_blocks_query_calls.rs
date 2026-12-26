@@ -354,13 +354,18 @@ async fn the_other_filters_are_applied_first_and_the_ranking_is_over_what_they_l
     assert_eq!(meta["totals"]["matches"], 3);
 }
 
+/// The answer to the memory-pages query: page 6 is the one memory
+fn memory_page_six() -> Value {
+    json!([[{"id": 6, "uuid": "00000000-0000-4000-8000-000000000006", "name": "agent/memories/field notes", "properties": {"agent-memory": true}}]])
+}
+
 #[tokio::test]
 async fn with_the_memory_tools_on_a_filtered_ranking_holds_no_block_of_a_memory_page() {
     // Page 6 (block 3 of the `doing` blocks 2, 3 and 5) is a memory: the filtered list loses it before it is ranked
     let graph = main_graph();
     let logseq = mock_logseq_answering(move |request| {
         if request["args"][0].as_str().is_some_and(|query| query.contains("clojure.string/starts-with?")) {
-            json!([[{"id": 6, "properties": {"agent-memory": true}}]])
+            memory_page_six()
         } else {
             answer(&graph, request)
         }
@@ -387,7 +392,7 @@ async fn a_fallback_to_the_literal_search_asks_which_pages_are_memories_once() {
     let graph = main_graph();
     let logseq = mock_logseq_answering(move |request| {
         if request["args"][0].as_str().is_some_and(|query| query.contains("clojure.string/starts-with?")) {
-            json!([[{"id": 6, "properties": {"agent-memory": true}}]])
+            memory_page_six()
         } else {
             answer(&graph, request)
         }

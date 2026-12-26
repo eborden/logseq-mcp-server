@@ -18,11 +18,16 @@
 //! the filters matched. What is left out is said, never dropped silently (BR-0006): when no matching block anchors a chunk the search runs
 //! literally (`semantic_unavailable`, [`Cause::NoRankableBlocks`]), and when some do not, `blocks_not_ranked` gives the counts.
 //!
-//! **Memory pages** (ADR-0047 point 8). The filtered list is the literal search's, so with the memory tools on it holds no block of a memory
-//! page (unless `page` names it), and neither does the ranking over it. The lookup of hits ranked with no other filter is not filtered yet (#918).
+//! **Memory pages** (ADR-0047 point 8). With the memory tools on, no result holds a block of a memory page, unless `page` names it. The
+//! reconciler does not embed them, but the index can lag (built before the tools were turned on, a page adopted since), so three things
+//! leave them out here: the filtered list is the literal search's, which holds none; the index ranks and counts without their pages
+//! ([`Ready::leaving_out`]), before the nearest are cut; and a ranked block that turns out to sit on one (a page the index knew by another
+//! name and uuid) is dropped from what was looked up.
 //!
 //! **Calls.** The literal search's one query is the filtered list when there are filters, or the lookup of the ranked hits when there are none;
-//! nothing else is asked of LogSeq (the index's place and graph were published by the reconciler). `include_context` adds its one page lookup as before.
+//! nothing else is asked of LogSeq (the index's place and graph were published by the reconciler). `include_context` adds its one page lookup
+//! as before. With the memory tools on and no `page`, one query asks which pages are memories: the one a literal search makes, or with no
+//! other filter a query of its own before the ranking.
 
 use std::collections::HashMap;
 
@@ -73,6 +78,7 @@ pub(super) async fn rank(
         Ok(ready) => ready,
         Err(fallback) => return Ok(Outcome::Literal(fallback.warning())),
     };
+    left_out.ranking = true;
 
     // The blocks the other filters leave, in hand with their entities, so no second lookup is needed
     let mut candidates: Option<Vec<Value>> = None;
@@ -87,8 +93,20 @@ pub(super) async fn rank(
         }
     }
     let candidate_count = candidates.as_ref().map(Vec::len);
+    let nothing_to_rank = candidate_uuids.as_ref().is_some_and(Vec::is_empty);
 
-    let ranking = if candidate_uuids.as_ref().is_some_and(Vec::is_empty) {
+    // Memory pages are left out in the index, before the nearest are cut, since it may hold them still (ADR-0047 point 8). Not on a
+    // `page` the call names, which is read
+    let memories = if filters.scope.page.is_none() && !nothing_to_rank { left_out.found(client).await? } else { None };
+    let ready = match memories {
+        Some(memories) => match ready.leaving_out(memories.indexed.clone()).await {
+            Ok(ready) => ready,
+            Err(fallback) => return Ok(Outcome::Literal(fallback.warning())),
+        },
+        None => ready,
+    };
+
+    let ranking = if nothing_to_rank {
         None
     } else {
         match ready.rank_blocks(candidate_uuids).await {
@@ -100,6 +118,7 @@ pub(super) async fn rank(
     // Best chunk of each block first, as `Ready::rank` made it: a block anchors several chunks
     let words = ranking.as_ref().map(|ranking| Words { chunks: ranking.keyword_chunks, ignored: ranking.words_ignored, capped: ranking.keywords_capped }).unwrap_or_default();
     let (chunks, complete) = ranking.as_ref().map_or((0, true), |ranking| (ranking.chunks, ranking.complete));
+    let mut order_count = ranking.as_ref().map_or(0, |ranking| ranking.order.len());
     let order = ranking.map(|ranking| ranking.order).unwrap_or_default();
 
     let (blocks, gone) = match candidates {
@@ -108,8 +127,13 @@ pub(super) async fn rank(
             (order.iter().filter_map(|uuid| by_uuid.remove(uuid.as_str())).collect::<Vec<_>>(), 0)
         }
         None => match lookup(client, &order).await? {
-            Some(found) => {
+            Some(mut found) => {
                 let gone = order.len() - found.len();
+                // A page the index did not know as a memory (renamed and given a new uuid since the last pass) is told by where its
+                // block sits now. Its blocks were not to be ranked, so they are not counted as ranked either
+                let held = found.len();
+                left_out.remove_from(client, &mut found).await?;
+                order_count -= held - found.len();
                 (found, gone)
             }
             None => return Ok(Outcome::Unanswered),
@@ -118,7 +142,11 @@ pub(super) async fn rank(
 
     // Filters left blocks and none of them anchors a chunk: an empty list would be silent, so the literal search runs and says why
     if candidate_count.is_some_and(|count| count > 0) && blocks.is_empty() {
-        return Ok(Outcome::Literal(Fallback::new(Cause::NoRankableBlocks(candidate_count.unwrap_or(0)), ready.status.clone()).warning()));
+        let mut warning = Fallback::new(Cause::NoRankableBlocks(candidate_count.unwrap_or(0)), ready.status.clone()).warning();
+        if left_out.is_on() && filters.scope.page.is_some() {
+            warning.message.push_str(" The index holds no memory page, so `query` on one is always searched literally.");
+        }
+        return Ok(Outcome::Literal(warning));
     }
 
     let mut warnings = Vec::new();
@@ -144,7 +172,7 @@ pub(super) async fn rank(
     if gone > 0 {
         warnings.push(ResultWarning::new(
             STALE_INDEX_CODE,
-            format!("{gone} of the {} ranked blocks are no longer in the graph (the index is older than the graph, or LogSeq has another graph open) and were left out. Repeat the call later, or search with `text`.", order.len()),
+            format!("{gone} of the {order_count} ranked blocks are no longer in the graph (the index is older than the graph, or LogSeq has another graph open) and were left out. Repeat the call later, or search with `text`."),
         ));
     }
     let ranking = ranking_object(&ready, blocks.len(), candidate_count, &words, clock);

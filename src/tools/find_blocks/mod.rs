@@ -16,8 +16,8 @@
 //!
 //! With the memory tools on, blocks on memory pages are left out (ADR-0047 point 8), before the list is counted or
 //! cut. That is 1 more call (`crate::memory_scope`) however many searches the list takes, made only when one found
-//! blocks, and never when `page` is given: its blocks are all on the page the call names, which is read. A `query` ranked by meaning with no other
-//! filter is not filtered here (#918).
+//! blocks (or before a `query` is ranked by meaning, `semantic.rs`), and never when `page` is given: its blocks are all
+//! on the page the call names, which is read.
 //!
 //! The whole match list is read in that one query and cut here into pages (ADR-0038). A page holds at most `limit`
 //! hits and at most the character budget (#506, `crate::budget`), the oldest hits last, and when hits are left it
@@ -37,7 +37,7 @@ mod semantic;
 mod tips;
 mod wire;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Instant;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
@@ -54,7 +54,7 @@ use crate::edn::PageId;
 use crate::entity::{id_of, page_display_name};
 use crate::errors::{InvalidParameter, ToolError};
 use crate::memory::Namespace;
-use crate::memory_scope::memory_page_ids;
+use crate::memory_scope::{MemoryPages, memory_page_ids, memory_pages};
 use crate::meta::{ResultMeta, ResultWarning};
 use crate::pages_by_ids::pages_by_ids;
 use crate::paging::{Cut, PagedCut, STALE_CODE, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
@@ -915,27 +915,44 @@ fn full_result(block: &Value, context: Option<&Context>) -> Value {
     result
 }
 
-/// The memory pages one listing leaves out. Their ids are asked for by the first search that needs them and kept for
-/// the next: a ranking that falls back to the literal search runs two searches.
+/// The memory pages one listing leaves out. They are asked for by the first step that needs them and kept for the next:
+/// a ranking that falls back to the literal search runs two searches.
 struct LeftOut<'a> {
     /// `None` when the memory tools are off: nothing is left out
     namespace: Option<&'a Namespace>,
-    ids: Option<HashSet<i64>>,
+    /// The list may be ranked by meaning, so the one read also asks what the index holds the pages under (#918)
+    ranking: bool,
+    found: Option<MemoryPages>,
 }
 
 impl<'a> LeftOut<'a> {
     fn new(namespace: Option<&'a Namespace>) -> Self {
-        LeftOut { namespace, ids: None }
+        LeftOut { namespace, ranking: false, found: None }
     }
 
-    /// Drops the blocks of `blocks` that sit on a memory page. At most 1 call in all, none for no block.
-    async fn remove_from(&mut self, client: &LogseqClient, blocks: &mut Vec<Value>) -> Result<(), ToolError> {
-        let Some(namespace) = self.namespace.filter(|_| !blocks.is_empty()) else { return Ok(()) };
-        let ids = match &mut self.ids {
-            Some(ids) => ids,
-            unread => unread.insert(memory_page_ids(client, namespace).await?),
+    fn is_on(&self) -> bool {
+        self.namespace.is_some()
+    }
+
+    /// The memory pages, or `None` with the memory tools off. At most 1 call in all.
+    async fn found(&mut self, client: &LogseqClient) -> Result<Option<&MemoryPages>, ToolError> {
+        let Some(namespace) = self.namespace else { return Ok(None) };
+        let found = match self.found.take() {
+            Some(found) => found,
+            None if self.ranking => memory_pages(client, namespace).await?,
+            None => MemoryPages { ids: memory_page_ids(client, namespace).await?, indexed: Default::default() },
         };
-        blocks.retain(|block| block_page_id(block).is_none_or(|page| !ids.contains(&page)));
+        Ok(Some(self.found.insert(found)))
+    }
+
+    /// Drops the blocks of `blocks` that sit on a memory page. No call for no block.
+    async fn remove_from(&mut self, client: &LogseqClient, blocks: &mut Vec<Value>) -> Result<(), ToolError> {
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        if let Some(memories) = self.found(client).await? {
+            blocks.retain(|block| block_page_id(block).is_none_or(|page| !memories.ids.contains(&page)));
+        }
         Ok(())
     }
 }
