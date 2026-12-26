@@ -10,6 +10,10 @@ use serde_json::{Map, Value, json};
 use crate::errors::{AmbiguousPage, Candidate};
 use crate::tool::result_value;
 
+/// The code of the warning for a page's blocks LogSeq did not answer (BR-0011). The Markdown renderers read it, so a
+/// result that carries it is not said to have no blocks.
+pub const PAGE_BLOCKS_UNAVAILABLE: &str = "page_blocks_unavailable";
+
 /// A warning: the result was cut or is partial, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResultWarning {

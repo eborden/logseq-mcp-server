@@ -25,7 +25,7 @@ use super::Found;
 use crate::client::LogseqClient;
 use crate::edn::{PageId, PageName};
 use crate::errors::ToolError;
-use crate::meta::ResultWarning;
+use crate::meta::{PAGE_BLOCKS_UNAVAILABLE, ResultWarning};
 use crate::period::Period;
 use crate::resolve::alias::{alias_set_warnings, resolve_alias_set};
 use crate::resolve::{RETRY_ADVICE, require_page};
@@ -36,7 +36,7 @@ use crate::tools::get_page::wire as page_wire;
 /// parameter fetches what LogSeq did not answer (like `pages_unavailable`, #64), so none adds to `hasMore`.
 fn page_blocks_unavailable() -> ResultWarning {
     ResultWarning::new(
-        "page_blocks_unavailable",
+        PAGE_BLOCKS_UNAVAILABLE,
         format!(
             "LogSeq returned no answer when looking up the blocks of this page (possibly no graph open or a re-index in \
              progress), so the page's own blocks are missing from the result. This does not mean the page has no \
