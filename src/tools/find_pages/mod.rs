@@ -48,7 +48,7 @@ use crate::errors::{InvalidParameter, MAX_CANDIDATES, ToolError};
 use crate::fuzzy;
 use crate::js;
 use crate::memory::Namespace;
-use crate::memory_scope::is_memory_page;
+use crate::memory_scope::{ListedName, hidden_name_ids, is_memory_page};
 use crate::meta::ResultWarning;
 use crate::order;
 use crate::output_format::ListFormat;
@@ -461,17 +461,21 @@ fn answer_names(names: &[String], entries: &[Entry<'_>], pages: &[&ListedEntity]
     (answers, found)
 }
 
-/// The pages a missed name may be answered with as a suggestion: every page but the memory pages, their aliases
-/// among them. An alias that a listed page declares too stays, since it is that page's name as well.
-fn suggestable<'a>(pages: &[&'a ListedEntity], entries: &[Entry<'_>], hidden: &[bool]) -> Vec<&'a ListedEntity> {
-    let listed: HashSet<i64> = entries
+/// The pages a missed name may be answered with as a suggestion: every page but the memory pages and the names only
+/// they go by ([`hidden_name_ids`]).
+fn suggestable<'a>(pages: &[&'a ListedEntity], memory: Option<&Namespace>) -> Vec<&'a ListedEntity> {
+    let Some(namespace) = memory else { return pages.to_vec() };
+    let listed: Vec<ListedName<'_>> = pages
         .iter()
-        .zip(hidden)
-        .filter(|(_, hidden)| !**hidden)
-        .flat_map(|(entry, _)| std::iter::once(entry.page).chain(entry.aliases.iter().copied()))
-        .map(|page| page.id)
+        .map(|page| ListedName {
+            id: page.id,
+            written: page.written,
+            memory: is_memory_page(namespace, &page.name, page.properties.as_ref()),
+            alias_ids: &page.alias_ids,
+        })
         .collect();
-    pages.iter().copied().filter(|page| listed.contains(&page.id)).collect()
+    let hidden = hidden_name_ids(&listed);
+    pages.iter().copied().filter(|page| !hidden.contains(&page.id)).collect()
 }
 
 /// Non-journal pages in name order, at most `limit` of them (#61). Each page carries its aliases, which use no
@@ -687,7 +691,7 @@ async fn listing_of(client: &LogseqClient, args: &Args, property: Option<&Proper
 
     let (names, named) = match args.names.as_deref() {
         Some(names) => {
-            let (answers, found) = answer_names(names, &entries, &suggestable(&pages, &entries, &hidden));
+            let (answers, found) = answer_names(names, &entries, &suggestable(&pages, memory));
             (Some(answers), Some(found))
         }
         None => (None, None),
