@@ -23,6 +23,10 @@
 //! and `summary` is on the first page only. A `null` answer to a lookup is not an empty one (BR-0011): the result
 //! carries a warning, never an empty list.
 //!
+//! With the memory tools on, memory pages and their blocks are left out of the entries, the counts and the top concepts
+//! (ADR-0047 point 8, `crate::memory_scope`), but never the page the call names: 1 more query, made when a page has a
+//! mention, or a period with a roll-up has a block that links a page.
+//!
 //! The directory holds what only this tool uses: its queries, the answers it reads, the two ways to fetch the days
 //! (`journals.rs`, `mentions.rs`), the day and week arithmetic (`days.rs`), the roll-up of top concepts, the pages of
 //! blocks and the words of their warning (`cap.rs`), and its tip. What it shares is outside: the period (`period`), the date presets and clock
@@ -53,6 +57,7 @@ use crate::cursor::{Anchor, Cursor, Position, decode, encode, invalid};
 use crate::dates::{CalendarDate, Clock, DatePreset};
 use crate::entity::page_display_name;
 use crate::errors::{InvalidParameter, ToolError};
+use crate::memory::Namespace;
 use crate::meta::ResultWarning;
 use crate::paging::{Cut, PagedCut, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::period::{Period, Selection, resolve_period};
@@ -156,6 +161,19 @@ pub fn definition() -> Tool {
 /// A call with a `cursor` takes no other argument: they are in the token (ADR-0038). It reads the next page of the
 /// blocks a first call listed, from the snapshot that call kept or, when it is gone, with the calls the first page made.
 pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snapshots: &Snapshots, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, tips_enabled, clock, snapshots, None, arguments).await
+}
+
+/// [`call`] with the memory tools' namespace (`None` when they are off): the blocks on memory pages under it are no
+/// mention, and its memory pages are no top concept.
+pub async fn call_with(
+    client: &LogseqClient,
+    tips_enabled: bool,
+    clock: Clock,
+    snapshots: &Snapshots,
+    memory: Option<&Namespace>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let asked = parse_args::<Args>(arguments.as_ref())?;
     let (args, resume) = match asked.cursor.clone() {
         Some(token) => {
@@ -165,7 +183,7 @@ pub async fn call(client: &LogseqClient, tips_enabled: bool, clock: Clock, snaps
         }
         None => (asked, None),
     };
-    let result = read_page(client, snapshots, &args, resume.as_ref(), clock.today(), Instant::now()).await?;
+    let result = read_page(client, snapshots, &args, resume.as_ref(), clock.today(), Instant::now(), memory).await?;
     let mut content = vec![ContentBlock::text(result.json)];
     if tips_enabled {
         if let Some(tips) = tips_content(&date_range_tips(result.top_concept.as_deref())) {
@@ -271,8 +289,9 @@ struct Found {
     answered: Vec<(&'static str, Value)>,
     /// The earliest and the latest day of the dated blocks, for a page with no period
     span: Option<(i64, i64)>,
-    /// The ids of the page asked about and its aliases, which the roll-up leaves out (every mention links them)
-    group: HashSet<i64>,
+    /// The ids of the pages the roll-up leaves out: the page asked about and its aliases (every mention links them), and
+    /// the memory pages
+    not_concepts: HashSet<i64>,
 }
 
 /// The first non-blank line of a block, trimmed and shortened, as the page outline
@@ -466,20 +485,24 @@ fn write(timeline: &Timeline, args: &Args, first: bool, entries: &[Entry], warni
 /// [`ToolError::PageNotFound`] or [`ToolError::AmbiguousPage`]. `today` is the local calendar day a `last_n` or a preset
 /// counts from.
 pub async fn explore_timeline(client: &LogseqClient, args: &Args, today: CalendarDate) -> Result<TimelineResult, ToolError> {
-    read_page(client, &Snapshots::new(0), args, None, today, Instant::now()).await
+    read_page(client, &Snapshots::new(0), args, None, today, Instant::now(), None).await
 }
 
 /// Everything a first call reads, with the calls it has always made: the page resolved, then its blocks and mentions, or
 /// the journal days of the period. The summary describes every block found (#61), so a cut result still shows what it was
 /// about.
-async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period>, newest_first: bool) -> Result<Timeline, ToolError> {
+///
+/// With `memory`, the memory tools' namespace, no memory page or block is in the list, its counts or its concepts
+/// (ADR-0047 point 8): 1 more call, made when there is something it could leave out.
+async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period>, newest_first: bool, memory: Option<&Namespace>) -> Result<Timeline, ToolError> {
     let page = args.page.as_deref();
     let found = match (page, period) {
-        (Some(name), period) => mentions::fetch(client, name, period, args.top_concepts_limit > 0).await?,
-        (None, Some(period)) => journals::fetch(client, period, newest_first).await?,
+        (Some(name), period) => mentions::fetch(client, name, period, args.top_concepts_limit > 0, memory).await?,
+        // A period lists journal pages, which are no memory: only its concepts can name one
+        (None, Some(period)) => journals::fetch(client, period, newest_first, memory.filter(|_| args.top_concepts_limit > 0)).await?,
         (None, None) => unreachable!("a call with neither a page nor a period was refused before"),
     };
-    let Found { entries, mut refs_by_block, warnings, answered, span, group } = found;
+    let Found { entries, mut refs_by_block, warnings, answered, span, not_concepts } = found;
 
     // The days the result covers: the period, or for a page with no period the span of its dated blocks
     let range = period.map(|Period { start, end }| (start, end)).or(span);
@@ -493,7 +516,7 @@ async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period
     summary.insert("totalBlocks".to_owned(), Value::from(total_blocks));
     let top = if args.top_concepts_limit > 0 {
         for concepts in refs_by_block.values_mut() {
-            concepts.retain(|concept| !group.contains(&concept.id));
+            concepts.retain(|concept| !not_concepts.contains(&concept.id));
         }
         let top = roll_up_top_concepts(entries.iter().map(|entry| (entry.date, entry.blocks.as_slice())), &refs_by_block, args.top_concepts_limit);
         summary.insert("topConcepts".to_owned(), Value::Array(top.iter().map(concept_value).collect()));
@@ -512,7 +535,15 @@ async fn read_timeline(client: &LogseqClient, args: &Args, period: Option<Period
 ///
 /// `resolve_refs` runs over the blocks of the page only, so a page costs at most the 2 queries it always did. The
 /// token carries the arguments, and the snapshot is served only to a call whose arguments equal them.
-async fn read_page(client: &LogseqClient, snapshots: &Snapshots, args: &Args, resume: Option<&Resume>, today: CalendarDate, now: Instant) -> Result<TimelineResult, ToolError> {
+async fn read_page(
+    client: &LogseqClient,
+    snapshots: &Snapshots,
+    args: &Args,
+    resume: Option<&Resume>,
+    today: CalendarDate,
+    now: Instant,
+    memory: Option<&Namespace>,
+) -> Result<TimelineResult, ToolError> {
     // A token whose arguments no longer make a timeline is a bad token, whatever the arguments say
     let refuse = |error: InvalidParameter| match resume {
         Some(resume) => resume.refuse("its arguments are not a timeline this tool reads"),
@@ -535,7 +566,7 @@ async fn read_page(client: &LogseqClient, snapshots: &Snapshots, args: &Args, re
     let newest_first = resume.map_or_else(|| page.is_none() && args.last_n.is_some(), |resume| resume.newest_first);
     // The arguments the list was built from: the cursor's own, byte for byte, so the snapshot it names is the one asked for
     let stored = resume.map_or_else(|| stored_arguments(args, period, newest_first), |resume| resume.cursor.args.clone());
-    let served = serve::<Timeline, ToolError, _>(snapshots, resume.map(|resume| &resume.cursor.snapshot), &stored, now, || read_timeline(client, args, period, newest_first)).await?;
+    let served = serve::<Timeline, ToolError, _>(snapshots, resume.map(|resume| &resume.cursor.snapshot), &stored, now, || read_timeline(client, args, period, newest_first, memory)).await?;
     let timeline = &*served.list;
     let nested = args.include_content;
     let total = timeline.keys.len();

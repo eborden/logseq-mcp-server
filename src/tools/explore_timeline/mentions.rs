@@ -24,7 +24,10 @@ use super::wire::mention_rows;
 use super::Found;
 use crate::client::LogseqClient;
 use crate::edn::{PageId, PageName};
+use crate::entity::id_of;
 use crate::errors::ToolError;
+use crate::memory::Namespace;
+use crate::memory_scope::hidden_page_ids;
 use crate::meta::{PAGE_BLOCKS_UNAVAILABLE, ResultWarning};
 use crate::period::Period;
 use crate::resolve::alias::{alias_set_warnings, resolve_alias_set};
@@ -77,7 +80,10 @@ fn mentions_unavailable_warning() -> ResultWarning {
 /// [`ToolError::AmbiguousPage`] (with the candidates) if several do.
 ///
 /// `with_refs` pulls each mention's refs for the roll-up of top concepts; with none (`top_concepts_limit` 0) they are left out.
-pub async fn fetch(client: &LogseqClient, name: &str, period: Option<Period>, with_refs: bool) -> Result<Found, ToolError> {
+///
+/// With `memory`, the memory tools' namespace, a block on a memory page is no mention and a memory page no concept,
+/// except the page named (ADR-0047 point 8): 1 more query, when something mentions the page.
+pub async fn fetch(client: &LogseqClient, name: &str, period: Option<Period>, with_refs: bool, memory: Option<&Namespace>) -> Result<Found, ToolError> {
     // Resolve the name first (exact name, alias or ISO date, in one query)
     let resolved = require_page(client, name).await?;
     let lookup_name = resolved.lookup_name.clone();
@@ -135,6 +141,14 @@ pub async fn fetch(client: &LogseqClient, name: &str, period: Option<Period>, wi
         refs_by_block.insert(id, extract_concept_refs(&holder));
     }
 
+    // Memory pages go before anything is counted or capped. The names of the page asked about stay
+    let mut not_concepts: HashSet<i64> = alias_set.members.iter().map(|member| member.id).collect();
+    if let (Some(namespace), Some(found)) = (memory, mentions.as_mut().filter(|found| !found.is_empty())) {
+        let hidden = hidden_page_ids(client, namespace, not_concepts.iter().copied()).await?;
+        found.retain(|block| block.get("page").and_then(|page| id_of(Some(page))).is_none_or(|id| !hidden.contains(&id)));
+        not_concepts.extend(hidden);
+    }
+
     // Combine and deduplicate. A `null` block tree is not "no blocks on the page" either (BR-0011).
     let blocks_unavailable = tree.is_none();
     let mentions_unavailable = mentions.is_none();
@@ -167,6 +181,5 @@ pub async fn fetch(client: &LogseqClient, name: &str, period: Option<Period>, wi
     if let Some(names) = alias_set.resolved_aliases() {
         answered.push(("resolvedAliases", Value::from(names)));
     }
-    let group: HashSet<i64> = alias_set.members.iter().map(|member| member.id).collect();
-    Ok(Found { entries, refs_by_block, warnings, answered, span, group })
+    Ok(Found { entries, refs_by_block, warnings, answered, span, not_concepts })
 }
