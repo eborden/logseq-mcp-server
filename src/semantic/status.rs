@@ -9,6 +9,7 @@
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
+use crate::semantic::embedder::EmbedderIdentity;
 use crate::semantic::store::{GraphId, IndexPath};
 
 /// Why the index is not being kept, in words a warning can carry. No variant holds a value from the config or the graph.
@@ -26,7 +27,7 @@ pub enum Unavailable {
     /// first graph open again goes on.
     OtherGraph,
     /// The embedding model's digest is not the one the index was built with: it was replaced under the same name while the server ran (#831).
-    /// The index is left as it was; a restart builds it again.
+    /// A pass stops on it, and the server builds the index again with the new model (#893).
     OtherModel,
     /// The graph has more pages than the index holds, so none is indexed (a pass over a cut list would delete what it did not see).
     TooManyPages,
@@ -46,7 +47,7 @@ impl fmt::Display for Unavailable {
             Unavailable::LogSeq => "LogSeq did not answer in a way this server can use",
             Unavailable::GraphUnknown => "LogSeq reports no open graph with a directory, so the index can't be kept out of it",
             Unavailable::OtherGraph => "LogSeq has another graph open than the one the index is for, so the index is left as it is",
-            Unavailable::OtherModel => "the embedding model changed since the index was built (its digest differs), so the index is left as it is",
+            Unavailable::OtherModel => "the embedding model changed since the index was built (its digest differs), so the index is built again",
             Unavailable::TooManyPages => "the graph has more pages than the semantic index holds, so it is not indexed",
             Unavailable::Index => "the semantic index file can't be opened",
             Unavailable::WriterStopped => "the index writer stopped (its lease or its file was lost)",
@@ -108,12 +109,15 @@ pub struct IndexStatus {
     pub last_reconciled_ms: Option<i64>,
     /// How the last pass ended, `None` while the first one runs.
     pub last_pass: Option<PassEnd>,
+    /// The embedding model was found replaced under its name and the index for the new one can't be opened yet (#893): the server is
+    /// reconnecting, or building, or another server process is. A search asks the embedder nothing while this is set.
+    pub model_changed: bool,
 }
 
 impl IndexStatus {
     /// The status of a reconciler that has not begun: nothing counted, nothing run.
     pub(crate) fn starting() -> IndexStatus {
-        IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, sweep_read: 0, sweep_differed: 0, sweep_unread: 0, last_reconciled_ms: None, last_pass: None }
+        IndexStatus { state: State::Starting, pages_total: None, pages_indexed: 0, chunks: 0, pages_failed: 0, chunks_skipped: 0, sweep_read: 0, sweep_differed: 0, sweep_unread: 0, last_reconciled_ms: None, last_pass: None, model_changed: false }
     }
 
     /// Indexed pages over counted pages, from 0 to 1, or `None` when no listing has been counted or it counted none.
@@ -144,11 +148,12 @@ impl fmt::Debug for IndexSite {
 pub struct StatusCell {
     inner: Mutex<IndexStatus>,
     site: Mutex<Option<IndexSite>>,
+    model: Mutex<Option<EmbedderIdentity>>,
 }
 
 impl StatusCell {
     pub fn new() -> StatusCell {
-        StatusCell { inner: Mutex::new(IndexStatus::starting()), site: Mutex::new(None) }
+        StatusCell { inner: Mutex::new(IndexStatus::starting()), site: Mutex::new(None), model: Mutex::new(None) }
     }
 
     /// Where the index is, once the reconciler has placed it. `None` before that, and when it never gets that far (see [`IndexStatus::state`]).
@@ -159,6 +164,17 @@ impl StatusCell {
     /// Say where the index is. Called by the reconciler's boot, after the path passed the keep-out check and before the file is opened.
     pub fn publish_site(&self, site: IndexSite) {
         *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(site);
+    }
+
+    /// The model the reconciler reconnected to after a change (#893), for a search to embed its query with. `None` while it has not had to:
+    /// a search then connects by itself.
+    pub fn model(&self) -> Option<EmbedderIdentity> {
+        self.model.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Hand a search the model the reconciler reconnected to.
+    pub(crate) fn publish_model(&self, model: EmbedderIdentity) {
+        *self.model.lock().unwrap_or_else(PoisonError::into_inner) = Some(model);
     }
 
     /// The status now.

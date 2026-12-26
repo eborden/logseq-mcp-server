@@ -41,6 +41,7 @@ const FORBIDDEN: [string, RegExp][] = [
   ['.heartbeat', /\.heartbeat\b/],
   ['a write to the reconciler\'s status (.update)', /\.update\s*\(/],
   ['.publish_site', /\bpublish_site\b/],
+  ['.publish_model', /\bpublish_model\b/],
   ['the test constructor of a status cell (staged)', /\bstaged\s*\(/],
 ];
 

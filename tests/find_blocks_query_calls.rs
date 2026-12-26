@@ -575,33 +575,41 @@ async fn a_pass_stopped_by_another_open_graph_goes_on_only_when_that_graph_is_op
 }
 
 #[tokio::test]
-async fn a_pass_stopped_by_a_replaced_model_asks_for_a_restart() {
+async fn while_the_index_is_rebuilt_for_a_new_model_a_query_asks_the_endpoint_nothing_and_says_to_retry() {
     let logseq = logseq_holding(&main_graph()).await;
     let index = main_index().await;
-    let search = index.search_staged(|s| {
-        s.pages_total = Some(9);
-        s.last_pass = Some(PassEnd::Stopped(Unavailable::OtherModel));
-    });
-    let (_, meta) = call(&logseq, &snapshots(), Some(&search), json!({"query": "importer crashes"})).await.unwrap();
-    let message = warning(&meta, "index_partial")["message"].as_str().unwrap().to_owned();
-    assert!(
-        message.contains("The last indexing pass stopped: the embedding model changed since the index was built (its digest differs), so the index is left as it is. Edits are not indexed, and a ranking may be worse, until the user restarts the server, which builds the index again."),
-        "{message}"
-    );
-    assert!(!message.contains("no restart is needed"), "{message}");
+    // An endpoint with nothing listening: a search that asked it anything would say it is not reachable.
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    // The server that found the change (resting, or building), and one that waits for another to build.
+    for state in [State::Idle, State::Indexing, State::OtherWriter] {
+        let status = index.staged_for("graph alpha", |s| {
+            s.state = state;
+            s.model_changed = true;
+            s.last_pass = Some(PassEnd::Stopped(Unavailable::OtherModel));
+        });
+        let search = SemanticSearch::new(endpoint_config(&dead), status);
+        let (results, message) = fell_back(&logseq, Some(&search)).await;
+        assert_eq!(ids(&results), [uuid(1)], "the literal results, never an error");
+        assert_eq!(
+            message,
+            "The embedding model changed, so the semantic index is being rebuilt. `query` was searched literally as the exact phrase instead, so synonyms and related words are not found. Try `query` again later.",
+            "{state:?}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn an_index_mismatch_after_a_replaced_model_does_not_promise_a_rebuild_without_a_restart() {
+async fn a_reconciler_that_cannot_run_is_said_before_a_changed_model() {
     let logseq = logseq_holding(&main_graph()).await;
-    let index = main_index().await;
-    // The embedder's identity is another than the index's, as after a first connect that follows the change (here: by prefix).
-    let status = index.staged_for("graph alpha", |s| s.last_pass = Some(PassEnd::Stopped(Unavailable::OtherModel)));
-    let search = SemanticSearch::with_embedder(status, fake().with_prefixes("search_query: ", ""));
+    let status = Arc::new(StatusCell::staged(None, |s| {
+        s.state = State::Unavailable(Unavailable::Index);
+        s.model_changed = true;
+    }));
+    let search = SemanticSearch::with_embedder(status, fake());
     let (_, message) = fell_back(&logseq, Some(&search)).await;
-    assert!(message.contains("The semantic index was built for another query prefix"), "{message}");
-    assert!(message.contains("The user restarts the server, which builds the index again with the model the endpoint has now."), "{message}");
-    assert!(!message.contains("The server builds it again for the current setup"), "{message}");
+    assert!(message.starts_with("Semantic search is unavailable: the semantic index file can't be opened."), "{message}");
 }
 
 #[tokio::test]
@@ -666,7 +674,7 @@ async fn every_reason_the_reconciler_cannot_run_is_said_in_words_on_every_call_a
         (Unavailable::LogSeq, "LogSeq did not answer in a way this server can use", "opens LogSeq"),
         (Unavailable::GraphUnknown, "LogSeq reports no open graph with a directory, so the index can't be kept out of it", "opens a graph"),
         (Unavailable::OtherGraph, "LogSeq has another graph open than the one the index is for, so the index is left as it is", "no restart is needed"),
-        (Unavailable::OtherModel, "the embedding model changed since the index was built (its digest differs), so the index is left as it is", "restarts the server, which builds the index again"),
+        (Unavailable::OtherModel, "the embedding model changed since the index was built (its digest differs), so the index is built again", "Try `query` again later"),
         (Unavailable::TooManyPages, "the graph has more pages than the semantic index holds, so it is not indexed", "helps the literal search that ran instead"),
         (Unavailable::Index, "the semantic index file can't be opened", "moves the config file"),
         (Unavailable::WriterStopped, "the index writer stopped (its lease or its file was lost)", "restarts the server"),
