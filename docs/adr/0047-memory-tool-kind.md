@@ -79,7 +79,8 @@ Date: 2026-12-26
 ## Mechanical enforcement
 
 - test: `tests/guards/tool-taxonomy.test.ts` (a tool of a fifth kind, or a new parameter, fails until the rules file names it)
-- none-yet: #905 (the taxonomy rules hold the `memory` kind, its verbs and the parameters above)
-- none-yet: #905 (with the feature off the live tool list equals the recorded one; with it on, the six tools fit 6,000 characters, measured apart)
+- test: `tests/guards/tool-taxonomy.test.ts` (the taxonomy rules in `tests/guards/tool-taxonomy-rules.ts` hold the `memory` kind, its verbs and the parameters above)
+- test: `tests/rust-guards/tool-list-live.test.ts` (with the feature off the live tool list equals the recorded one and a memory tool's name is unknown; with it on the live list adds the memory tools)
+- test: `tests/guards/tool-list.test.ts` (the memory tools fit 6,000 characters, measured apart from the other tools)
 - none-yet: #905 (integration tests for each command and a repeat of each write; `find`, `explore` and semantic results hold no memory page and their counts agree)
 - reviewer: a new memory tool or parameter is added to this kind's table by a new ADR
