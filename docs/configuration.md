@@ -104,9 +104,9 @@ When the ranking can't be made, `query` is searched as the exact phrase, as `tex
 
 A LogSeq that is down is still an error, as for every tool. The embedder and the index are an optional cache, so their failure falls back and is said.
 
-## Memory tools (opt-in, not available yet)
+## Memory tools (opt-in)
 
-A `memory` section will turn on tools that keep the model's memories as LogSeq pages ([ADR-0046](adr/0046-write-only-through-memory-tools.md), [ADR-0047](adr/0047-memory-tool-kind.md)). **The tools arrive in later releases.** The server reads and checks the section now, and it changes nothing else: no tool is added or listed, and nothing is written to the graph.
+A `memory` section turns on the tools that keep the model's memories as LogSeq pages ([ADR-0046](adr/0046-write-only-through-memory-tools.md), [ADR-0047](adr/0047-memory-tool-kind.md)). Today that is `logseq_memory_view`, which only reads ([tools.md](tools.md#memory-read-your-memories-opt-in)); the tools that write arrive in later releases, so nothing is written to the graph. Without the section no memory tool is listed or callable.
 
 ```json
 {
@@ -117,7 +117,7 @@ A `memory` section will turn on tools that keep the model's memories as LogSeq p
 
 | Setting | Default | What it does |
 |---|---|---|
-| `memory.namespace` | `agent/memories` (`"memory": {}` uses it) | The namespace memory pages will live in: page names separated by `/`, each made of lowercase letters and digits joined by single `-` or `_`, at most 8 names and 64 characters in all. No leading or trailing `/`, no capitals, spaces, dots, `#` or `[[ ]]` |
+| `memory.namespace` | `agent/memories` (`"memory": {}` uses it) | The namespace memory pages live in: page names separated by `/`, each made of lowercase letters and digits joined by single `-` or `_`, at most 8 names and 64 characters in all. No leading or trailing `/`, no capitals, spaces, dots, `#` or `[[ ]]` |
 
 A section that is present must be valid, or the server stops at startup with a configuration error that names the field (`memory` or `memory.namespace`), never its value. So a config file that already has a `memory` key that is not such a section (`null`, `true` or a string included) now stops the server: remove the key or make it a valid section. Unknown keys inside the section are ignored.
 

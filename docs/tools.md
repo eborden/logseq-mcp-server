@@ -32,6 +32,16 @@ The server has 10 tools in four kinds, named in the tool names: `get`, `find`, `
 |------|---------|
 | `check_links` | Check a `[[link]]` pass on a note: prose unchanged, brackets balanced, no ref dropped, every ref names a page or alias. Each text is inline (`before`, `after`) or a file (`before_path`, `after_path`, a `.md`, `.org` or `.txt` file in the temp or graph directory, or one named in `LOGSEQ_MCP_FILE_DIRS`): exactly one of each pair |
 
+## Memory: read your memories (opt-in)
+
+Listed only when the config has a `memory` section ([configuration.md](configuration.md#memory-tools-opt-in)). Without it the server has the 10 tools above and a call by this name is refused as an unknown tool. A memory is a page under the memory namespace (`agent/memories` by default) with the property `agent-memory:: true`. Memory paths begin with `/memories`, which stands for the namespace.
+
+| Tool | Purpose |
+|------|---------|
+| `memory_view` | `/memories` lists every memory with its path, page name, `type` and description; a memory's path returns its page as numbered lines (`view_range` picks some) and lists the memories under it; a path that only has memories under it lists them. Read to the end with a `cursor` |
+
+The line format, the limits and the errors are in [tool-behaviour.md](tool-behaviour.md). `find_blocks`, `find_pages` and the explore tools do not leave memory pages out yet.
+
 ## Long results
 
 A result that is cut says so in `warnings` and sets `hasMore`. Where a call can read on, the result carries a `nextCursor`; pass it back as `cursor`, alone, to get the next part. A cursor only moves forward.
