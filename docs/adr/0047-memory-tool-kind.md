@@ -42,12 +42,13 @@ All are closed-world (`openWorldHint: false`). `view`, `create`, `str_replace` a
 | `str_replace` | Replaces `old_str`, which must occur exactly once in the page and within one block, so block uuids survive (see below) | If `old_str` is missing or occurs twice, an error, which says when `new_str` is already there. If the occurrence of `old_str` already sits inside an occurrence of `new_str`, nothing changes and the result says so |
 | `insert` | Adds the blocks of `insert_text` after line `insert_line` of `view`'s text. The earliest place is after the properties, and a line in the middle of a block is refused | If the same blocks already sit at that place, nothing changes and the result says so |
 | `delete` | Deletes one memory page. A path with pages under it, and `/memories`, are refused | A missing path is an error, and nothing changes |
-| `rename` | Renames one memory page. Refused if a page exists at `new_path`, if `old_path` has pages under it, or if a block or page title outside the namespace names the page, since LogSeq would rewrite it. Memory pages that link to it are rewritten | A missing `old_path` is an error that says whether `new_path` exists |
+| `rename` | Renames one memory page. Refused if a page exists at `new_path`, if `old_path` has pages under it, or if a block on a page that is not a memory, or the title of such a page, names the page, wherever it is, since LogSeq would rewrite it. Memory pages that link to it are rewritten | A missing `old_path` is an error that says whether `new_path` exists |
 
 `str_replace` in detail:
 
 - **A repeat must be harmless.** The call is refused, asking for a longer `old_str`, unless the same call run on its own result, as LogSeq would store it, would change nothing: `old_str` absent, occurring twice, or inside `new_str`. Without this, replacing `Mon, Tue` with `Mon` in `Mon, Tue, Tue` would cut again on a retry.
 - **The refusals of point 4 judge what the call adds**, in `new_str` or formed by the substitution. Property lines, references and macros that the block already holds are sent back byte for byte, and `new_str` may carry over one that `old_str` held. A match that touches a property line of a content block is refused.
+- **A block stays one block.** `updateBlock` keeps a later line that starts with `- ` or `# `, and a re-read then makes it a child or a sibling (probed). A result with a later line that LogSeq would split off (ADR-0046 point 7) outside a closed code fence is refused.
 - On the first block, which holds the page properties, the result must still parse as properties and name no new key or linked page (ADR-0046 point 7).
 
 **6. Results** are minified JSON ([ADR-0009 (minified-json-output)](0009-minified-json-output.md)). A write says whether it changed anything. `view` is bounded in characters and lines; a cut listing or page carries `ResultMeta` and is read to the end with `cursor` ([BR-0006 (no-silent-truncation)](../business-rules/0006-no-silent-truncation.md), [ADR-0038 (one-forward-only-cursor-for-paging)](0038-one-forward-only-cursor-for-paging.md)). A call takes `path` or `cursor`.
@@ -62,7 +63,7 @@ All are closed-world (`openWorldHint: false`). `view`, `create`, `str_replace` a
 
 - Easier: memories link to and from the rest of the graph, and a person can read and edit them in LogSeq. A model that knows Anthropic's memory tool knows these.
 - Harder: a fifth kind, a second tool list to budget and record, and a text parser whose refusals a model has to recover from.
-- The copy is not exact. Paths have no dots or capitals, so `notes.md` is refused. `view` shows blocks, `str_replace` can't span two, `delete` is not recursive, and `rename` refuses a memory that the rest of the graph links to.
+- The copy is not exact. Paths have no dots or capitals, so `notes.md` is refused. `view` shows blocks, `str_replace` can't span two, `delete` is not recursive, and `rename` refuses a memory that any page other than a memory links to.
 - `str_replace` refuses some edits a file editor would take.
 - Until some page has used the key `agent-memory` and each other key given, `create` on a page that only a link made is refused (ADR-0046 point 7).
 - Retry detection can mistake a wanted duplicate for a repeat. It then changes nothing and says so.
