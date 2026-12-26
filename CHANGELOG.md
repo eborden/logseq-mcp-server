@@ -8,13 +8,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-26
+
+A fix release, with no tool-contract change: `tools/list` and the recorded tool results are as in 2.6.0. The recorded result of the `logseq://guide` resource changed, in text only.
+
 ### Changed
 
 - The server instructions no longer say `Search is literal (no synonyms)` (#889). It read as if no search could match by meaning, but `logseq_find_blocks` `query` ranks by meaning when semantic search is set up. The recorded result of the `logseq://guide` resource, which holds the instructions, changed with it, in text only. Tool definitions are unchanged.
 
 ### Fixed
 
-- With semantic search on, a server that stays up no longer keeps indexing after the embedding model is replaced under the same name (#831). It rebuilds the index with the new model in the background, with no restart, and until the index of the new model is open `query` searches literally and says to try again later (#893). A server that waits for the writer lease, or takes it over, checks the model the same way.
+- With semantic search on, a server that stays up no longer keeps indexing after the embedding model is replaced under the same name (#831). It rebuilds the index with the new model in the background, with no restart, and until the index of the new model is open `query` searches literally and says to try again later (#893). A server that waits for the writer lease, or takes it over, checks the model the same way. With `semantic.dimension` set, a new model of another vector length leaves the old index in place, and the server keeps trying until you change the setting and restart.
+- Once a server has opened its semantic index, a locked index file or a LogSeq that does not answer no longer ends background indexing when it rebuilds the index, such as after the index file is deleted. It tries again later (#893).
+
+### Known issues
+
+- After the embedding model is replaced, `query` can stay literal until a restart in one narrow case: the server had found no model change since it started, the first `query` to reach the endpoint found a model other than the index's, and the old model was put back before the server's next check. `docs/configuration.md` has the details.
 
 ## [2.6.0] - 2026-12-25
 
@@ -399,6 +408,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[2.6.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.3.1...v2.4.0
