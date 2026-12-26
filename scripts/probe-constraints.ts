@@ -1,5 +1,5 @@
 /**
- * Read-only probes of LogSeq HTTP API / DataScript behavior.
+ * Probes of LogSeq HTTP API / DataScript behavior, read-only unless an opt-in variable says otherwise.
  * Evidence for the "Critical LogSeq Datalog Constraints" in docs/datalog.md.
  *
  * Usage: npx tsx scripts/probe-constraints.ts
@@ -10,10 +10,18 @@
  *
  * `PROBE_EDIT=1` also runs the change-signal edit check (#783): it edits one page file in the
  * instance's own copy of the fixture, then puts it back. See `probeChangeSignals`.
+ *
+ * `PROBE_WRITE=1` also runs the write probes (#906): pages and blocks created, changed, renamed and
+ * deleted through the HTTP API, in this worktree's instance copy of the fixture and nowhere else
+ * (`lib/write-target.ts` refuses any other graph), and removed afterwards. Without the variable the
+ * script calls no write method. See `lib/probe-write.ts`.
  */
 import { appendFile, readFile, realpath, stat, utimes, writeFile } from 'fs/promises';
 import { basename, dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import { loadConfig, LogseqClient } from './lib/logseq-api.js';
+import { probeWrites } from './lib/probe-write.js';
+import { WRITE_ENV } from './lib/write-target.js';
 import { assertNotPersonalLogseq, resolveFixtureConfigPath } from '../tests/integration/helpers/instance-config.js';
 
 type Outcome = { ok: boolean; rows?: number; value?: unknown; error?: string };
@@ -302,8 +310,8 @@ async function probeAliasSets(
  * (`pages/schedule cases.md`), all dated in the past. It also counts the blocks that do carry
  * the attribute, and the journal-page rows that need `[?page :block/name]` because of them.
  *
- * Checked by hand on a throwaway copy of the fixture (LogSeq 0.10.15), not repeated here because
- * this script never writes: `logseq.Editor.insertBlock` of a plain, a SCHEDULED and a DEADLINE
+ * Checked by hand on a throwaway copy of the fixture (LogSeq 0.10.15), not repeated by this
+ * script: `logseq.Editor.insertBlock` of a plain, a SCHEDULED and a DEADLINE
  * block gave 3 of 3 with `:block/journal-day` on a journal page and 0 of 3 on a non-journal one.
  * So it is blocks LogSeq creates in the app on a journal page that carry it, whatever their text.
  */
@@ -620,6 +628,13 @@ async function main() {
 
   await probeFindPagesNull(client, dq);
   await probeFindPagesNesting(client, dq);
+
+  // Last, so the read-only probes above see the graph as it was
+  if (process.env[WRITE_ENV] === '1') {
+    await probeWrites(client, config.apiUrl, join(dirname(fileURLToPath(import.meta.url)), '..'));
+  } else {
+    console.log(`\n(set ${WRITE_ENV}=1 to probe the write API on this worktree's instance copy)`);
+  }
 }
 
 main().catch((e) => {
