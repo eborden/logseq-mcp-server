@@ -3,13 +3,14 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use rusqlite::{Connection, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, params, params_from_iter};
 
 use crate::edn::BlockUuid;
 
 use super::vector::{BYTES_PER_COORDINATE, dot_packed, f16_bits_to_f32, to_unit};
 use super::{
-    ContentHash, Coverage, Hit, KeywordHit, Keywords, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_CHUNKS_PER_PAGE, MAX_FTS_LIMIT, MAX_INDEXED_PAGES, MAX_KEYWORDS, MAX_SCAN_CHUNKS, MAX_TOP_K, PageEntry,
+    ContentHash, Coverage, Hit, KeywordHit, Keywords, LeftOutPages, MAX_CANDIDATE_BLOCKS, MAX_CANDIDATE_PAGES, MAX_CHUNKS_PER_PAGE, MAX_FTS_LIMIT, MAX_INDEXED_PAGES, MAX_KEYWORDS, MAX_SCAN_CHUNKS, MAX_TOP_K, PageEntry,
     PageLabel, PageSignal, PageUuid, StoreError, TopK, sql,
 };
 
@@ -39,9 +40,21 @@ pub(super) fn indexed_pages(conn: &Connection) -> Result<Vec<PageEntry>, StoreEr
     Ok(pages)
 }
 
-pub(super) fn coverage(conn: &Connection) -> Result<Coverage, StoreError> {
+/// The condition that leaves out the rows of the pages bound as the two JSON lists of [`LeftOutPages::as_json`], at the parameters
+/// `uuids` and `names`. `column` is the row's page uuid, one of the fixed names this module passes.
+fn not_left_out(column: &str, uuids: usize, names: usize) -> String {
+    format!("{column} NOT IN (SELECT page_uuid FROM page WHERE page_uuid IN (SELECT value FROM json_each(?{uuids})) OR page_name IN (SELECT value FROM json_each(?{names})))")
+}
+
+/// What the index holds, less the pages of `left_out`.
+pub(super) fn coverage(conn: &Connection, left_out: &LeftOutPages) -> Result<Coverage, StoreError> {
+    let left_out = left_out.as_json()?;
     let count = |table: &str| -> Result<u64, StoreError> {
-        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).map_err(sql)?;
+        let n: i64 = match &left_out {
+            Some(json) => conn.query_row(&format!("SELECT count(*) FROM {table} WHERE {}", not_left_out("page_uuid", 1, 2)), params_from_iter(json), |row| row.get(0)),
+            None => conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)),
+        }
+        .map_err(sql)?;
         Ok(n.max(0) as u64)
     };
     let last_reconciled_ms = conn.query_row("SELECT last_reconciled_ms FROM meta WHERE id = 1", [], |row| row.get::<_, Option<i64>>(0)).map_err(sql)?;
@@ -120,12 +133,12 @@ pub(super) enum Candidates<'a> {
 /// best `k`, so memory is bounded by `k` and the scan by [`MAX_SCAN_CHUNKS`]. `query` need not be unit length.
 /// The candidate filter is in the SQL, so the cap counts the candidate chunks and not every row of the table: a candidate past
 /// the cap makes `complete` false whatever rows came before it.
-pub(super) fn top_k(conn: &Connection, dimension: usize, query: &[f32], k: usize, candidates: Candidates<'_>) -> Result<TopK, StoreError> {
-    top_k_capped(conn, dimension, query, k, candidates, MAX_SCAN_CHUNKS)
+pub(super) fn top_k(conn: &Connection, dimension: usize, query: &[f32], k: usize, candidates: Candidates<'_>, left_out: &LeftOutPages) -> Result<TopK, StoreError> {
+    top_k_capped(conn, dimension, query, k, candidates, left_out, MAX_SCAN_CHUNKS)
 }
 
 /// [`top_k`] with the scan cap as an argument, so a test can reach it at a small size.
-fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, candidates: Candidates<'_>, max_scan: usize) -> Result<TopK, StoreError> {
+fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, candidates: Candidates<'_>, left_out: &LeftOutPages, max_scan: usize) -> Result<TopK, StoreError> {
     if !(1..=MAX_TOP_K).contains(&k) {
         return Err(StoreError::Invalid("k must be from 1 to 200"));
     }
@@ -141,18 +154,21 @@ fn top_k_capped(conn: &Connection, dimension: usize, query: &[f32], k: usize, ca
         Candidates::Blocks(blocks) => (Some(json_of(blocks.iter().map(BlockUuid::as_str).collect())?), "block_uuid"),
         Candidates::All => (None, ""),
     };
-    let limit = (max_scan + 1) as i64;
-    // `column` is one of two fixed names above, never a value from the caller.
-    let mut statement = match only {
-        Some(_) => conn.prepare(&format!("SELECT id, vector FROM chunk WHERE {column} IN (SELECT value FROM json_each(?2)) ORDER BY id LIMIT ?1")),
-        None => conn.prepare("SELECT id, vector FROM chunk ORDER BY id LIMIT ?1"),
+    // The candidate filter and the pages left out are both in the SQL, so neither takes a place among the `k` or a row of the scan.
+    let mut bound = vec![Value::Integer((max_scan + 1) as i64)];
+    let mut conditions = Vec::new();
+    if let Some(json) = only {
+        bound.push(Value::Text(json));
+        // `column` is one of two fixed names above, never a value from the caller.
+        conditions.push(format!("{column} IN (SELECT value FROM json_each(?2))"));
     }
-    .map_err(sql)?;
-    let mut rows = match &only {
-        Some(json) => statement.query(params![limit, json]),
-        None => statement.query(params![limit]),
+    if let Some([uuids, names]) = left_out.as_json()? {
+        bound.extend([Value::Text(uuids), Value::Text(names)]);
+        conditions.push(not_left_out("page_uuid", bound.len() - 1, bound.len()));
     }
-    .map_err(sql)?;
+    let only_these = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
+    let mut statement = conn.prepare(&format!("SELECT id, vector FROM chunk{only_these} ORDER BY id LIMIT ?1")).map_err(sql)?;
+    let mut rows = statement.query(params_from_iter(bound)).map_err(sql)?;
     let mut best: BinaryHeap<Candidate> = BinaryHeap::with_capacity(k + 1);
     let mut scanned = 0;
     let mut complete = true;
@@ -216,35 +232,41 @@ fn match_words(text: &str, join: &str) -> (Option<String>, usize) {
 }
 
 /// A keyword search over the chunks' text, best match first. A query with no word in it (only punctuation) is no match, not an error.
-pub(super) fn keywords(conn: &Connection, text: &str, limit: usize) -> Result<Keywords, StoreError> {
+pub(super) fn keywords(conn: &Connection, text: &str, limit: usize, left_out: &LeftOutPages) -> Result<Keywords, StoreError> {
     let (expression, words_ignored) = match_expression(text);
-    run_keywords(conn, expression, words_ignored, limit)
+    run_keywords(conn, expression, words_ignored, limit, left_out)
 }
 
 /// A keyword search for the chunks that hold every word of `text`, best match first (#790). A query with a word the search can't use (more than
 /// [`MAX_KEYWORDS`] words, or one over 64 characters) matches nothing and says how many it left out: a chunk can't be said to hold every
 /// word of a query some of whose words were not looked for.
-pub(super) fn keywords_every_word(conn: &Connection, text: &str, limit: usize) -> Result<Keywords, StoreError> {
+pub(super) fn keywords_every_word(conn: &Connection, text: &str, limit: usize, left_out: &LeftOutPages) -> Result<Keywords, StoreError> {
     let (expression, words_ignored) = match_words(text, " AND ");
-    run_keywords(conn, if words_ignored > 0 { None } else { expression }, words_ignored, limit)
+    run_keywords(conn, if words_ignored > 0 { None } else { expression }, words_ignored, limit, left_out)
 }
 
-fn run_keywords(conn: &Connection, expression: Option<String>, words_ignored: usize, limit: usize) -> Result<Keywords, StoreError> {
+fn run_keywords(conn: &Connection, expression: Option<String>, words_ignored: usize, limit: usize, left_out: &LeftOutPages) -> Result<Keywords, StoreError> {
     if !(1..=MAX_FTS_LIMIT).contains(&limit) {
         return Err(StoreError::Invalid("limit must be from 1 to 200"));
     }
     let Some(expression) = expression else { return Ok(Keywords { hits: Vec::new(), words_ignored }) };
+    let mut bound = vec![Value::Text(expression), Value::Integer(limit as i64)];
+    let mut left_out_of = String::new();
+    if let Some([uuids, names]) = left_out.as_json()? {
+        bound.extend([Value::Text(uuids), Value::Text(names)]);
+        left_out_of = format!(" AND {}", not_left_out("c.page_uuid", 3, 4));
+    }
     let mut statement = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT c.block_uuid, c.page_uuid, c.content_hash, bm25(chunk_fts) AS rank
              FROM chunk_fts JOIN chunk c ON c.id = chunk_fts.rowid
-             WHERE chunk_fts MATCH ?1
+             WHERE chunk_fts MATCH ?1{left_out_of}
              ORDER BY rank, c.id
              LIMIT ?2",
-        )
+        ))
         .map_err(sql)?;
     let rows = statement
-        .query_map(params![expression, limit as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))
+        .query_map(params_from_iter(bound), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))
         .map_err(sql)?;
     let mut hits = Vec::new();
     for row in rows {
@@ -312,7 +334,7 @@ mod tests {
 
     fn scan(connection: &Connection, pages: Option<&[&str]>, max_scan: usize) -> TopK {
         let pages: Option<Vec<PageUuid>> = pages.map(|pages| pages.iter().map(|page| PageUuid::parse(page).unwrap()).collect());
-        top_k_capped(connection, 2, &[1.0, 0.0], 3, pages.as_deref().map_or(Candidates::All, Candidates::Pages), max_scan).unwrap()
+        top_k_capped(connection, 2, &[1.0, 0.0], 3, pages.as_deref().map_or(Candidates::All, Candidates::Pages), &LeftOutPages::default(), max_scan).unwrap()
     }
 
     #[test]

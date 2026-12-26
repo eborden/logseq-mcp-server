@@ -14,7 +14,7 @@ use crate::edn::BlockUuid;
 use super::schema::{self, ensure_lease_table};
 use super::vector::pack_unit;
 use super::{
-    ContentHash, Coverage, DEFAULT_BUSY_TIMEOUT, DEFAULT_LEASE_TTL, FileId, IndexPath, Manifest, OpenOutcome, PageEntry, PageRecord, PageUuid, StoreError, leave_wal_alone, read, sql, within,
+    ContentHash, Coverage, DEFAULT_BUSY_TIMEOUT, DEFAULT_LEASE_TTL, FileId, IndexPath, LeftOutPages, Manifest, OpenOutcome, PageEntry, PageRecord, PageUuid, StoreError, leave_wal_alone, read, sql, within,
 };
 
 /// How a writer is opened. The default is what the server uses; tests change the clock and the lease.
@@ -208,7 +208,7 @@ impl IndexWriter {
     /// What the index holds.
     pub fn coverage(&self) -> Result<Coverage, StoreError> {
         let connection = self.core.live()?;
-        read::coverage(&connection)
+        read::coverage(&connection, &LeftOutPages::default())
     }
 
     /// [`IndexWriter::replace_page`] on the blocking pool, given up after `timeout`. [`StoreError::Timeout`] means the page **may or may not have been written**: SQLite stops a statement that is running when the interrupt arrives and rolls the transaction back, but one that arrives between two statements, or during the commit, is lost, and the write then lands. The page is whole either way (old or new), and replacing it is idempotent, so repeat the call.

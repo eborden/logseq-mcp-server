@@ -32,7 +32,7 @@ use crate::semantic::embedder::{EmbedError, Embedder, EmbedderIdentity, FakeEmbe
 use crate::semantic::fusion::{RRF_K, reciprocal_rank_fusion};
 use crate::semantic::http_embedder::{HttpEmbedder, RetryPolicy};
 use crate::semantic::status::{IndexStatus, PassEnd, State, StatusCell, Unavailable};
-use crate::semantic::store::{Coverage, DEFAULT_BUSY_TIMEOUT, IndexReader, MAX_CANDIDATE_BLOCKS, MAX_TOP_K, Manifest, ManifestField, StoreError, TopK};
+use crate::semantic::store::{Coverage, DEFAULT_BUSY_TIMEOUT, IndexReader, LeftOutPages, MAX_CANDIDATE_BLOCKS, MAX_TOP_K, Manifest, ManifestField, StoreError, TopK};
 
 /// How long embedding a query may take, connecting to the endpoint included. A model that is still loading, or an embedder busy with the
 /// first build, can be slow; a search that waits longer than this is run literally instead and says so.
@@ -175,6 +175,18 @@ pub struct Ready {
 }
 
 impl Ready {
+    /// The same search with `pages` left out of what it ranks, by meaning and by words, and of what it says the index holds: the
+    /// memory pages (ADR-0047 point 8). It is done in the index, so their chunks take no place among the [`RANK_K`] nearest. An
+    /// index that holds nothing else is an empty one.
+    pub async fn leaving_out(mut self, pages: LeftOutPages) -> Result<Ready, Fallback> {
+        self.reader = self.reader.leaving_out(pages);
+        self.coverage = self.reader.coverage_within(STORE_TIMEOUT).await.map_err(|error| Fallback::new(Cause::IndexUnreadable(error), self.status.clone()))?;
+        if self.coverage.chunks == 0 {
+            return Err(Fallback::new(Cause::IndexEmpty, self.status));
+        }
+        Ok(self)
+    }
+
     /// The [`RANK_K`] chunks nearest the query over the whole index, or over the chunks anchored at `blocks` when given (at most
     /// [`MAX_CANDIDATE_BLOCKS`](super::store::MAX_CANDIDATE_BLOCKS)). A block with no chunk can't be in the answer. By meaning alone: see
     /// [`Ready::rank_blocks`] for what the tool lists.
