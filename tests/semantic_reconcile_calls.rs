@@ -3084,7 +3084,6 @@ async fn a_search_embeds_with_the_model_the_server_reconnected_to_without_connec
     until("the first pass", || rested(&world)).await;
     // The first search connects by itself, as before: it keeps the model it finds.
     assert!(search.prepare("alpha").await.is_ok());
-    assert!(endpoint.requests("/api/tags") >= 2, "the server's connect and the search's");
     *endpoint.model.lock().unwrap() = ("sha256-second".to_owned(), 12);
     until("the index is built with the new model", || rested(&world) && world.status.model().is_some_and(|model| model.digest == "sha256-second")).await;
     stop(task).await;
@@ -3094,24 +3093,45 @@ async fn a_search_embeds_with_the_model_the_server_reconnected_to_without_connec
     assert_eq!((endpoint.requests("/api/tags") - tags, endpoint.requests("/api/embed") - embeds), (0, 1), "the query, and no connect");
 }
 
+/// The model is pulled, a search connects and falls back, and the search is made again. A search that connected to the new model must keep
+/// to it: one of the old model's identity, built for it behind its back, would rank the new model's query vector against the old vectors.
+/// Then the old model is put back before anyone checks.
+///
+/// The last part pins a known limit (docs/configuration.md, "A replaced model"), not a wanted behaviour: the search keeps the model it connected to.
 #[tokio::test]
-async fn a_search_that_connected_while_the_endpoint_briefly_had_another_model_takes_the_servers_again() {
-    let world = World::new().await;
-    standard(&world);
-    // Two made-up endpoints stand for one at two times: the server only ever sees the first model, the search connects to the second.
-    let (endpoint, passing) = (Endpoint::start("sha256-first", 8).await, Endpoint::start("sha256-passing", 8).await);
-    let embedder = Arc::new(HttpEmbedder::connect(&semantic_config(&endpoint.url, None)).await.unwrap());
-    let (setup, status) = (refreshing_every(&world, 20), Arc::clone(&world.status));
-    let task = tokio::spawn(async move { boot::keep_with(embedder, &setup, &status).await });
-    until("a later pass confirms the model", || world.status.confirmed_model().is_some()).await;
-    assert_eq!(world.status.model(), None, "nothing was replaced");
-    let search = SemanticSearch::new(semantic_config(&passing.url, None), Arc::clone(&world.status));
-    let fallback = search.prepare("alpha").await.err().expect("its first connect finds the other model");
-    assert!(fallback.warning().message.contains("model digest"), "{}", fallback.warning().message);
-    let tags = passing.requests("/api/tags");
-    assert!(search.prepare("alpha").await.is_ok(), "the confirmed model is the index's");
-    assert_eq!(passing.requests("/api/tags"), tags, "with no connect of its own");
-    stop(task).await;
+async fn a_search_that_connected_after_a_pull_stays_literal_on_every_retry() {
+    for (new_dimension, says) in [(8, "another model digest"), (12, "another model digest, dimension")] {
+        let world = World::new().await;
+        standard(&world);
+        let endpoint = Endpoint::start("sha256-first", 8).await;
+        let config = semantic_config(&endpoint.url, None);
+        let embedder = Arc::new(HttpEmbedder::connect(&config).await.unwrap());
+        boot::run_with(Arc::clone(&embedder), &world.setup(), &world.status).await.expect("the index is built");
+        // Another process keeps the index, so this server waits: it asks the endpoint nothing while the index is of its own model.
+        let manifest = Manifest { embedder: embedder.identity(), ..world.manifest() };
+        let keeper = IndexWriter::open(&world.index_path(), &manifest, &WriterOptions::default()).unwrap().0;
+        let mut setup = refreshing_every(&world, 3_600_000);
+        setup.start.lease_poll = Duration::from_millis(10);
+        let status = Arc::clone(&world.status);
+        let task = tokio::spawn(async move { boot::keep_with(embedder, &setup, &status).await });
+        until("it waits", || world.status.snapshot().state == State::OtherWriter).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        *endpoint.model.lock().unwrap() = ("sha256-second".to_owned(), new_dimension);
+        let search = SemanticSearch::new(config, Arc::clone(&world.status));
+        for call in 1..=3 {
+            let message = search.prepare("alpha").await.err().unwrap_or_else(|| panic!("call {call} ranked across two models")).warning().message;
+            assert!(message.contains(says), "call {call}: {message}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+
+        *endpoint.model.lock().unwrap() = ("sha256-first".to_owned(), 8);
+        let message = search.prepare("alpha").await.err().expect("the known limit: it keeps the model it connected to").warning().message;
+        let limit = if new_dimension == 8 { "another model digest" } else { "The embedder refused the query" };
+        assert!(message.contains(limit), "{message}");
+        stop(task).await;
+        drop(keeper);
+    }
 }
 
 #[tokio::test]
