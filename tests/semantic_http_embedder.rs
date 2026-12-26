@@ -362,7 +362,7 @@ async fn a_reconnect_takes_the_digest_it_is_given_and_probes_the_new_model_for_i
     // A new model of another length than the configured one is refused here, before an index is emptied for it.
     dimension.store(8, Ordering::SeqCst);
     let message = permanent(configured.reconnect("sha256-pulled-again".to_owned()).await.unwrap_err());
-    assert!(message.contains("length 8, expected 6"), "{message}");
+    assert!(message.contains("length 8, expected 6 (`semantic.dimension`)"), "{message}");
 }
 
 #[tokio::test]
