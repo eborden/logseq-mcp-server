@@ -39,7 +39,8 @@ pub struct Memory {
 /// The page a path names, when LogSeq has one by that name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    pub uuid: String,
+    /// `None` when LogSeq holds the page without one
+    pub uuid: Option<String>,
     pub page: String,
     pub is_memory: bool,
 }

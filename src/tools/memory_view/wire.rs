@@ -14,7 +14,9 @@ pub const TREE_METHOD: &str = "logseq.Editor.getPageBlocksTree";
 #[derive(Debug, Deserialize)]
 pub(super) struct PageRow {
     pub id: Id,
-    pub uuid: String,
+    /// LogSeq can hold a page with none (docs/logseq-behaviour.md, "Pages without a uuid"), and one such page under the
+    /// prefix must not fail the read of the others
+    pub uuid: Option<String>,
     pub name: String,
     #[serde(rename = "original-name")]
     pub original: Option<String>,

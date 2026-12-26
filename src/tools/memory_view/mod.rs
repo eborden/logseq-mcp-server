@@ -158,7 +158,11 @@ async fn read(client: &LogseqClient, namespace: &Namespace, path: &MemoryPath, r
         }
         return Ok(Shown { page: None, lines: Vec::new(), first_number: 1, total_lines: 0, memories: found.memories });
     };
-    let answer = client.call_api(wire::TREE_METHOD, &[json!(target.uuid)]).await?;
+    // only a memory's own page needs one: a memory has blocks, and appending a block gives a page a uuid
+    let uuid = target.uuid.as_deref().ok_or_else(|| {
+        ToolError::Failed(format!("LogSeq returned the memory page {} without a uuid, so its blocks can't be read.", target.page))
+    })?;
+    let answer = client.call_api(wire::TREE_METHOD, &[json!(uuid)]).await?;
     let tree = wire::tree(&answer)?.ok_or_else(|| ToolError::Failed(NO_ANSWER.to_owned()))?;
     let mut lines = page_lines(&tree);
     let total_lines = lines.len();
