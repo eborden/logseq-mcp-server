@@ -1,6 +1,6 @@
 //! What a server that holds no writer can learn of the index file without writing it or asking anyone (#893): whether another process holds
-//! the lease, which model the index was built with, and when a pass last finished on it. A takeover looks here before it asks the embedder
-//! anything, so a server that only waits asks nothing.
+//! the lease, and which model the index was built with. A takeover looks here before it asks the embedder anything, so a server that only
+//! waits asks nothing.
 
 use std::time::Duration;
 
@@ -16,8 +16,6 @@ pub struct Inspection {
     pub lease_held: bool,
     /// The model digest of the manifest (empty when the endpoint reported none). `None` when there is no manifest this build reads.
     pub digest: Option<String>,
-    /// When a pass last finished on the index, in milliseconds since the epoch.
-    pub last_reconciled_ms: Option<i64>,
 }
 
 /// Read the lease and the manifest of the index at `path`, as of `now_ms`. The connection is read-only and nothing is made: no file is
@@ -43,7 +41,6 @@ pub fn inspect(path: &IndexPath, now_ms: i64, busy_timeout: Duration) -> Result<
     }
     if user_version(&tx)? == SCHEMA_VERSION && has("meta")? {
         seen.digest = read_manifest(&tx)?.map(|manifest| manifest.embedder.digest);
-        seen.last_reconciled_ms = tx.query_row("SELECT last_reconciled_ms FROM meta WHERE id = 1", [], |row| row.get(0)).optional().map_err(sql)?.flatten();
     }
     Ok(seen)
 }

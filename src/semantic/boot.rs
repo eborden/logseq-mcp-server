@@ -38,14 +38,20 @@
 //! (after a pass that found the model replaced, a takeover, a rebuild after a deleted file) goes in this order, so that nothing is written under a
 //! digest the endpoint no longer has:
 //! 1. Is the lease held by another process? Read from the file ([`inspect`]). If so, wait, and ask the endpoint nothing.
-//! 2. Has the digest changed? One `GET /api/tags`. If so, connect the new model ([`Embedder::reconnect`]) and hand it to the searches
-//!    ([`StatusCell::publish_model`]).
-//! 3. Open the writer for that identity. The store empties an index built for another one, and the pass builds it.
+//! 2. Has the digest changed? One `GET /api/tags`. If so, connect the new model ([`Embedder::reconnect`]).
+//! 3. Open the writer for that identity. The store empties an index built for another one, the searches are handed the model
+//!    ([`StatusCell::publish_model`]), and the pass builds the index.
 //!
-//! A check or a connect that fails leaves the index as it is and is tried again after [`Start::refresh`] ([`Start::lease_poll`] for a server that
-//! waits), never read as "unchanged". From the time the change is found until the index of the new model can be opened, the status says so
-//! ([`IndexStatus::model_changed`]) and a search asks the embedder nothing. A waiting server runs no pass: it sees from the file that the index is now
-//! built for another digest than its own, asks the endpoint once for it, and hands the model it then has to the searches.
+//! A server that opens the index after its first is not stopped for good by what may pass: LogSeq not saying which graph is open, a locked file,
+//! or a failed check is tried again. A check or a connect that fails leaves the index as it is and is never read as "unchanged". The endpoint is
+//! asked again after [`Start::refresh`], or after [`Start::lease_poll`] for a server that waits when the failure may pass
+//! ([`EmbedError::Transient`], [`EmbedError::RateLimited`]). Meanwhile the file is read every [`Start::lease_poll`], so a server that let the
+//! lease go sees another one take it and rebuild.
+//!
+//! From the time the change is found until the index of the new model can be opened, the status says so ([`IndexStatus::model_changed`]) and a
+//! search asks the embedder nothing. A rebuild for a replaced model is for the graph whose index found it, unless this server waited for the
+//! lease since. A waiting server runs no pass: when the file shows the index built for another digest than its own, it asks the endpoint, once per
+//! index and again after [`Start::refresh`] while the two differ, and hands the model it then has to the searches.
 //!
 //! A pass starts on boot, when a waiting server takes over the lease (step 5, a displaced writer included), and every [`Start::refresh`] after that by the server that
 //! keeps the lease ([`keep_with`]). There is no watcher of the graph. [`run_with`] is the boot alone, to the end of its first pass; a lease lost in that pass ends it (nothing follows to wait in), as the status says
@@ -55,8 +61,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use crate::client::LogseqClient;
-use crate::dates::Clock;
 use crate::semantic::chunker::CHUNKER_VERSION;
 use crate::semantic::config::SemanticConfig;
 use crate::semantic::embedder::{EmbedError, Embedder};
@@ -197,7 +204,10 @@ pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setu
             // during the first pass, so it asks LogSeq which graph is open **now** and builds the index for that one (a graph switched in the
             // meantime is the one it is made for), at most once per interval since the writer sleeps first. The writer is let go first, so the new
             // one can take the lease.
-            Ended::FileGone if setup.start.rebuilds > 0 => {}
+            // What was counted and how the pass ended are of the deleted file, and no restart is needed for the rebuild.
+            Ended::FileGone if setup.start.rebuilds > 0 => {
+                status.update(|s| *s = IndexStatus { state: State::Indexing, model_changed: s.model_changed, ..IndexStatus::starting() });
+            }
             Ended::FileGone => return,
             // Another process took the lease (this one was cut off for longer than its term, say by a machine that slept): the index is intact and
             // that process is keeping it, so this one goes back to waiting for the lease as a reader that never had it (#826). The writer is
@@ -210,7 +220,8 @@ pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setu
             // A periodic pass found the model replaced (#831). This writer is let go as the loop goes round, and the boot's next open checks the
             // lease and the digest, connects the new model and builds the index with it (#893).
             Ended::ModelChanged => {
-                if let Some(line) = model.replaced(status, setup.writer.clock.now_ms()) {
+                model.rebuild_for = status.site().map(|site| site.graph);
+                if let Some(line) = model.replaced(status) {
                     eprintln!("{line}");
                 }
             }
@@ -247,88 +258,132 @@ fn wait_as_reader(status: &StatusCell, waiting: &mut bool) {
 /// The line for a model found replaced, said once until the index is open for the new one.
 const REPLACED: &str = "semantic index: the embedding model changed, so the index is being rebuilt";
 
+/// The line for a rebuild that waits for the graph the index is for.
+const OTHER_GRAPH: &str = "semantic index: LogSeq has another graph open than the index's, so the index is built again once that graph is open again; to index the graph that is open now, restart the server";
+
+/// How far the background task has got with a model it found replaced (#893).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// There is no change to see to.
+    None,
+    /// The embedder is of a model the endpoint no longer has: the new one could not be connected yet.
+    Found,
+    /// The embedder is of the model the endpoint has, and the index is not open for it yet.
+    Connected,
+}
+
 /// What the background task knows of the embedding model across the writers it opens and the waits between them (#893).
 struct Model<E> {
     embedder: Arc<E>,
     /// True until the first open: the connect has just read the digest, so that open does not ask again.
     just_connected: bool,
-    /// When `embedder` was found to be of a model the endpoint no longer has (by the lease's clock), until it is reconnected or found current.
-    replaced_since: Option<i64>,
-    /// The digest of the index a waiting server last asked the endpoint about, so that it asks once for an index.
-    asked_for: Option<String>,
-    /// [`REPLACED`] was said, and the index is not open for the new model yet.
-    said_replaced: bool,
-    /// A check that failed was said, and none has worked since.
-    said_failed: bool,
+    change: Change,
+    /// The graph of the index whose pass found the model replaced: the server that kept it builds it again for that graph and no other.
+    rebuild_for: Option<GraphId>,
+    /// The digest of the index a waiting server last asked the endpoint about, and when it may ask about that one again.
+    asked: Option<(String, Instant)>,
+    /// After a check that failed: the digest the index had then, and when the endpoint may be asked again while the index has that one.
+    back_off: Option<(Option<String>, Instant)>,
+    /// The last line said about what stands in the way of a rebuild, until a check works.
+    said: Option<String>,
 }
 
 impl<E: Embedder + Send + Sync> Model<E> {
     fn new(embedder: Arc<E>) -> Model<E> {
-        Model { embedder, just_connected: true, replaced_since: None, asked_for: None, said_replaced: false, said_failed: false }
+        Model { embedder, just_connected: true, change: Change::None, rebuild_for: None, asked: None, back_off: None, said: None }
     }
 
-    /// `embedder` is of a model the endpoint no longer has: searches stop asking it. The line to say, once per change.
-    fn replaced(&mut self, status: &StatusCell, now_ms: i64) -> Option<&'static str> {
+    /// The embedder is of a model the endpoint no longer has: searches stop asking it. The line to say, once per change.
+    fn replaced(&mut self, status: &StatusCell) -> Option<&'static str> {
         status.update(|s| s.model_changed = true);
-        self.replaced_since.get_or_insert(now_ms);
-        (!std::mem::replace(&mut self.said_replaced, true)).then_some(REPLACED)
+        (std::mem::replace(&mut self.change, Change::Found) == Change::None).then_some(REPLACED)
     }
 
-    /// A change was found and is over: hand the searches the model this server now has, so one that connected while the endpoint had another
-    /// (before the change was found, when the model was put back) does not keep that one.
-    fn hand_over(&mut self, status: &StatusCell) {
-        if self.replaced_since.take().is_some() {
+    /// The embedder and the index go together, or no change of this server's is pending: searches may embed. After a change they are handed the
+    /// model, so one that connected while the endpoint had another does not keep that one.
+    fn settled(&mut self, status: &StatusCell) {
+        if std::mem::replace(&mut self.change, Change::None) != Change::None {
             status.publish_model(self.embedder.identity());
         }
-    }
-
-    /// `embedder` and the index go together: searches may use it.
-    fn settled(&mut self, status: &StatusCell) {
-        (self.replaced_since, self.said_replaced, self.said_failed) = (None, false, false);
+        (self.rebuild_for, self.back_off, self.said) = (None, None, None);
         status.update(|s| s.model_changed = false);
     }
 
-    /// Ask the endpoint for the model's digest, once, and if it is another than `embedder`'s connect the new model. After a change the searches are
-    /// handed the model.
-    /// A failure leaves `embedder` as it was and is returned (BR-0003): it is never read as "unchanged".
-    async fn check(&mut self, status: &StatusCell, clock: Clock) -> Result<(), EmbedError> {
+    /// Ask the endpoint for the model's digest, once, and if it is another than the embedder's connect the new model.
+    /// A failure leaves the embedder as it was and is returned (BR-0003): it is never read as "unchanged".
+    async fn check(&mut self, status: &StatusCell) -> Result<(), EmbedError> {
         let digest = self.embedder.current_digest().await?;
         if digest != self.embedder.identity().digest {
-            if let Some(line) = self.replaced(status, clock.now_ms()) {
+            if let Some(line) = self.replaced(status) {
                 eprintln!("{line}");
             }
             self.embedder = Arc::new(self.embedder.reconnect(digest).await?);
         }
-        self.hand_over(status);
-        self.said_failed = false;
+        if self.change == Change::Found {
+            self.change = Change::Connected;
+        }
+        (self.back_off, self.said) = (None, None);
         Ok(())
     }
 
+    /// Note a failed check, made while the index had the digest `index`, and say how long the endpoint is left alone: `soon` for a failure that
+    /// may pass, and `refresh` for one that can't as things are (a model of another length than the config states, say).
+    fn hold_back(&mut self, index: Option<&str>, error: &EmbedError, soon: Duration, refresh: Duration) -> Duration {
+        let wait = match error {
+            EmbedError::Permanent(_) => refresh,
+            EmbedError::Transient(_) | EmbedError::RateLimited { .. } => soon,
+        };
+        self.back_off = Some((index.map(str::to_owned), Instant::now() + wait));
+        wait
+    }
+
+    /// How much longer the last failed check holds the next one back. `None` once it may be made, and at once for an index of another digest.
+    fn held_back(&self, index: Option<&str>) -> Option<Duration> {
+        let (then, until) = self.back_off.as_ref()?;
+        let left = until.saturating_duration_since(Instant::now());
+        (then.as_deref() == index && !left.is_zero()).then_some(left)
+    }
+
     /// What a server that waits for the lease makes of the index another process keeps, as `seen` in the file. It asks the endpoint nothing
-    /// unless the index is built for another digest than its own, and then once for that digest (again only after a failure).
-    async fn follow(&mut self, seen: &Inspection, status: &StatusCell, clock: Clock) -> Result<(), EmbedError> {
-        let Some(index) = &seen.digest else { return Ok(()) };
-        if *index == self.embedder.identity().digest {
-            self.asked_for = None;
-            // A server that found the model replaced and has not connected the new one keeps saying so until the keeper has finished a pass
-            // since: a pass checks the digest first, so the old model is back.
-            if self.replaced_since.is_none_or(|since| seen.last_reconciled_ms.is_some_and(|at| at > since)) {
-                self.hand_over(status);
-                self.settled(status);
-            }
-        } else if self.asked_for.as_ref() != Some(index) {
-            status.update(|s| s.model_changed = true);
-            self.check(status, clock).await?;
-            self.asked_for = Some(index.clone());
+    /// while the index is of its embedder's model. Otherwise it asks once for that index, again after `refresh` while the two still differ (a model
+    /// put back is seen then), and after a failure as [`Model::hold_back`] says.
+    async fn follow(&mut self, seen: &Inspection, status: &StatusCell, soon: Duration, refresh: Duration) -> Result<(), EmbedError> {
+        let Some(index) = seen.digest.as_deref() else { return Ok(()) };
+        // An embedder known to be stale says nothing about an index of its digest: only the endpoint does.
+        if index == self.embedder.identity().digest && self.change != Change::Found {
+            self.asked = None;
+            self.settled(status);
+            return Ok(());
+        }
+        let asked = self.asked.as_ref().is_some_and(|(about, again)| about == index && Instant::now() < *again);
+        if asked || self.held_back(Some(index)).is_some() {
+            return Ok(());
+        }
+        status.update(|s| s.model_changed = true);
+        if let Err(error) = self.check(status).await {
+            self.hold_back(Some(index), &error, soon, refresh);
+            return Err(error);
+        }
+        self.asked = Some((index.to_owned(), Instant::now() + refresh));
+        // After a change of its own, this server's searches wait for the index of the new model.
+        if self.change == Change::None || index == self.embedder.identity().digest {
             self.settled(status);
         }
         Ok(())
     }
 
-    /// The line for a check or a connect that failed, said once until one works. The error is fixed text (no model, endpoint or graph data).
+    /// `line`, unless it was the last one said.
+    fn say(&mut self, line: String) -> Option<String> {
+        (self.said.as_deref() != Some(line.as_str())).then(|| {
+            self.said = Some(line.clone());
+            line
+        })
+    }
+
+    /// The line for a check or a connect that failed, said once until one works or the reason changes. The error is fixed text (no model,
+    /// endpoint or graph data).
     fn failed(&mut self, error: &EmbedError) -> Option<String> {
-        (!std::mem::replace(&mut self.said_failed, true))
-            .then(|| format!("semantic index: the embedding model could not be checked: {error}. The index is left as it is, and it is tried again later"))
+        self.say(format!("semantic index: the embedding model could not be checked: {error}. The index is left as it is, and it is tried again later"))
     }
 }
 
@@ -441,11 +496,9 @@ async fn start<E: Embedder + Send + Sync>(model: &mut Model<E>, setup: &Setup, s
     let mut waiting = displaced;
     // Whether the wait is in a stretch in which LogSeq did not say which graph is open: one line on stderr for the stretch, not one per try.
     let mut logseq_missing = false;
-    let mut check_failed = false;
     loop {
-        // A server with an index to come back to does not give up on what may pass.
-        let patient = waiting || check_failed || model.replaced_since.is_some();
-        let between = if waiting { setup.start.lease_poll } else { setup.start.refresh };
+        // A server that waits, or that has opened the index before and is kept running, does not give up on what may pass.
+        let patient = waiting || (keeping && !model.just_connected);
         let graph = match open_graph(setup, !patient).await {
             Ok(graph) => {
                 logseq_missing = false;
@@ -458,7 +511,7 @@ async fn start<E: Embedder + Send + Sync>(model: &mut Model<E>, setup: &Setup, s
                     let goes_on = if waiting { "keeps reading the index and tries again for the lease later" } else { "tries to build the index again later" };
                     eprintln!("semantic index: LogSeq did not say which graph is open, so this server {goes_on}");
                 }
-                tokio::time::sleep(between).await;
+                tokio::time::sleep(setup.start.lease_poll).await;
                 continue;
             }
             Err(reason) => return unavailable(status, reason),
@@ -480,10 +533,10 @@ async fn start<E: Embedder + Send + Sync>(model: &mut Model<E>, setup: &Setup, s
         // Where a search reads the index from (#789): the place and the graph it is for, which it can't ask LogSeq for without a call of its own.
         status.publish_site(IndexSite { path: path.clone(), graph: graph.clone() });
         if !model.just_connected {
-            match inspect_index(path.clone(), setup.writer).await {
+            let seen = match inspect_index(path.clone(), setup.writer).await {
                 Ok(seen) if seen.lease_held => {
                     wait_as_reader(status, &mut waiting);
-                    if let Err(error) = model.follow(&seen, status, setup.writer.clock).await {
+                    if let Err(error) = model.follow(&seen, status, setup.start.lease_poll, setup.start.refresh).await {
                         if let Some(line) = model.failed(&error) {
                             eprintln!("{line}");
                         }
@@ -491,22 +544,37 @@ async fn start<E: Embedder + Send + Sync>(model: &mut Model<E>, setup: &Setup, s
                     tokio::time::sleep(setup.start.lease_poll).await;
                     continue;
                 }
-                Err(StoreError::Busy) if waiting => {
+                Err(StoreError::Busy) if patient => {
                     tokio::time::sleep(setup.start.lease_poll).await;
                     continue;
                 }
-                // Free, or it could not be told: the open below is the authority on the file and says what is wrong with it.
-                Ok(_) | Err(_) => {}
+                Ok(seen) => seen,
+                // It could not be told: the open below is the authority on the file and says what is wrong with it.
+                Err(_) => Inspection::default(),
+            };
+            // The passes before this rebuild stopped at another graph, so it does too. A server that waited takes the graph that is open.
+            if !waiting && model.rebuild_for.as_ref().is_some_and(|wanted| *wanted != graph) {
+                if let Some(line) = model.say(OTHER_GRAPH.to_owned()) {
+                    eprintln!("{line}");
+                }
+                tokio::time::sleep(setup.start.lease_poll).await;
+                continue;
             }
-            if let Err(error) = model.check(status, setup.writer.clock).await {
+            let index = seen.digest.as_deref();
+            if let Some(left) = model.held_back(index) {
+                wait_out(&path, setup, left).await;
+                continue;
+            }
+            if let Err(error) = model.check(status).await {
                 if let Some(line) = model.failed(&error) {
                     eprintln!("{line}");
                 }
                 if !keeping {
                     return unavailable(status, Unavailable::Embedder);
                 }
-                check_failed = true;
-                tokio::time::sleep(between).await;
+                let soon = if waiting { setup.start.lease_poll } else { setup.start.refresh };
+                let wait = model.hold_back(index, &error, soon, setup.start.refresh);
+                wait_out(&path, setup, wait).await;
                 continue;
             }
         }
@@ -524,7 +592,7 @@ async fn start<E: Embedder + Send + Sync>(model: &mut Model<E>, setup: &Setup, s
             // The index file was locked by another connection for the whole busy timeout: while waiting that is a try that did not get
             // in, like a lease that is held. (A boot has no wait to keep, and ends here.)
             Err(StoreError::Busy) if patient => {
-                tokio::time::sleep(between).await;
+                tokio::time::sleep(setup.start.lease_poll).await;
                 continue;
             }
             Err(error) => {
@@ -630,6 +698,20 @@ async fn open_graph(setup: &Setup, report: bool) -> Result<String, Unavailable> 
     }
 }
 
+/// Sleep for `wait` in steps of [`Start::lease_poll`], reading the index file after each and asking nobody anything. Returns early when another
+/// server has the lease, so a server that let it go sees that one's rebuild within a poll.
+async fn wait_out(path: &IndexPath, setup: &Setup, wait: Duration) {
+    let until = Instant::now() + wait;
+    // A test's poll may be zero, which would read the file in a tight loop.
+    let step = setup.start.lease_poll.max(Duration::from_millis(1));
+    loop {
+        tokio::time::sleep(until.saturating_duration_since(Instant::now()).min(step)).await;
+        if Instant::now() >= until || inspect_index(path.clone(), setup.writer).await.is_ok_and(|seen| seen.lease_held) {
+            return;
+        }
+    }
+}
+
 /// [`inspect`] on the blocking pool, as the file waits on the file system and on SQLite.
 async fn inspect_index(path: IndexPath, options: WriterOptions) -> Result<Inspection, StoreError> {
     tokio::task::spawn_blocking(move || inspect(&path, options.clock.now_ms(), options.busy_timeout))
@@ -693,51 +775,88 @@ mod tests {
         Model::new(Arc::new(FakeEmbedder::new(NonZeroUsize::new(8).unwrap())))
     }
 
-    fn seen(digest: &str, last_reconciled_ms: Option<i64>) -> Inspection {
-        Inspection { lease_held: true, digest: Some(digest.to_owned()), last_reconciled_ms }
+    fn seen(digest: &str) -> Inspection {
+        Inspection { lease_held: true, digest: Some(digest.to_owned()) }
     }
 
-    const NOW: Clock = Clock::Fixed(1_000);
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    async fn follow(model: &mut Model<FakeEmbedder>, status: &StatusCell, digest: &str, refresh: Duration) {
+        model.follow(&seen(digest), status, Duration::ZERO, refresh).await.unwrap();
+    }
 
     #[test]
     fn a_replaced_model_is_said_once_until_the_index_is_open_for_the_new_one() {
         let (mut model, status) = (model(), StatusCell::new());
-        assert_eq!(model.replaced(&status, 1_000), Some("semantic index: the embedding model changed, so the index is being rebuilt"));
+        assert_eq!(model.replaced(&status), Some("semantic index: the embedding model changed, so the index is being rebuilt"));
         assert!(status.snapshot().model_changed);
-        assert_eq!(model.replaced(&status, 2_000), None, "the same change is not said again");
-        assert_eq!(model.replaced_since, Some(1_000), "since the first time it was found");
+        assert_eq!(model.replaced(&status), None, "the same change is not said again");
         model.settled(&status);
         assert!(!status.snapshot().model_changed);
-        assert!(model.replaced(&status, 3_000).is_some(), "another change is said");
+        assert_eq!(status.model(), Some(model.embedder.identity()), "handed over");
+        assert!(model.replaced(&status).is_some(), "another change is said");
     }
 
     #[tokio::test]
-    async fn an_index_of_an_older_digest_than_a_current_embedder_is_asked_about_once_and_connects_nothing() {
+    async fn an_index_of_an_older_digest_than_a_current_embedder_is_asked_about_once_an_interval() {
         // The keeper has not found the change yet, and this server started after it.
         let (mut model, status) = (model(), StatusCell::new());
         let ours = model.embedder.identity().digest.clone();
-        for _ in 0..3 {
-            model.follow(&seen("an older digest", Some(1)), &status, NOW).await.unwrap();
-            assert!(!status.snapshot().model_changed, "the model of this server is the current one");
-        }
-        assert_eq!(model.asked_for.as_deref(), Some("an older digest"));
-        assert_eq!(model.embedder.identity().digest, ours);
+        follow(&mut model, &status, "an older digest", HOUR).await;
+        assert!(!status.snapshot().model_changed, "the model of this server is the current one");
         assert_eq!(status.model(), None, "nothing to hand over");
+        // The older model is put back. Within the interval nothing is asked, so it is not seen.
+        model.embedder.change_digest("an older digest");
+        follow(&mut model, &status, "an older digest", HOUR).await;
+        assert_eq!(model.embedder.identity().digest, ours);
     }
 
     #[tokio::test]
-    async fn a_model_that_is_put_back_is_taken_for_current_only_once_the_keeper_has_finished_a_pass_since() {
+    async fn a_model_put_back_under_a_server_that_waits_is_seen_once_the_interval_is_over() {
+        let (mut model, status) = (model(), StatusCell::new());
+        follow(&mut model, &status, "an older digest", Duration::ZERO).await;
+        model.embedder.change_digest("an older digest");
+        follow(&mut model, &status, "an older digest", Duration::ZERO).await;
+        assert!(!status.snapshot().model_changed);
+        assert_eq!(model.embedder.identity().digest, "an older digest");
+        assert_eq!(status.model(), Some(model.embedder.identity()), "handed over, so a search drops the model it connected to");
+    }
+
+    #[tokio::test]
+    async fn a_stale_embedder_asks_the_endpoint_about_an_index_of_its_own_digest_and_waits_for_the_new_index() {
         // This server found the change and could not connect the new model, and another process holds the lease with the old index.
         let (mut model, status) = (model(), StatusCell::new());
         let ours = model.embedder.identity().digest.clone();
-        model.replaced(&status, 1_000);
-        for stale in [None, Some(999), Some(1_000)] {
-            model.follow(&seen(&ours, stale), &status, NOW).await.unwrap();
-            assert!(status.snapshot().model_changed, "{stale:?}: nothing says the old model is back");
-        }
+        model.replaced(&status);
+        model.embedder.change_digest("a newer digest");
+        follow(&mut model, &status, &ours, HOUR).await;
+        assert!(status.snapshot().model_changed, "the old model is not back: a search waits for the new index");
+        assert_eq!(model.embedder.identity().digest, "a newer digest");
         assert_eq!(status.model(), None);
-        model.follow(&seen(&ours, Some(1_001)), &status, NOW).await.unwrap();
-        assert!(!status.snapshot().model_changed, "the keeper checked the digest before that pass");
-        assert_eq!(status.model(), Some(model.embedder.identity()), "handed over, for a search that connected while the other model was there");
+        follow(&mut model, &status, "a newer digest", HOUR).await;
+        assert!(!status.snapshot().model_changed);
+        assert_eq!(status.model(), Some(model.embedder.identity()));
+    }
+
+    #[test]
+    fn a_failure_that_cannot_pass_holds_the_next_check_back_for_the_interval_and_only_for_that_index() {
+        let mut model = model();
+        let poll = Duration::from_secs(15);
+        let may_pass = EmbedError::Transient("down".to_owned());
+        assert_eq!(model.hold_back(Some("a"), &may_pass, poll, HOUR), poll);
+        assert_eq!(model.hold_back(Some("a"), &EmbedError::RateLimited { retry_after: None }, poll, HOUR), poll);
+        assert_eq!(model.hold_back(Some("a"), &EmbedError::Permanent("no".to_owned()), poll, HOUR), HOUR);
+        assert!(model.held_back(Some("a")).is_some_and(|left| left > poll));
+        assert_eq!(model.held_back(Some("b")), None, "another index is news: ask at once");
+        assert_eq!(model.held_back(None), None);
+    }
+
+    #[test]
+    fn a_failed_check_is_said_again_only_when_its_reason_changes() {
+        let mut model = model();
+        let down = EmbedError::Transient("down".to_owned());
+        assert!(model.failed(&down).is_some());
+        assert_eq!(model.failed(&down), None);
+        assert!(model.failed(&EmbedError::Permanent("another length".to_owned())).is_some_and(|line| line.contains("another length")));
     }
 }
