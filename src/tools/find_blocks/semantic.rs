@@ -18,6 +18,9 @@
 //! the filters matched. What is left out is said, never dropped silently (BR-0006): when no matching block anchors a chunk the search runs
 //! literally (`semantic_unavailable`, [`Cause::NoRankableBlocks`]), and when some do not, `blocks_not_ranked` gives the counts.
 //!
+//! **Memory pages** (ADR-0047 point 8). The filtered list is the literal search's, so with the memory tools on it holds no block of a memory
+//! page (unless `page` names it), and neither does the ranking over it. The lookup of hits ranked with no other filter is not filtered yet (#918).
+//!
 //! **Calls.** The literal search's one query is the filtered list when there are filters, or the lookup of the ranked hits when there are none;
 //! nothing else is asked of LogSeq (the index's place and graph were published by the reconciler). `include_context` adds its one page lookup as before.
 
@@ -29,6 +32,7 @@ use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::edn::BlockUuid;
 use crate::errors::ToolError;
+use crate::memory::Namespace;
 use crate::meta::ResultWarning;
 use crate::semantic::search::{Cause, Fallback, LIMITED_CODE, NOT_RANKED_CODE, RANK_K, Ready, STALE_INDEX_CODE, SemanticSearch, partial_warning};
 use crate::semantic::status::State;
@@ -57,7 +61,14 @@ pub(super) struct Ranked {
 }
 
 /// The ranking of `filters.query` over the blocks the other filters leave. `filters` has its pages resolved and no `text`.
-pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>, query: &str, filters: &Filters, clock: Clock) -> Result<Outcome, ToolError> {
+pub(super) async fn rank(
+    client: &LogseqClient,
+    search: Option<&SemanticSearch>,
+    query: &str,
+    filters: &Filters,
+    memory: Option<&Namespace>,
+    clock: Clock,
+) -> Result<Outcome, ToolError> {
     let Some(search) = search else { return Ok(Outcome::Literal(Fallback::not_configured().warning())) };
     let ready = match search.prepare(query).await {
         Ok(ready) => ready,
@@ -67,7 +78,7 @@ pub(super) async fn rank(client: &LogseqClient, search: Option<&SemanticSearch>,
     // The blocks the other filters leave, in hand with their entities, so no second lookup is needed
     let mut candidates: Option<Vec<Value>> = None;
     if filters.has_other_filters() {
-        let Some(found) = find(client, filters).await? else { return Ok(Outcome::Unanswered) };
+        let Some(found) = find(client, filters, memory).await? else { return Ok(Outcome::Unanswered) };
         candidates = Some(found);
     }
     let candidate_uuids: Option<Vec<BlockUuid>> = candidates.as_ref().map(|blocks| blocks.iter().filter_map(uuid_of).collect());
