@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- With semantic search on, a server that stays up no longer keeps indexing after the embedding model is replaced under the same name: its periodic pass stops and asks for a restart (#831).
+- With semantic search on, a server that stays up no longer keeps indexing after the embedding model is replaced under the same name (#831). It rebuilds the index with the new model in the background, with no restart, and until the index of the new model is open `query` searches literally and says to try again later (#893). A server that waits for the writer lease, or takes it over, checks the model the same way.
 
 ## [2.6.0] - 2026-12-25
 
