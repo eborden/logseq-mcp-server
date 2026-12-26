@@ -43,7 +43,7 @@ Rules 4, 6 (graph data), 8 and 10 are also promises the tools make to their user
 1. **Never remove or weaken a safeguard you don't understand.** Caps, guards, odd early returns, "don't touch" comments, timeouts and validation exist for a reason you may not see. Keep them, give them a clear name, and ask about them in your notes.
 2. **When refactoring, preserve behavior exactly.** Pin current behavior with tests before you restructure. If you believe existing behavior is a bug, keep it and flag it. Changing it is a separate, explicit decision.
 3. **Parse all external input at the boundary before doing work.** External input means MCP tool arguments, LogSeq API responses, the config file and anything read from disk. Invalid input fails early with a clear error.
-4. **Tools stay read-only.** See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
+4. **Tools stay read-only, except the opt-in memory tools.** See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
 5. **Bound everything.** Every network call has a timeout. Every loop over graph data has a cap. Every tool result has a size limit, because the reader is an LLM with a finite context window. No unbounded fan-out (a spawned task or a concurrent call per element) over an input-sized collection.
 6. **No secrets in source, and no personal graph data in committed files or logs.** The graph this server runs against is personal data. What may never be committed or posted is in [BR-0001 (no-graph-data-in-repo)](business-rules/0001-no-graph-data-in-repo.md).
 7. **No new dependency without verifying it exists, is maintained and is needed.** Check the standard library and existing dependencies first. Never add a crate or package name from memory without confirming it in its registry (crates.io for the crate, npm for the dev tooling).
@@ -97,7 +97,7 @@ Each principle gives the rule, why it matters, how it looks in this repo, and th
 
 **Why.** An MCP client, a skill, or a prompt that names `logseq_find_blocks` and its parameters is a consumer you can't see. The schema is how it agrees with the server about reality.
 
-**In this repo.** Tool names, parameter names, required fields and the shape of results are the contract. Contracts change additively ([BR-0004 (additive-tool-contracts)](business-rules/0004-additive-tool-contracts.md)), and every tool keeps its read-only annotations ([BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md)).
+**In this repo.** Tool names, parameter names, required fields and the shape of results are the contract. Contracts change additively ([BR-0004 (additive-tool-contracts)](business-rules/0004-additive-tool-contracts.md)), and every tool outside the `memory` kind keeps its read-only annotations ([BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md)).
 
 **Agents get wrong.** "Simplifying" LogSeq's awkward API in tool output by leaking its quirks into the contract, or the reverse: reshaping a result field because it looks neater. Validate LogSeq's answer at the boundary and keep its two key spellings behind `src/entity.rs`, so tool code never carries its own fallback from one spelling to the other. Don't rewrite the keys of an entity a tool returns: that changes the output contract (BR-0004), and a canonical shape needs a deliberate, versioned change, not a refactor.
 
@@ -113,11 +113,11 @@ Each principle gives the rule, why it matters, how it looks in this repo, and th
 
 ### 4.5 Keep the server read-only and re-runnable
 
-**Rule.** Every tool call can be repeated safely and no tool call writes, and the server writes nothing to the graph. The one file it may write is the opt-in index of ADR-0040. See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
+**Rule.** Every tool call can be repeated safely. No tool call writes to the graph except through the opt-in memory tools ([ADR-0046 (write-only-through-memory-tools)](adr/0046-write-only-through-memory-tools.md)), whose writes are safe to repeat or say they were not repeated. The one file the server may write itself is the opt-in index of ADR-0040. See [BR-0002 (tools-read-only)](business-rules/0002-tools-read-only.md).
 
 **Why.** MCP clients retry, and LLMs call the same tool twice. A read-only tool makes that harmless.
 
-**In this repo.** No tool keeps state between calls. The snapshot cache of [ADR-0038 (one-forward-only-cursor-for-paging)](adr/0038-one-forward-only-cursor-for-paging.md) is one exception, and the opt-in semantic index of [ADR-0040 (derived-semantic-index-outside-the-graph)](adr/0040-derived-semantic-index-outside-the-graph.md) is the other (a derived cache outside the graph, written by the server's own process, never by a tool call). A call that reads either is still safe to repeat (BR-0002). If a future tool needs to write to the graph, stop and ask (hard rule 4).
+**In this repo.** No tool keeps state between calls. The snapshot cache of [ADR-0038 (one-forward-only-cursor-for-paging)](adr/0038-one-forward-only-cursor-for-paging.md) is one exception, and the opt-in semantic index of [ADR-0040 (derived-semantic-index-outside-the-graph)](adr/0040-derived-semantic-index-outside-the-graph.md) is the other (a derived cache outside the graph, written by the server's own process, never by a tool call). A call that reads either is still safe to repeat (BR-0002). If any other tool needs to write to the graph, stop and ask (hard rule 4).
 
 ### 4.6 Bound resources and time
 
