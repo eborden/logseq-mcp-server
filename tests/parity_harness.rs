@@ -475,12 +475,12 @@ fn a_case_names_its_perturbed_answer_by_the_key_in_the_data_and_a_missing_key_is
 // ---- the data the cases come from
 
 #[test]
-fn the_data_folder_holds_group_files_the_tool_list_the_clock_list_and_the_call_ceilings_and_nothing_else() {
+fn the_data_folder_holds_group_files_the_tool_lists_the_clock_list_and_the_call_ceilings_and_nothing_else() {
     let mut names: Vec<String> = fs::read_dir(data_dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     let groups = group_files_in(&data_dir());
     let mut want: Vec<String> = groups.iter().map(|g| format!("{}.json", g.name)).collect();
-    want.extend(["tool-list.json".to_owned(), "clock-cases.json".to_owned(), "call-ceilings.json".to_owned()]);
+    want.extend(["tool-list.json".to_owned(), "tool-list-memory.json".to_owned(), "clock-cases.json".to_owned(), "call-ceilings.json".to_owned()]);
     want.sort();
     assert_eq!(names, want);
 }
