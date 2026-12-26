@@ -34,6 +34,7 @@ use crate::args::parse_args;
 use crate::budget::{Fit, fit, size};
 use crate::client::LogseqClient;
 use crate::errors::{InvalidParameter, MatchedBy, ToolError};
+use crate::memory::Namespace;
 use crate::meta::ResultWarning;
 use crate::resolve::{Resolution, link_key, resolve_link_targets};
 use crate::tools::get_graph::get_graph;
@@ -191,10 +192,22 @@ pub fn definition() -> Tool {
 }
 
 /// A call: arguments read, the texts read from where they are given, then the checks.
-pub async fn call(client: &LogseqClient, files: &FileTextReader, _tips_enabled: bool, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+pub async fn call(client: &LogseqClient, files: &FileTextReader, tips_enabled: bool, arguments: Option<JsonObject>) -> Result<CallToolResult, ToolError> {
+    call_with(client, files, tips_enabled, None, arguments).await
+}
+
+/// [`call`] with the memory tools' namespace (`None` when they are off): a `[[term]]` reaches a memory page by its full
+/// name alone (ADR-0048).
+pub async fn call_with(
+    client: &LogseqClient,
+    files: &FileTextReader,
+    _tips_enabled: bool,
+    memory: Option<&Namespace>,
+    arguments: Option<JsonObject>,
+) -> Result<CallToolResult, ToolError> {
     let args = parse_args::<Args>(arguments.as_ref())?;
     let (before, after) = Texts::choose(args, files)?.read(client, files).await?;
-    let result = fit_to_budget(check_links(client, &before, &after).await?);
+    let result = fit_to_budget(check_links_in(client, &before, &after, memory).await?);
     Ok(success_result(vec![ContentBlock::text(result.to_string())]))
 }
 
@@ -246,6 +259,16 @@ fn count_refs(text: &str) -> usize {
 /// Fails with [`ToolError::InvalidParameter`] if `after` has more than [`MAX_LINK_TERMS`] distinct
 /// terms.
 pub async fn check_links(client: &LogseqClient, before: &str, after: &str) -> Result<Value, ToolError> {
+    check_links_in(client, before, after, None).await
+}
+
+/// [`check_links`] with the memory tools' namespace, `None` when they are off (ADR-0048).
+pub async fn check_links_in(
+    client: &LogseqClient,
+    before: &str,
+    after: &str,
+    memory: Option<&Namespace>,
+) -> Result<Value, ToolError> {
     let prose = check_prose(before, after);
     let brackets = check_brackets(after);
     let refs_preserved = check_refs_preserved(before, after);
@@ -271,7 +294,7 @@ pub async fn check_links(client: &LogseqClient, before: &str, after: &str) -> Re
     };
 
     let names: Vec<&str> = terms.iter().map(String::as_str).collect();
-    let targets = resolve_link_targets(client, &names).await?;
+    let targets = resolve_link_targets(client, &names, memory).await?;
     let mut warnings: Vec<ResultWarning> = Vec::new();
     let mut resolved: Vec<ResolvedRef> = Vec::new();
     let mut unresolved: Vec<&str> = Vec::new();
