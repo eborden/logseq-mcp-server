@@ -9,8 +9,8 @@
 //!   `minimum` (0 for an unsigned type), a string is at most `maxLength` characters, and a list of
 //!   strings has between `minItems` and `maxItems` of them, none of them empty where its `items` has a `minLength`. They are written once, as
 //!   `#[schemars(range(min = 1))]` or `#[schemars(length(max = N))]` on the field.
-//! - A list is a JSON array of strings (`Vec<String>`), and nothing else is a list: a lone string
-//!   is not a one-element list, and an element that is no string refuses the whole argument.
+//! - A list is a JSON array of strings (`Vec<String>`) or of whole numbers (`Vec<i64>`), and nothing else is a list:
+//!   a lone string is not a one-element list, and an element of the wrong kind refuses the whole argument.
 //! - Every refusal is worded in this file and nowhere else. A value of the wrong kind is worded from
 //!   the parameter's own entry in the tool's schema (a string, a number, true or false, one of the
 //!   words), which is why a tool's `Args` must be `JsonSchema` too.
@@ -248,9 +248,49 @@ enum Kind {
     Scalar,
     /// One of these words
     Choice(Vec<String>),
-    /// A list of strings. Strings only: `Argument::list` reads every element as a string and its refusals say so, so
-    /// a list of another type of element needs its own kind and its own words before a tool takes one
-    List,
+    /// A list of strings, or of integers
+    List(Element),
+}
+
+/// What the elements of a list parameter are. A list of another type of element needs its own case and its own words
+/// before a tool takes one.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Element {
+    #[default]
+    Text,
+    Integer,
+}
+
+impl Element {
+    /// The element type a list's schema entry names in `items`.
+    fn of(property: &Value) -> Element {
+        match property.get("items").and_then(|items| items.get("type")).and_then(Value::as_str) {
+            Some("integer") => Element::Integer,
+            _ => Element::Text,
+        }
+    }
+
+    fn list(self) -> &'static str {
+        match self {
+            Element::Text => "a list of strings",
+            Element::Integer => "a list of integers",
+        }
+    }
+
+    fn every(self) -> &'static str {
+        match self {
+            Element::Text => "a list of strings, and every element is a string",
+            Element::Integer => "a list of integers, and every element is an integer",
+        }
+    }
+
+    /// The example a refused list gives, after the parameter's name.
+    fn example(self) -> &'static str {
+        match self {
+            Element::Text => "[\"...\"]",
+            Element::Integer => "[1, -1]",
+        }
+    }
 }
 
 /// An optional parameter's schema entry is `anyOf: [T, {"type": "null"}]` (`tool::NullableAsAnyOf`): read it as `T`,
@@ -286,7 +326,7 @@ impl Kind {
         match types.as_slice() {
             ["integer"] | ["number"] => Kind::Number,
             ["boolean"] => Kind::Flag,
-            ["array"] => Kind::List,
+            ["array"] => Kind::List(Element::of(property)),
             [_, _, ..] => Kind::Scalar,
             _ => Kind::Text,
         }
@@ -299,7 +339,7 @@ impl Kind {
             Kind::Number => ("a number".to_owned(), true),
             Kind::Flag => ("true or false".to_owned(), true),
             Kind::Scalar => ("a string, a number or a boolean".to_owned(), true),
-            Kind::List => ("a list of strings".to_owned(), true),
+            Kind::List(element) => (element.list().to_owned(), true),
             Kind::Choice(words) => (format!("one of {}", words.iter().map(|word| Value::from(word.as_str()).to_string()).collect::<Vec<_>>().join(", ")), false),
         };
         match got {
@@ -314,7 +354,7 @@ impl Kind {
             Kind::Text | Kind::Scalar => "\"...\"".to_owned(),
             Kind::Number => "5".to_owned(),
             Kind::Flag => "true".to_owned(),
-            Kind::List => "[\"...\"]".to_owned(),
+            Kind::List(element) => element.example().to_owned(),
             Kind::Choice(words) => words.last().map_or_else(String::new, |word| Value::from(word.as_str()).to_string()),
         }
     }
@@ -347,6 +387,8 @@ struct Limits {
     max_items: Option<usize>,
     /// Each string of a list has at least this many characters (`items.minLength`)
     min_item_chars: usize,
+    /// What a list's elements are (`items.type`)
+    element: Element,
 }
 
 impl Limits {
@@ -359,6 +401,7 @@ impl Limits {
             day_format: false,
             min_items: number("minItems").map_or(0, |limit| limit as usize),
             max_items: number("maxItems").map(|limit| limit as usize),
+            element: property.as_deref().map_or_else(Element::default, Element::of),
             min_item_chars: property
                 .as_deref()
                 .and_then(|property| property.get("items")?.get("minLength")?.as_u64())
@@ -494,23 +537,24 @@ impl<'de> Argument<'de> {
         }
     }
 
-    /// A list of strings, with between the schema's `minItems` and `maxItems` elements. A value that is no array
-    /// is the wrong kind, and so is an element that is no string, which refuses the list as a whole (the message
-    /// shows what was sent, not which element).
+    /// A list, with between the schema's `minItems` and `maxItems` elements. A value that is no array is the wrong
+    /// kind, and so is an element of the wrong kind, which refuses the list as a whole (the message shows what was
+    /// sent, not which element).
     fn list<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> {
         let Value::Array(items) = self.value else { return Err(ArgError::new(Why::Mismatch)) };
         let items_of = |count: usize| format!("{count} item{}", if count == 1 { "" } else { "s" });
+        let element = self.limits.element;
         if items.len() < self.limits.min_items {
-            return Err(ArgError::refused(format!("at least {}", items_of(self.limits.min_items)), Some(LIST_EXAMPLE)));
+            return Err(ArgError::refused(format!("at least {}", items_of(self.limits.min_items)), Some(element.example())));
         }
         if let Some(max) = self.limits.max_items.filter(|max| items.len() > *max) {
             // The count sent, not the list: echoing it spends the caller's context and hides how far over it was
-            return Err(ArgError::refused_showing(items_of(items.len()), format!("at most {}", items_of(max)), Some(LIST_EXAMPLE)));
+            return Err(ArgError::refused_showing(items_of(items.len()), format!("at most {}", items_of(max)), Some(element.example())));
         }
         if items.iter().any(|item| item.as_str().is_some_and(|text| text.chars().count() < self.limits.min_item_chars)) {
-            return Err(ArgError::refused("a list of non-empty strings", Some(LIST_EXAMPLE)));
+            return Err(ArgError::refused("a list of non-empty strings", Some(element.example())));
         }
-        visitor.visit_seq(Elements { items: items.iter() })
+        visitor.visit_seq(Elements { items: items.iter(), element })
     }
 
     fn any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ArgError> {
@@ -528,12 +572,10 @@ impl<'de> Argument<'de> {
     }
 }
 
-/// The example a refused list gives, after the parameter's name.
-const LIST_EXAMPLE: &str = "[\"...\"]";
-
-/// The elements of a list argument, each read as the string it must be.
+/// The elements of a list argument, each read as what the list holds.
 struct Elements<'de> {
     items: std::slice::Iter<'de, Value>,
+    element: Element,
 }
 
 impl<'de> SeqAccess<'de> for Elements<'de> {
@@ -541,8 +583,10 @@ impl<'de> SeqAccess<'de> for Elements<'de> {
 
     fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, ArgError> {
         let Some(value) = self.items.next() else { return Ok(None) };
-        seed.deserialize(Argument { value, limits: Limits::default() }).map(Some).map_err(|error| match error.why {
-            Why::Mismatch => ArgError::refused("a list of strings, and every element is a string", Some(LIST_EXAMPLE)),
+        let element = self.element;
+        seed.deserialize(Argument { value, limits: Limits::default() }).map(Some).map_err(|error| match (element, &error.why) {
+            // a number that is no whole number is refused as such by the signed reader: said of the list
+            (Element::Integer, _) | (Element::Text, Why::Mismatch) => ArgError::refused(element.every(), Some(element.example())),
             _ => error,
         })
     }
@@ -651,6 +695,8 @@ pub(crate) mod testing {
         Scalar,
         /// A list of strings, from one element up to this many
         List(usize),
+        /// A list of exactly this many integers
+        Integers(usize),
     }
 
     fn message(param: &str, shown: &str, expected: &str, example: Option<&str>) -> String {
@@ -712,6 +758,22 @@ pub(crate) mod testing {
                 refused.push((too_many.clone(), message(param, &format!("{} items", max + 1), &format!("at most {max} items"), Some(example))));
                 taken.extend([json!(["Alice"]), json!(vec!["a"; max]), json!(["", "a"])]);
                 message(param, "missing", "a list of strings (required)", Some(example))
+            }
+            Takes::Integers(len) => {
+                let example = "[1, -1]";
+                for value in [json!(5), json!(true), json!({"a": 1}), json!("[1, 2]")] {
+                    refused.push((value.clone(), message(param, &value.to_string(), &format!("a list of integers, not {}", kind_of(&value)), Some(example))));
+                }
+                for wrong in [json!("1"), json!(2.5), json!(true), json!([1]), json!(null)] {
+                    let mut value = vec![json!(1); len];
+                    value[len - 1] = wrong;
+                    let value = Value::Array(value);
+                    refused.push((value.clone(), message(param, &value.to_string(), "a list of integers, and every element is an integer", Some(example))));
+                }
+                refused.push((json!([]), message(param, "[]", &format!("at least {len} items"), Some(example))));
+                refused.push((json!(vec![1; len + 1]), message(param, &format!("{} items", len + 1), &format!("at most {len} items"), Some(example))));
+                taken.extend([json!(vec![1; len]), json!(vec![-1; len]), json!(vec![2.0; len])]);
+                message(param, "missing", "a list of integers (required)", Some(example))
             }
             Takes::Flag => {
                 refuse_kinds(Value::is_boolean, &|kind| format!("true or false, not {kind}"), "true");
@@ -795,6 +857,8 @@ mod tests {
         dated: Option<YyyyMmDd>,
         #[schemars(length(min = 1, max = 3))]
         names: Option<Vec<String>>,
+        #[schemars(length(min = 2, max = 2))]
+        range: Option<Vec<i64>>,
         #[serde(default)]
         flag: bool,
         format: Option<Kind2>,
@@ -919,6 +983,7 @@ mod tests {
                 day: None,
                 dated: None,
                 names: None,
+                range: None,
                 flag: false,
                 format: None,
                 note: None,
@@ -1085,6 +1150,23 @@ mod tests {
         assert_eq!(sample(json!({"short": "ab\u{1F600}"})).unwrap().short, "ab\u{1F600}");
         assert_eq!(sample(json!({"short": "abc\u{1F600}"})).unwrap_err(), message("short", "\"abc\u{1F600}\"", "at most 3 characters", None));
         assert_eq!(sample(json!({"short": 5})).unwrap_err(), message("short", "5", "a string, not a number", Some("\"...\"")));
+    }
+
+    #[test]
+    fn a_list_of_integers_takes_whole_numbers_of_either_sign_and_says_so() {
+        use super::testing;
+        let bad = |extra: Value| sample(extra).unwrap_err();
+        let example = Some("[1, -1]");
+        assert_eq!(sample(json!({"range": [1, -1]})).unwrap().range, Some(vec![1, -1]));
+        assert_eq!(sample(json!({"range": [2.0, 9007199254740991u64]})).unwrap().range, Some(vec![2, 9_007_199_254_740_991]));
+        assert_eq!(bad(json!({"range": "1-2"})), message("range", "\"1-2\"", "a list of integers, not a string", example));
+        for sent in [json!([1, "2"]), json!([1, 2.5]), json!([1, null]), json!([1e300, 2])] {
+            let expected = "a list of integers, and every element is an integer";
+            assert_eq!(bad(json!({"range": sent.clone()})), message("range", &sent.to_string(), expected, example), "{sent}");
+        }
+        assert_eq!(bad(json!({"range": [1]})), message("range", "[1]", "at least 2 items", example));
+        assert_eq!(bad(json!({"range": [1, 2, 3]})), message("range", "3 items", "at most 2 items", example));
+        testing::sweep::<Sample>(json!({"name": "a", "short": "b", "kind": "plain", "value": 1}), "range", testing::Takes::Integers(2), false);
     }
 
     #[test]
