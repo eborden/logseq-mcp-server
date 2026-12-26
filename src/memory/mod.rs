@@ -1,8 +1,11 @@
 //! What the memory tools are built on (#905, ADR-0046, ADR-0047): the path a memory is named by, the namespace
 //! it maps into, and what makes a page a memory. Pure: nothing here calls LogSeq.
 
+use std::fmt;
+
 use serde_json::Value;
 
+use crate::config::{ConfigError, NOT_A_STRING, invalid};
 use crate::edn::PageName;
 use crate::errors::InvalidParameter;
 use crate::wire::{Properties, PropertyValue};
@@ -21,11 +24,23 @@ pub const MAX_SEGMENTS: usize = 8;
 const ROOT: &str = "/memories";
 /// The marker property, as Datalog and the Editor API spell its key.
 const MARKER_KEYS: [&str; 2] = ["agent-memory", "agentMemory"];
+/// What each field must be, the `<field> <problem>` tail of a [`ConfigError::Validation`] message.
+const SECTION_NOT_AN_OBJECT: &str = "must be an object";
+const NAMESPACE_INVALID: &str =
+    "must be page names separated by /, each lowercase letters and digits joined by single - or _, at most 8 names and 64 characters in all";
 
 /// The namespace memories live in: page names separated by `/`, each a segment of the path grammar, so LogSeq
 /// stores it as written. It can only be made by parsing, or as the default.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Namespace(String);
+
+/// Never prints the name: a custom namespace can be a page of the user's own, and no page name is logged
+/// (ADR-0004), so a `{:?}` of this or of a [`crate::config::Config`] in a log line stays safe.
+impl fmt::Debug for Namespace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Namespace(<redacted>)")
+    }
+}
 
 impl Namespace {
     pub fn parse(text: &str) -> Option<Namespace> {
@@ -40,6 +55,31 @@ impl Namespace {
 impl Default for Namespace {
     fn default() -> Self {
         Namespace(DEFAULT_NAMESPACE.to_owned())
+    }
+}
+
+/// The opt-in `memory` section of the config file: its presence turns the memory tools on (ADR-0047 point 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryConfig {
+    pub namespace: Namespace,
+}
+
+impl MemoryConfig {
+    /// The `memory` key of the config object: `None` when it is absent, a [`MemoryConfig`] when it is a valid
+    /// section, and an error that names the field when it is anything else (`null` included). Unknown keys are
+    /// dropped, as everywhere else in the file.
+    pub(crate) fn parse_section(value: Option<&Value>) -> Result<Option<MemoryConfig>, ConfigError> {
+        let section = match value {
+            None => return Ok(None),
+            Some(Value::Object(section)) => section,
+            Some(_) => return Err(invalid("memory", SECTION_NOT_AN_OBJECT)),
+        };
+        let namespace = match section.get("namespace") {
+            None => Namespace::default(),
+            Some(Value::String(text)) => Namespace::parse(text).ok_or_else(|| invalid("memory.namespace", NAMESPACE_INVALID))?,
+            Some(_) => return Err(invalid("memory.namespace", NOT_A_STRING)),
+        };
+        Ok(Some(MemoryConfig { namespace }))
     }
 }
 
@@ -216,6 +256,11 @@ mod tests {
         ] {
             assert_eq!(Namespace::parse(text), None, "{text:?} should be refused");
         }
+    }
+
+    #[test]
+    fn the_namespace_error_states_the_limits_the_parser_applies() {
+        assert!(NAMESPACE_INVALID.ends_with(&format!("at most {MAX_SEGMENTS} names and {MAX_NAMESPACE_CHARS} characters in all")));
     }
 
     #[test]

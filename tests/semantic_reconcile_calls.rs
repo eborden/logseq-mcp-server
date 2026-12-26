@@ -465,7 +465,7 @@ impl World {
     /// The setup for a stalling LogSeq: one batch holds `page_batch` pages, and a call is given up on after `timeout_ms`.
     fn stalling_setup(&self, page_batch: usize, timeout_ms: u64) -> Setup {
         let mut setup = self.setup();
-        setup.client = Arc::new(LogseqClient::new(&Config { api_url: self.logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(timeout_ms), tips: None, semantic: None }));
+        setup.client = Arc::new(LogseqClient::new(&Config { api_url: self.logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(timeout_ms), tips: None, semantic: None, memory: None }));
         setup.settings.page_batch = page_batch;
         setup
     }
@@ -1201,6 +1201,7 @@ async fn logseq_not_running_is_retried_a_bounded_number_of_times_and_then_report
         timeout_ms: Some(500),
         tips: None,
         semantic: None,
+        memory: None,
     }));
     let outcome = boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await;
     assert!(outcome.is_none());

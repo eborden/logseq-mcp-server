@@ -160,7 +160,7 @@ pub async fn run(corpus_path: &Path, backend: Backend, queries: &[Case]) -> Resu
     let config_path = root.join("config").join("config.json");
 
     let mock = start_mock(corpus_path, &graph_dir, &root.join("port"))?;
-    let client = Arc::new(LogseqClient::new(&Config { api_url: format!("http://127.0.0.1:{}", mock.port), auth_token: "t".into(), timeout_ms: Some(60_000), tips: None, semantic: None }));
+    let client = Arc::new(LogseqClient::new(&Config { api_url: format!("http://127.0.0.1:{}", mock.port), auth_token: "t".into(), timeout_ms: Some(60_000), tips: None, semantic: None, memory: None }));
     let status = Arc::new(StatusCell::new());
     let setup = Setup::new(Arc::clone(&client), config_path.clone(), None);
 

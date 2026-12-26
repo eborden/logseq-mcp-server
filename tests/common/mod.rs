@@ -160,7 +160,7 @@ pub async fn mock_logseq_replying(reply: impl Fn(&Value) -> Reply + Send + Sync 
 }
 
 pub fn client(logseq: &MockLogseq) -> LogseqClient {
-    LogseqClient::new(&Config { api_url: logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(5000), tips: None, semantic: None })
+    LogseqClient::new(&Config { api_url: logseq.api_url.clone(), auth_token: "t".into(), timeout_ms: Some(5000), tips: None, semantic: None, memory: None })
 }
 
 /// The method of each request so far, in order.
