@@ -149,12 +149,11 @@ pub struct StatusCell {
     inner: Mutex<IndexStatus>,
     site: Mutex<Option<IndexSite>>,
     model: Mutex<Option<EmbedderIdentity>>,
-    confirmed: Mutex<Option<EmbedderIdentity>>,
 }
 
 impl StatusCell {
     pub fn new() -> StatusCell {
-        StatusCell { inner: Mutex::new(IndexStatus::starting()), site: Mutex::new(None), model: Mutex::new(None), confirmed: Mutex::new(None) }
+        StatusCell { inner: Mutex::new(IndexStatus::starting()), site: Mutex::new(None), model: Mutex::new(None) }
     }
 
     /// Where the index is, once the reconciler has placed it. `None` before that, and when it never gets that far (see [`IndexStatus::state`]).
@@ -175,18 +174,7 @@ impl StatusCell {
 
     /// Hand a search the model the reconciler reconnected to.
     pub(crate) fn publish_model(&self, model: EmbedderIdentity) {
-        self.confirm_model(model.clone());
         *self.model.lock().unwrap_or_else(PoisonError::into_inner) = Some(model);
-    }
-
-    /// The model the reconciler last found the index and the endpoint to agree on, for a search to drop an embedder of another one that it
-    /// connected earlier (#893). Unlike [`StatusCell::model`] it says nothing to a search that has not connected yet.
-    pub fn confirmed_model(&self) -> Option<EmbedderIdentity> {
-        self.confirmed.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    pub(crate) fn confirm_model(&self, model: EmbedderIdentity) {
-        *self.confirmed.lock().unwrap_or_else(PoisonError::into_inner) = Some(model);
     }
 
     /// The status now.

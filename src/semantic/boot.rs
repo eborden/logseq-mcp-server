@@ -12,8 +12,8 @@
 //!    keep-out roots of [`IndexPath::parse`] ([`index_path`]). The store can't know either, so a path built without them would pass any check.
 //! 5. Takes the writer lease. If another server process holds it, that process is indexing: this one reads, and tries again every
 //!    [`Start::lease_poll`] (steps 3 to 5 once more, so a graph switched in the meantime is the one it takes the lease for). Each
-//!    try is one question to LogSeq about which graph is open and one local SQLite transaction; between tries it waits, and asks
-//!    nobody anything. It takes the lease the moment the holder has released it or let it run out (30 seconds without a renewal),
+//!    try is one question to LogSeq about which graph is open and one read of the index file; between tries it waits, and asks
+//!    nobody anything (but see a replaced model, below). It takes the lease the moment the holder has released it or let it run out (30 seconds without a renewal),
 //!    and a holder that renews it is never robbed. There is no bound: the wait lasts as long as the process. A waiting server has
 //!    an index it is ranking from, so nothing in the wait ends it for good: a try on which LogSeq does not answer (down, restarting,
 //!    or `null` while a graph is switched) or the index file is locked for the whole busy timeout ([`StoreError::Busy`]) is "not this
@@ -37,7 +37,8 @@
 //! **A replaced model (#893).** The connect of step 2 has just read the model's digest, so the first open of step 4 asks nothing. **Every later open**
 //! (after a pass that found the model replaced, a takeover, a rebuild after a deleted file) goes in this order, so that nothing is written under a
 //! digest the endpoint no longer has:
-//! 1. Is the lease held by another process? Read from the file ([`inspect`]). If so, wait, and ask the endpoint nothing.
+//! 1. Is the lease held by another process? Read from the file ([`inspect`]). If so, wait, and ask the endpoint nothing while the index is of
+//!    this server's model (what a waiting server does otherwise is below).
 //! 2. Has the digest changed? One `GET /api/tags`. If so, connect the new model ([`Embedder::reconnect`]).
 //! 3. Open the writer for that identity. The store empties an index built for another one, the searches are handed the model
 //!    ([`StatusCell::publish_model`]), and the pass builds the index.
@@ -50,8 +51,9 @@
 //!
 //! From the time the change is found until the index of the new model can be opened, the status says so ([`IndexStatus::model_changed`]) and a
 //! search asks the embedder nothing. A rebuild for a replaced model is for the graph whose index found it, unless this server waited for the
-//! lease since. A waiting server runs no pass: when the file shows the index built for another digest than its own, it asks the endpoint, once per
-//! index and again after [`Start::refresh`] while the two differ, and hands the model it then has to the searches.
+//! lease since. A waiting server runs no pass: when the file shows the index built for another digest than its own, it asks the endpoint, once for
+//! that index, then again after [`Start::refresh`] while the two differ, and again after a check that failed (as above), and hands the model it
+//! then has to the searches.
 //!
 //! A pass starts on boot, when a waiting server takes over the lease (step 5, a displaced writer included), and every [`Start::refresh`] after that by the server that
 //! keeps the lease ([`keep_with`]). There is no watcher of the graph. [`run_with`] is the boot alone, to the end of its first pass; a lease lost in that pass ends it (nothing follows to wait in), as the status says
@@ -199,10 +201,7 @@ pub async fn keep_with<E: Embedder + Send + Sync>(embedder: Arc<E>, setup: &Setu
     let mut displaced = false;
     while let Some(booted) = start(&mut model, setup, status, true, displaced).await {
         displaced = false;
-        // Each pass that finishes checked the digest, so the model is confirmed to the searches: one that connected while the endpoint briefly had
-        // another takes this one again (#893).
-        let identity = model.embedder.identity();
-        match refreshing(&booted.reconciler, setup, || status.confirm_model(identity.clone())).await {
+        match refreshing(&booted.reconciler, setup).await {
             // The index file was deleted under the writer while it slept or on a later pass: the boot runs again, as it does when the file goes
             // during the first pass, so it asks LogSeq which graph is open **now** and builds the index for that one (a graph switched in the
             // meantime is the one it is made for), at most once per interval since the writer sleeps first. The writer is let go first, so the new
@@ -356,8 +355,6 @@ impl<E: Embedder + Send + Sync> Model<E> {
         if index == self.embedder.identity().digest && self.change != Change::Found {
             self.asked = None;
             self.settled(status);
-            // The keeper's passes check the digest of the index it writes, and this server's model is that one.
-            status.confirm_model(self.embedder.identity());
             return Ok(());
         }
         let asked = self.asked.as_ref().is_some_and(|(about, again)| about == index && Instant::now() < *again);
@@ -401,7 +398,7 @@ enum Ended {
 
 /// The loop after the first pass: rest holding the lease, then a pass, as long as the writer's file and lease are its own and the model is the one
 /// it was opened for.
-async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup: &Setup, passed: impl Fn()) -> Ended {
+async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup: &Setup) -> Ended {
     let mut stretch = Stretch::default();
     loop {
         let result = match reconciler.rest(setup.start.refresh).await {
@@ -410,7 +407,6 @@ async fn refreshing<E: Embedder + Send + Sync>(reconciler: &Reconciler<E>, setup
         };
         match result {
             Ok(report) => {
-                passed();
                 if let Some(line) = stretch.finished() {
                     eprintln!("{line}");
                 }
