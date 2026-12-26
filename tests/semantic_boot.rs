@@ -351,3 +351,44 @@ fn pages_that_come_back_under_new_uuids_are_moved_in_the_index_and_no_name_reach
     }
     assert_only_protocol(&second.finish());
 }
+
+// ---- memory pages are not embedded (#918), in a real process ----
+
+#[test]
+fn with_a_memory_section_the_index_the_server_builds_holds_no_memory_page() {
+    let dir = scratch("memory");
+    let graph = dir.join("graph");
+    std::fs::create_dir_all(&graph).unwrap();
+    let plain = two_pages_logseq(&graph.to_string_lossy(), Arc::default());
+    // The first of the two made-up pages is a memory: under the namespace, and marked when the listing asks for properties
+    let logseq = Http::start(move |line, body| {
+        let answer = plain(line, body);
+        if !body.contains("file/last-modified-at") {
+            return answer;
+        }
+        let mut rows: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        rows[0][0]["name"] = serde_json::json!("agent/memories/zebra");
+        if body.contains(":block/properties") {
+            rows[0][0]["properties"] = serde_json::json!({"agent-memory": true});
+        }
+        rows.to_string()
+    });
+    let embedder = Http::start(|line, body| {
+        if line.contains("/api/tags") {
+            return r#"{"models":[{"name":"made-up-model","model":"made-up-model","digest":"abc123"}]}"#.to_owned();
+        }
+        let request: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let n = request["input"].as_array().map_or(0, Vec::len);
+        serde_json::json!({"embeddings": vec![vec![1.0_f32; 8]; n]}).to_string()
+    });
+    let text = config(&logseq.url, Some(&embedder.url)).replacen('{', r#"{"memory": {}, "#, 1);
+
+    let run = Run::start(&dir, &text, &dir);
+    assert!(run.wait_for_stderr("pass finished", Duration::from_secs(20)), "stderr: {}", run.stderr());
+    let names: Vec<String> = {
+        let connection = rusqlite::Connection::open(dir.join("config").join("semantic-index.sqlite")).unwrap();
+        connection.prepare("SELECT page_name FROM page ORDER BY page_name").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(names, ["orchid harbor notes"]);
+    assert_only_protocol(&run.finish());
+}

@@ -6,6 +6,10 @@
 //! 1. Lists every page with the signal #783 found: the last-modified time of the page's file (one call), and the pages that have
 //!    blocks and no file (one call for their ids, and one per 200 of them for the pages), told by the hash of their content.
 //!    `:block/updated-at` is not a change signal and is never read. The HTTP API has no change feed.
+//!    **With the memory tools on** (ADR-0047 point 8) the listing pulls each page's properties too, at no call of its own, and the memory
+//!    pages ([`is_memory_page`]) are set apart: they are not counted, read or embedded, and what the index holds of them (built before
+//!    the tools were turned on, or a page adopted since) is removed first, before anything that needs the embedder. A page that stops
+//!    being one, or a server with the tools off again, finds it as a page the index does not hold, and embeds it.
 //! 2. Reads what the index holds ([`IndexWriter::indexed_pages`]) and compares. A page is unchanged when the signal it
 //!    was indexed under is the one it has now. The signal includes a token of the page's name, so a rename is a change.
 //!    **A page that came back under a new uuid** (#801): LogSeq gives a page a new `:block/uuid` when an edit elsewhere touches it, with the same name and file.
@@ -80,6 +84,8 @@ use serde_json::Value;
 
 use crate::client::{LogseqClient, LogseqError};
 use crate::edn::{BlockUuid, PageId, Query};
+use crate::memory::Namespace;
+use crate::memory_scope::is_memory_page;
 use crate::semantic::chunker::{self, chunk_page};
 use crate::semantic::embedder::{EmbedError, Embedder};
 use crate::semantic::hash::{Hasher, hash_text, name_token};
@@ -308,6 +314,14 @@ struct Pending {
     supersedes: Option<PageUuid>,
 }
 
+/// What a listing found.
+struct Listed {
+    /// The pages to index.
+    pages: Vec<Pending>,
+    /// The memory pages, which are not indexed. None with the memory tools off.
+    memories: Vec<Pending>,
+}
+
 /// A page whose blocks were fetched: its chunks, with the key each is stored under.
 struct Work {
     page: ListedPage,
@@ -383,11 +397,19 @@ pub struct Reconciler<E: Embedder> {
     embed_requests: AtomicU64,
     /// The timed-out blocks queries handled in this pass, against [`Settings::split_budget`].
     timeouts_handled: AtomicU32,
+    /// The memory namespace, when the memory tools are on: its memory pages are not indexed (ADR-0047 point 8).
+    memory: Option<Namespace>,
 }
 
 impl<E: Embedder + Send + Sync> Reconciler<E> {
     pub fn new(writer: IndexWriter, embedder: Arc<E>, client: Arc<LogseqClient>, settings: Settings, status: Arc<StatusCell>) -> Reconciler<E> {
-        Reconciler { writer, embedder, client, settings, status, logseq_calls: AtomicU64::new(0), embed_requests: AtomicU64::new(0), timeouts_handled: AtomicU32::new(0) }
+        Reconciler { writer, embedder, client, settings, status, logseq_calls: AtomicU64::new(0), embed_requests: AtomicU64::new(0), timeouts_handled: AtomicU32::new(0), memory: None }
+    }
+
+    /// The same reconciler leaving the memory pages of `namespace` out of the index, or none with `None` (the memory tools off).
+    pub fn leaving_out_memory(mut self, namespace: Option<Namespace>) -> Reconciler<E> {
+        self.memory = namespace;
+        self
     }
 
     pub fn writer(&self) -> &IndexWriter {
@@ -474,13 +496,15 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
             s.sweep_unread = 0;
         });
 
-        let mut listing = self.list().await?;
+        let Listed { pages: mut listing, memories } = self.list().await?;
         report.pages_listed = listing.len() as u64;
         self.status.update(|s| s.pages_total = Some(listing.len() as u64));
         let mut stored: HashMap<PageUuid, PageEntry> = self.stored_pages().await?;
-        if listing.is_empty() && !stored.is_empty() {
+        if listing.is_empty() && memories.is_empty() && !stored.is_empty() {
             return Err(Stop::EmptyListing);
         }
+        // Before anything that needs the embedder, so an index that holds memory pages loses them whatever else fails.
+        self.remove_memory_pages(&memories, &listing, &mut stored, &mut report).await?;
 
         let listed: HashSet<&PageUuid> = listing.iter().map(|pending| &pending.page.uuid).collect();
         let mut stale: Vec<PageUuid> = {
@@ -590,9 +614,11 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
 
     // ---- the listing ----
 
-    /// Every page with something to index, with the signal its file gives, in the order of the page ids.
-    async fn list(&self) -> Result<Vec<Pending>, Stop> {
-        let answer = self.ask(queries::pages_with_files()).await?;
+    /// Every page with something to index, with the signal its file gives, in the order of the page ids. With the memory tools on
+    /// the memory pages are set apart, at no call of their own: the listing pulls the properties that tell them.
+    async fn list(&self) -> Result<Listed, Stop> {
+        let properties = self.memory.is_some();
+        let answer = self.ask(queries::pages_with_files(properties)).await?;
         let rows = wire::pages_with_times(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the pages with files"))?;
         self.check_cap(rows.len())?;
         let answer = self.ask(queries::pages_with_blocks()).await?;
@@ -622,7 +648,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         missing.sort();
         missing.dedup();
         for ids in missing.chunks(IDS_PER_CALL) {
-            let answer = self.ask(queries::pages_by_id(ids)).await?;
+            let answer = self.ask(queries::pages_by_id(ids, properties)).await?;
             for page in wire::pages(&answer).map_err(Stop::Response)?.ok_or(Stop::NoAnswer("the pages with blocks and no file"))? {
                 if seen.insert(page.uuid.clone()) {
                     listed.push(Pending { page, signal: None, supersedes: None });
@@ -631,7 +657,34 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         }
         self.check_cap(listed.len())?;
         listed.sort_by_key(|pending| pending.page.id);
-        Ok(listed)
+        let is_memory = |pending: &Pending| self.memory.as_ref().is_some_and(|namespace| is_memory_page(namespace, &pending.page.name, pending.page.properties.as_ref()));
+        let (memories, pages) = listed.into_iter().partition(is_memory);
+        Ok(Listed { pages, memories })
+    }
+
+    /// Removes what the index holds of the memory pages: those held under their uuid, and those held by their name under a uuid
+    /// the listing no longer has (a memory page LogSeq gave a new uuid, #801).
+    async fn remove_memory_pages(&self, memories: &[Pending], listing: &[Pending], stored: &mut HashMap<PageUuid, PageEntry>, report: &mut PassReport) -> Result<(), Stop> {
+        let uuids: HashSet<&PageUuid> = memories.iter().map(|pending| &pending.page.uuid).collect();
+        let names: HashSet<PageLabel> = memories.iter().filter_map(|pending| PageLabel::new(&pending.page.name).ok()).collect();
+        let listed: HashSet<&PageUuid> = listing.iter().map(|pending| &pending.page.uuid).collect();
+        let mut held: Vec<PageUuid> = stored
+            .values()
+            .filter(|entry| uuids.contains(&entry.page) || (names.contains(&entry.label) && !listed.contains(&entry.page)))
+            .map(|entry| entry.page.clone())
+            .collect();
+        if held.is_empty() {
+            return Ok(());
+        }
+        held.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        self.same_graph().await?;
+        for page in held {
+            stored.remove(&page);
+            if self.remove(page).await? {
+                report.pages_removed += 1;
+            }
+        }
+        Ok(())
     }
 
     fn check_cap(&self, count: usize) -> Result<(), Stop> {

@@ -64,7 +64,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // After the handshake, so indexing never delays it. The task is background work and writes nothing to stdout.
     if let Some((section, status)) = semantic {
         let start = std::env::current_dir().ok().and_then(|directory| repository_root(&directory));
-        let setup = boot::Setup::new(Arc::new(LogseqClient::new(&config)), env.config_path.as_path().to_path_buf(), start);
+        let mut setup = boot::Setup::new(Arc::new(LogseqClient::new(&config)), env.config_path.as_path().to_path_buf(), start);
+        setup.memory = config.memory.map(|memory| memory.namespace);
         boot::spawn(section, setup, status);
     }
     running.waiting().await?;
