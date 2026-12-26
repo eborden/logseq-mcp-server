@@ -331,6 +331,60 @@ async fn the_current_digest_is_read_again_and_the_identity_keeps_the_one_read_at
 }
 
 #[tokio::test]
+async fn a_reconnect_takes_the_digest_it_is_given_and_probes_the_new_model_for_its_dimension() {
+    // The model is replaced by one with longer vectors.
+    let dimension = Arc::new(AtomicUsize::new(4));
+    let serving = dimension.clone();
+    let stub = stub(move |request, _| match request.path.as_str() {
+        "/api/tags" => tags_ok("my-model"),
+        _ => answer(200, &vectors_for(&request.body["input"], serving.load(Ordering::SeqCst)).to_string()),
+    })
+    .await;
+    let mut learned = config(&stub.endpoint);
+    learned.dimension = None;
+    let first = HttpEmbedder::connect_with(&learned, quick(2)).await.unwrap();
+    assert_eq!((first.identity().digest.as_str(), first.identity().dimension.get()), (DIGEST, 4));
+    dimension.store(6, Ordering::SeqCst);
+    let (tags, embeds) = (stub.to("/api/tags").len(), stub.to("/api/embed").len());
+    let second = first.reconnect("sha256-pulled".to_owned()).await.unwrap();
+    assert_eq!((second.identity().digest.as_str(), second.identity().dimension.get()), ("sha256-pulled", 6));
+    assert_eq!((stub.to("/api/tags").len() - tags, stub.to("/api/embed").len() - embeds), (0, 1), "the digest is not read again; one probe");
+    assert_eq!(first.identity().dimension.get(), 4, "the old value is as it was");
+    assert_eq!(second.embed_query("made up").await.unwrap().len(), 6);
+
+    let mut stated = config(&stub.endpoint);
+    stated.dimension = Some(6);
+    let configured = HttpEmbedder::connect_with(&stated, quick(2)).await.unwrap();
+    let embeds = stub.to("/api/embed").len();
+    let again = configured.reconnect("sha256-pulled".to_owned()).await.unwrap();
+    assert_eq!((again.identity().dimension.get(), stub.to("/api/embed").len() - embeds), (6, 1), "a configured dimension is checked too");
+
+    // A new model of another length than the configured one is refused here, before an index is emptied for it.
+    dimension.store(8, Ordering::SeqCst);
+    let message = permanent(configured.reconnect("sha256-pulled-again".to_owned()).await.unwrap_err());
+    assert!(message.contains("length 8, expected 6"), "{message}");
+}
+
+#[tokio::test]
+async fn a_reconnect_whose_probe_fails_is_an_error_and_an_embedder_made_from_an_identity_asks_nothing() {
+    let stub = stub(|request, before| match (request.path.as_str(), before) {
+        ("/api/tags", _) => tags_ok("my-model"),
+        (_, 0) => answer(200, &vectors_for(&request.body["input"], 4).to_string()),
+        _ => answer(500, "{}"),
+    })
+    .await;
+    let mut learned = config(&stub.endpoint);
+    learned.dimension = None;
+    let first = HttpEmbedder::connect_with(&learned, quick(2)).await.unwrap();
+    assert_eq!(first.reconnect("sha256-pulled".to_owned()).await.unwrap_err(), EmbedError::Transient("the endpoint answered 500".to_owned()));
+
+    let seen = stub.seen.lock().unwrap().len();
+    let made = HttpEmbedder::with_identity(&learned, quick(2), first.identity()).unwrap();
+    assert_eq!((made.identity(), stub.seen.lock().unwrap().len()), (first.identity(), seen));
+    assert!(HttpEmbedder::with_identity(&config("https://example.invalid"), quick(2), first.identity()).is_err(), "the endpoint is still checked");
+}
+
+#[tokio::test]
 async fn a_server_with_no_tags_call_has_no_digest() {
     // 404 (no such route) and 405 (the route does not take GET) both mean the server offers no digest.
     for status in [404u16, 405] {

@@ -17,7 +17,8 @@
 //!   emptiness before its prefix is added: a prefix does not make an empty text embeddable.
 //! - An error message never contains a text it was asked to embed, since that is graph data (ADR-0004).
 //! - [`Embedder::identity`] is what the model was when the value was made and never changes. [`Embedder::current_digest`] asks what it is
-//!   now, so the reconciler can tell a model replaced under the same name while the server runs (#831).
+//!   now, so the reconciler can tell a model replaced under the same name while the server runs (#831), and [`Embedder::reconnect`] makes
+//!   the value for the replaced model (#893).
 
 use std::fmt;
 use std::future::Future;
@@ -83,6 +84,14 @@ pub trait Embedder {
     /// The model's digest as it is now, in the form [`EmbedderIdentity::digest`] takes (empty when none is reported). It asks one thing and
     /// embeds nothing; an implementation's own bounded retries apply. A failure to ask is an error, never the old digest or an empty one.
     fn current_digest(&self) -> impl Future<Output = Result<String, EmbedError>> + Send;
+
+    /// A new value for the model as it is now, under `digest`, which the caller has just read with [`Embedder::current_digest`] (#893): the
+    /// same settings, that digest, and the model's vector length, learned again. Learning it may send one request with a fixed text, never a
+    /// caller's. It does not read the digest again, and a failure (a model that can't answer, or not at a configured length) is an error,
+    /// never `self` unchanged.
+    fn reconnect(&self, digest: String) -> impl Future<Output = Result<Self, EmbedError>> + Send
+    where
+        Self: Sized;
 }
 
 /// The name a [`FakeEmbedder`] reports.
@@ -99,20 +108,40 @@ pub struct FakeEmbedder {
     dimension: NonZeroUsize,
     query_prefix: String,
     document_prefix: String,
-    /// What [`Embedder::current_digest`] answers. Shared by clones, so a test can change it under a reconciler that holds one.
-    current_digest: Arc<Mutex<String>>,
+    /// The digest of [`Embedder::identity`]: what the model was when this value was made.
+    digest: String,
+    /// The model the pretend endpoint has now: its digest and vector length. Shared by clones, so a test can change it under a reconciler that
+    /// holds one.
+    current: Arc<Mutex<(String, NonZeroUsize)>>,
 }
 
 impl FakeEmbedder {
     /// A fake with no prefixes.
     pub fn new(dimension: NonZeroUsize) -> Self {
-        FakeEmbedder { dimension, query_prefix: String::new(), document_prefix: String::new(), current_digest: Arc::new(Mutex::new(FAKE_DIGEST.to_owned())) }
+        FakeEmbedder {
+            dimension,
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+            digest: FAKE_DIGEST.to_owned(),
+            current: Arc::new(Mutex::new((FAKE_DIGEST.to_owned(), dimension))),
+        }
     }
 
     /// The model replaced under the same name, as `ollama pull` does: [`Embedder::current_digest`] answers `digest` from now on, and
     /// [`Embedder::identity`] stays as it was.
     pub fn change_digest(&self, digest: &str) {
-        *self.current_digest.lock().unwrap_or_else(PoisonError::into_inner) = digest.to_owned();
+        self.current.lock().unwrap_or_else(PoisonError::into_inner).0 = digest.to_owned();
+    }
+
+    /// [`FakeEmbedder::change_digest`] to a model whose vectors have another length, which [`Embedder::reconnect`] learns.
+    pub fn change_model(&self, digest: &str, dimension: NonZeroUsize) {
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = (digest.to_owned(), dimension);
+    }
+
+    /// The same fake made for the model of `identity`: its digest and vector length. What a search does with the identity the reconciler
+    /// hands it after a change.
+    pub fn with_identity(&self, identity: EmbedderIdentity) -> FakeEmbedder {
+        FakeEmbedder { dimension: identity.dimension, digest: identity.digest, ..self.clone() }
     }
 
     /// The same fake with the prefixes it puts before a query and before a document.
@@ -144,7 +173,7 @@ impl Embedder for FakeEmbedder {
     fn identity(&self) -> EmbedderIdentity {
         EmbedderIdentity {
             name: FAKE_NAME.to_owned(),
-            digest: FAKE_DIGEST.to_owned(),
+            digest: self.digest.clone(),
             dimension: self.dimension,
             query_prefix: self.query_prefix.clone(),
             document_prefix: self.document_prefix.clone(),
@@ -152,7 +181,12 @@ impl Embedder for FakeEmbedder {
     }
 
     async fn current_digest(&self) -> Result<String, EmbedError> {
-        Ok(self.current_digest.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        Ok(self.current.lock().unwrap_or_else(PoisonError::into_inner).0.clone())
+    }
+
+    async fn reconnect(&self, digest: String) -> Result<FakeEmbedder, EmbedError> {
+        let dimension = self.current.lock().unwrap_or_else(PoisonError::into_inner).1;
+        Ok(FakeEmbedder { dimension, digest, ..self.clone() })
     }
 }
 

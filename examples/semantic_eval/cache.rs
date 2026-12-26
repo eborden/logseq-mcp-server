@@ -146,4 +146,10 @@ impl<E: Embedder + Sync> Embedder for CachedEmbedder<E> {
     async fn current_digest(&self) -> Result<String, EmbedError> {
         self.inner.current_digest().await
     }
+
+    async fn reconnect(&self, digest: String) -> Result<CachedEmbedder<E>, EmbedError> {
+        // Its own cache key and file, since the key holds the digest.
+        let directory = self.file.as_deref().and_then(Path::parent);
+        Ok(CachedEmbedder::new(self.inner.reconnect(digest).await?, directory))
+    }
 }

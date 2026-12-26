@@ -20,7 +20,8 @@
 //! The model's digest comes from `GET /api/tags` (ADR-0040 point 3). A server that answers `404` or `405` there offers
 //! no digest, and the identity's digest is empty (the manifest records none). Any other failure to read it, or an
 //! answer that does not list the model, makes [`HttpEmbedder::connect`] fail: the digest is never guessed. The same
-//! read, by the same rules, answers [`Embedder::current_digest`] (#831).
+//! read, by the same rules, answers [`Embedder::current_digest`] (#831). [`HttpEmbedder::reconnect`] takes the digest so read and probes the
+//! new model, so a model that can't answer, or answers with another length than the config states, is an error before anything is given up (#893).
 
 use std::collections::hash_map::RandomState;
 use std::fmt;
@@ -148,11 +149,14 @@ struct Reply {
 /// An [`Embedder`] over an Ollama-compatible HTTP endpoint. Build it with [`HttpEmbedder::connect`].
 ///
 /// `Debug` never prints the endpoint: it may carry userinfo (ADR-0003).
+#[derive(Clone)]
 pub struct HttpEmbedder {
     client: Client,
     endpoint: String,
     model: String,
     identity: EmbedderIdentity,
+    /// `semantic.dimension`, so [`HttpEmbedder::reconnect`] probes only where the connect did.
+    configured_dimension: Option<NonZeroUsize>,
     batch_size: usize,
     request_timeout: Duration,
     retry: RetryPolicy,
@@ -179,6 +183,25 @@ impl HttpEmbedder {
 
     /// [`HttpEmbedder::connect`] with a given retry policy.
     pub async fn connect_with(config: &SemanticConfig, retry: RetryPolicy) -> Result<HttpEmbedder, EmbedError> {
+        let mut embedder = Self::unconnected(config, retry)?;
+        embedder.identity.digest = embedder.read_digest().await?.unwrap_or_default();
+        embedder.identity.dimension = match embedder.configured_dimension {
+            Some(dimension) => dimension,
+            None => embedder.probe_dimension().await?,
+        };
+        Ok(embedder)
+    }
+
+    /// An embedder for a model whose identity is already known, with no request (#893): the search makes its own from the identity the
+    /// reconciler hands it, with its own retry policy. `identity` must be of `config`'s model and prefixes.
+    pub fn with_identity(config: &SemanticConfig, retry: RetryPolicy, identity: EmbedderIdentity) -> Result<HttpEmbedder, EmbedError> {
+        let mut embedder = Self::unconnected(config, retry)?;
+        embedder.identity = identity;
+        Ok(embedder)
+    }
+
+    /// The client and the settings, with the endpoint checked. The identity's digest and dimension are still to be filled.
+    fn unconnected(config: &SemanticConfig, retry: RetryPolicy) -> Result<HttpEmbedder, EmbedError> {
         ensure_local_http(&config.endpoint)?;
         let client = Client::builder()
             // No proxy, whatever HTTP_PROXY or ALL_PROXY say, and no redirect: either would send graph text elsewhere.
@@ -187,28 +210,23 @@ impl HttpEmbedder {
             .connect_timeout(config.connect_timeout)
             .build()
             .map_err(|_| EmbedError::Permanent("the HTTP client could not be built".to_owned()))?;
-        let mut embedder = HttpEmbedder {
+        Ok(HttpEmbedder {
             client,
             endpoint: config.endpoint.clone(),
             model: config.model.clone(),
             identity: EmbedderIdentity {
                 name: config.model.clone(),
                 digest: String::new(),
-                // Replaced below, before the value is returned.
+                // Replaced before the value is used.
                 dimension: NonZeroUsize::MIN,
                 query_prefix: config.query_prefix.clone(),
                 document_prefix: config.document_prefix.clone(),
             },
+            configured_dimension: config.dimension.and_then(NonZeroUsize::new),
             batch_size: config.batch_size.max(1),
             request_timeout: config.request_timeout,
             retry,
-        };
-        embedder.identity.digest = embedder.read_digest().await?.unwrap_or_default();
-        embedder.identity.dimension = match config.dimension.and_then(NonZeroUsize::new) {
-            Some(dimension) => dimension,
-            None => embedder.probe_dimension().await?,
-        };
-        Ok(embedder)
+        })
     }
 
     /// The documents in groups of the configured batch size, one request per group, with [`CONCURRENCY`] requests in
@@ -309,9 +327,10 @@ impl HttpEmbedder {
         check_vectors(parsed.embeddings, count, expected)
     }
 
-    /// The vector length, from one request.
+    /// The vector length, from one request. Where the config states one, a model that answers with another is an error.
     async fn probe_dimension(&self) -> Result<NonZeroUsize, EmbedError> {
-        let vectors = self.embed_inputs(vec![DIMENSION_PROBE_TEXT.to_owned()], None).await?;
+        let stated = self.configured_dimension.map(NonZeroUsize::get);
+        let vectors = self.embed_inputs(vec![DIMENSION_PROBE_TEXT.to_owned()], stated).await?;
         vectors
             .first()
             .and_then(|vector| NonZeroUsize::new(vector.len()))
@@ -415,6 +434,15 @@ impl Embedder for HttpEmbedder {
 
     async fn current_digest(&self) -> Result<String, EmbedError> {
         Ok(self.read_digest().await?.unwrap_or_default())
+    }
+
+    async fn reconnect(&self, digest: String) -> Result<HttpEmbedder, EmbedError> {
+        let mut embedder = self.clone();
+        embedder.identity.digest = digest;
+        // Probed even where the config states a length: the index is emptied for the new identity, so the new model has to answer, at that
+        // length, before anything of the old one is given up.
+        embedder.identity.dimension = embedder.probe_dimension().await?;
+        Ok(embedder)
     }
 }
 
