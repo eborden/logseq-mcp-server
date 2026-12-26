@@ -18,15 +18,18 @@ The sequence is the same in every tool and does not depend on which optional key
 - **A result that is a bare array** keeps the array as its first content block, with the meta block after it ([BR-0006 (no-silent-truncation)](0006-no-silent-truncation.md)). The meta block follows the same sequence inside itself: what was answered, what must not be missed, then guidance.
 - **Envelopes the server builds** (a warning, a resolution record, a meta block) follow the same logic: say what it is first, the detail next, the remedy last. So do the records the server builds as data (a graph node, a timeline entry, an outline block, a slim block), in their own fields: identity first, then state, then content, then optional extras.
 - **A LogSeq entity with additions** keeps its own fields together as the data, and this rule decides to keep them in the order LogSeq gives them, with none renamed or rebuilt ([BR-0004 (additive-tool-contracts)](0004-additive-tool-contracts.md)). The server's additions go by category: resolution and completeness before the entity, data the server built from it after.
+- **Markdown output** puts what must not be missed before the data as one status line. A result with a warning or `hasMore: true`, or a page resource cut at its character limit, says in one fixed sentence, after its title and any resolved-from note (category 1) and before the data, that it is partial or qualified and that the detail is at the end. The sentence does not say "cut", since a warning can report something else, such as a read LogSeq did not answer. A result with none of these has no line, and tips alone never add one. The detail stays after the data, in a footer where `nextCursor` follows `hasMore`, or in the resource's cut notice. The line counts against the limits on the result's size.
 - **Known exception.** A result that is a bare array can't put its completeness signal before the data without changing its shape, so it keeps the signal in the meta block after the array.
 
-The rule leaves alone the order of fields inside a LogSeq entity or any record passed through, the order of items in an array (each tool's own sort rule decides that), and Markdown output.
+The rule leaves alone the order of fields inside a LogSeq entity or any record passed through, and the order of items in an array (each tool's own sort rule decides that).
 
 ## Rationale
 
 A reader that takes a result in order is framed by what comes first and may skim or lose what comes last, especially in a long result or one a client cuts off. A cap warning that sits after the data is read after the reader has already formed a view of it. Putting completeness before the data, and ignorable guidance after it, makes the first lines of any result answer "is this about what I asked, and is it all there?". Keeping one order across tools means the reader learns it once.
 
 The order used to be fixed only by chance, because the first server's bytes were the specification. The parity harness now compares results by deep equality, so nothing else pins it, and tools had drifted: completeness sat after the data in most tools and before it in one. The maintainer, 2026-10-08, on #122: "We probably do want to have a deliberate order for response contracts. The order can create semantic meaning and contextual relevance for agents." Proposed in #377.
+
+Markdown first stayed out of the rule, and its warnings, `hasMore` and `nextCursor` sat in a footer, so a partial result read as complete until its last lines. A warning, not `hasMore`, is the truncation signal (BR-0006), and the resource's cut is a notice rather than a warning, so the line follows all three. The maintainer chose a short line at the top with the detail left in the footer, over moving the whole footer up (#380).
 
 The rule states an intent, not a layout. Which key belongs to which category, and the current order of each tool, are in #377 as evidence and as a guide for implementing it.
 
@@ -40,6 +43,10 @@ test: `src/tools/find_pages/mod.rs` (the order of a page list, and of its `names
 test: `src/tools/get_current/mod.rs` (the order of the current context)
 test: `src/tools/check_links/mod.rs` (the order of the check result and its nested records)
 test: `src/resolve_refs/mod.rs` (the order of a `resolvedRefs` entry)
+test: `src/markdown.rs` (Markdown: the status line for a warning, for `hasMore` and for a cut page, and none for a complete result or tips alone)
+test: `src/markdown_context.rs` (where the status line goes in a context, a network and a path)
+test: `tests/page_resource_calls.rs` (the resource says it was cut at the top, and the line counts against its limit)
+test: `tests/parity.rs` (Markdown results are compared byte for byte)
 none-yet: #299 (a later wave gives each tool a typed output whose declaration order is its wire order, and pins that order with a unit test per tool)
 reviewer: A new key in a tool result goes in the position of its category, and an optional key does not move the others.
 
@@ -57,3 +64,4 @@ reviewer: A new key in a tool result goes in the position of its category, and a
 | 2026-10-14 | Statement: `nextCursor` (ADR-0038) is named among the completeness flags, right after `hasMore`. It is a new key in its category, so additive. No tool returns it yet; the cursor core task (#528) adds it. | #546 |
 | 2026-10-14 | Statement: drops "once a tool takes a `cursor`"; a result that can be read on carries `nextCursor` right after `hasMore`. Wording only, the promises are unchanged. | #572 |
 | 2026-10-14 | Paths in citations updated for the crate moving to the repo root (path text only, no change to the rule). | #576 |
+| 2026-12-26 | Statement: Markdown output is no longer left out of the rule and gains a clause: a result with a warning or `hasMore: true`, or a page resource cut at its limit, says so in one line under its title, with the detail left at the end. Rationale says why, and `test:` lines pin it. | #909 |
