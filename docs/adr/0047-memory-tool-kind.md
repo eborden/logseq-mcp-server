@@ -72,7 +72,7 @@ All are closed-world (`openWorldHint: false`). `view`, `create`, `str_replace` a
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-26
 

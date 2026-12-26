@@ -78,7 +78,7 @@ The findings hold for the LogSeq the probe ran on. After an upgrade, `PROBE_WRIT
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-26
 
