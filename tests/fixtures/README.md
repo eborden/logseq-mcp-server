@@ -384,9 +384,11 @@ a second time, for 8 blocks and 4 pages.
 ## Agent memories (#914)
 
 Pages under `agent/memories`, the default namespace of the memory tools (ADR-0046, ADR-0047). A page with the property
-`agent-memory:: true` is a memory. The tests (`tests/integration/memory-view.test.ts`) configure a server with a `memory`
-section and assert the exact lines and lists, so changing a line of these files changes the test. No test of another tool
-depends on their content. Their links go to `schedule cases` alone, so no other page gains a reference.
+`agent-memory:: true` is a memory. The tests (`tests/integration/memory-view.test.ts`, and `memory-find.test.ts` for
+what `find_pages` and `find_blocks` leave out, #916) configure a server with a `memory` section and assert the exact
+lines and lists, so changing a line of these files changes a test. `memory-find.test.ts` also counts on `quokka` and
+links to `schedule cases` being in memory pages alone, `loft` being in `scratch` alone, and `rows` being in one memory
+block and four blocks of other pages. Their links go to `schedule cases` alone, so no other page gains a reference.
 
 | Page | File | Marked | `memory-type` | Exists to test |
 |---|---|---|---|---|
