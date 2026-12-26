@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LogseqClient } from '../../scripts/lib/logseq-api.js';
-import { GATED_METHODS, isProbePage, openWriteGate, PROBE_PREFIX, WriteRefused } from '../../scripts/lib/write-target.js';
+import { GATED_METHODS, isProbePage, openWriteGate, PROBE_PREFIX, storedName, WriteRefused } from '../../scripts/lib/write-target.js';
 import { instancePaths } from '../../scripts/logseq-instance/instance.js';
 
 // The write probes (#906) are the only tooling that writes to a graph. These tests pin the gate they go through:
@@ -16,6 +16,9 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const API = 'http://127.0.0.1:12345';
 const BLOCK_OF_FIXTURE_PAGE = '11111111-1111-4111-8111-111111111111';
 const BLOCK_OF_PROBE_PAGE = '22222222-2222-4222-8222-222222222222';
+/** A page whose name is shaped like a uuid, which no block or page has as its uuid. */
+const UUID_NAMED_PAGE = '33333333-3333-4333-8333-333333333333';
+const NO_SUCH_UUID = '44444444-4444-4444-8444-444444444444';
 
 let root: string;
 let copy: string;
@@ -95,12 +98,12 @@ describe('the write gate', () => {
     }
   });
 
-  it('refuses a recorded address outside the instance ports', async () => {
+  it('refuses a recorded address outside the instance ports, without a call', async () => {
     for (const apiUrl of ['http://127.0.0.1:12315', 'http://example.com:12345', 'http://127.0.0.1']) {
       await record({ apiUrl });
-      const { client, writes } = fakeLogseq(() => copy);
+      const { client, calls } = fakeLogseq(() => copy);
       await expect(open(client, on, apiUrl)).rejects.toThrow(/not an instance address/);
-      expect(writes()).toEqual([]);
+      expect(calls).toEqual([]);
     }
   });
 
@@ -167,6 +170,50 @@ describe('the write gate', () => {
     expect(writes()).toEqual(['logseq.Editor.createPage']);
   });
 
+  it('checks a uuid-shaped page name like any other name', async () => {
+    const { client, writes } = fakeLogseq(() => copy, [UUID_NAMED_PAGE, 'alice', 'logseq-mcp-fixture-sentinel']);
+    const writer = await open(client);
+    const own = `${PROBE_PREFIX} a`;
+    for (const [method, args] of [
+      ['logseq.Editor.deletePage', [UUID_NAMED_PAGE]],
+      ['logseq.Editor.renamePage', [own, UUID_NAMED_PAGE]],
+      ['logseq.Editor.renamePage', [UUID_NAMED_PAGE, own]],
+      ['logseq.Editor.appendBlockInPage', [UUID_NAMED_PAGE, 'x']],
+      ['logseq.Editor.createPage', [NO_SUCH_UUID]],
+      ['logseq.Editor.deletePage', [NO_SUCH_UUID]]
+    ] as [string, unknown[]][]) {
+      await expect(writer.call(method, args), `${method} ${JSON.stringify(args)}`).rejects.toThrow(WriteRefused);
+    }
+    expect(writes()).toEqual([]);
+
+    // Where LogSeq takes a uuid, one that nothing has reaches nothing
+    await writer.call('logseq.Editor.removeBlock', [NO_SUCH_UUID]);
+    expect(writes()).toEqual(['logseq.Editor.removeBlock']);
+  });
+
+  it('never follows a claimed uuid-shaped name to a block of another page', async () => {
+    const { client, writes } = fakeLogseq(() => copy);
+    const writer = await open(client);
+    // No page has this name, so it can be claimed, but the block with this uuid is on a fixture page
+    expect(writer.claim(BLOCK_OF_FIXTURE_PAGE)).toBe(true);
+    for (const method of ['logseq.Editor.appendBlockInPage', 'logseq.Editor.removeBlock', 'logseq.Editor.deletePage']) {
+      await expect(writer.call(method, [BLOCK_OF_FIXTURE_PAGE]), method).rejects.toThrow(WriteRefused);
+    }
+    expect(writes()).toEqual([]);
+  });
+
+  it('claims a spelling LogSeq reads as another name only when that name is a probe page’s', async () => {
+    const { client, writes } = fakeLogseq(() => copy);
+    const writer = await open(client);
+    for (const spelling of ['[[alice]]', '#Alice', '  alice  ', 'alice/', '/alice', '#[[alice]]/', '[[my page]]']) {
+      expect(writer.claim(spelling), spelling).toBe(false);
+      await expect(writer.call('logseq.Editor.deletePage', [spelling]), spelling).rejects.toThrow(WriteRefused);
+    }
+    expect(writes()).toEqual([]);
+    expect(writer.claim(`[[${PROBE_PREFIX} brackets]]`)).toBe(true);
+    expect(storedName(`  #[[${PROBE_PREFIX} A]]/ `)).toBe(`${PROBE_PREFIX} a`);
+  });
+
   it('stops writing when LogSeq opens another graph', async () => {
     let current = copy;
     const { client, writes } = fakeLogseq(() => current);
@@ -217,9 +264,18 @@ describe('the write probes', () => {
 
   it('are the only code in the repo’s tooling that names a LogSeq write method', () => {
     const writes = Object.keys(GATED_METHODS).map(method => method.replaceAll('.', '\\.'));
-    const named = new RegExp(`['"](${writes.join('|')})['"]`);
-    expect(entry).not.toMatch(named);
-    for (const path of ['scripts/measure-api-calls.ts', 'scripts/measure-output-size.ts', 'scripts/lib/logseq-api.ts']) {
+    const named = new RegExp(`['"\`](${writes.join('|')})['"\`]`);
+    const theProbe = ['scripts/lib/probe-write.ts', 'scripts/lib/write-target.ts'];
+    const tooling = ['scripts', 'tests/integration'].flatMap(dir =>
+      readdirSync(join(repoRoot, dir), { recursive: true, encoding: 'utf-8' })
+        .filter(path => /\.(ts|mts|js|mjs|cjs|sh)$/.test(path) && !path.split('/').includes('node_modules'))
+        .map(path => `${dir}/${path}`)
+    );
+    // The walk reaches the scripts, their libraries and the integration helpers
+    expect(tooling).toEqual(
+      expect.arrayContaining([...theProbe, 'scripts/probe-constraints.ts', 'tests/integration/helpers/fixture-graph.ts'])
+    );
+    for (const path of tooling.filter(path => !theProbe.includes(path))) {
       expect(code(path), path).not.toMatch(named);
     }
   });
