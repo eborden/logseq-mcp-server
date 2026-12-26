@@ -312,6 +312,10 @@ impl Embedder for Recording {
         self.inner.identity()
     }
 
+    async fn reconnect(&self, _digest: String) -> Result<Recording, EmbedError> {
+        Err(EmbedError::Permanent("no test reconnects this embedder".to_owned()))
+    }
+
     async fn current_digest(&self) -> Result<String, EmbedError> {
         self.digest_checks.fetch_add(1, Ordering::SeqCst);
         let down = self.digest_down.lock().unwrap().clone();
