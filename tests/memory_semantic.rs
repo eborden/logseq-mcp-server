@@ -43,7 +43,8 @@ struct Block {
 #[derive(Clone)]
 struct Page {
     id: i64,
-    /// The number the page's `:block/uuid` is made from: the id, until LogSeq gives it another (#801)
+    /// The number the page's `:block/uuid` is made from: the id, until LogSeq gives it another (#801). [`NO_UUID`] for a page
+    /// with no uuid
     uuid_number: i64,
     title: String,
     marked: bool,
@@ -51,6 +52,9 @@ struct Page {
     file_time: Option<String>,
     blocks: Vec<Block>,
 }
+
+/// LogSeq holds some pages with no `:block/uuid` (docs/logseq-behaviour.md, "Pages without a uuid")
+const NO_UUID: i64 = 0;
 
 struct Graph {
     dir: String,
@@ -94,6 +98,9 @@ impl Graph {
 
     fn pull(page: &Page, query: &str) -> Value {
         let mut pulled = json!({"id": page.id, "uuid": uuid(page.uuid_number), "name": Graph::name(page), "original-name": page.title, "journal?": false});
+        if page.uuid_number == NO_UUID {
+            pulled.as_object_mut().unwrap().remove("uuid");
+        }
         if page.marked && query.contains(":block/properties") {
             pulled["properties"] = json!({"agent-memory": true});
         }
@@ -562,6 +569,24 @@ async fn a_filtered_query_holds_no_memory_block_at_the_calls_of_a_literal_search
     let queries = world.queries_from(from);
     assert_eq!(queries.len(), 2, "{queries:?}");
     assert!(queries[1].contains("starts-with?"), "the search first, as a literal one does: {queries:?}");
+}
+
+/// An unmarked page under the namespace with no uuid, as a link written by `updateBlock` leaves one: no memory, and no error.
+#[tokio::test]
+async fn an_unmarked_page_with_no_uuid_under_the_namespace_does_not_stop_a_query() {
+    let world = lagging().await;
+    {
+        let mut graph = world.graph.lock().unwrap();
+        graph.add(30, "agent/memories/review stub", false, &[]);
+        let stub = graph.page_mut(30);
+        (stub.uuid_number, stub.file_time) = (NO_UUID, None);
+        graph.page_mut(ALICE).blocks.iter_mut().for_each(|block| block.doing = true);
+    }
+    let (results, meta) = world.find(true, json!({"query": "quokka"})).await.unwrap();
+    assert_eq!(uuids(&results), sorted(world.blocks_of(&ORDINARY_PAGES)));
+    assert_eq!(codes(&meta), Vec::<&str>::new());
+    let (results, _) = world.find(true, json!({"query": "quokka", "property": "status", "value": "doing"})).await.unwrap();
+    assert_eq!(uuids(&results), world.blocks_of(&[ALICE]));
 }
 
 #[tokio::test]

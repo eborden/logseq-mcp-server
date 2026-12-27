@@ -93,11 +93,13 @@ pub struct MemoryPages {
     pub indexed: LeftOutPages,
 }
 
-/// What the index keys a memory page by, read with [`pages_below_as_indexed`].
+/// What the index keys a memory page by, read with [`pages_below_as_indexed`]. Every page under the namespace has a row,
+/// and LogSeq can hold a page with no uuid (docs/logseq-behaviour.md, "Pages without a uuid"), so only a memory's row has
+/// to have these.
 #[derive(Deserialize)]
 struct IndexedRow {
-    uuid: String,
-    name: String,
+    uuid: Option<String>,
+    name: Option<String>,
     properties: Option<Properties>,
 }
 
@@ -110,8 +112,11 @@ fn indexed(answer: &Value) -> Result<Option<LeftOutPages>, ResponseError> {
         if !is_memory(page.properties.as_ref()) {
             continue;
         }
-        uuids.push(PageUuid::parse(&page.uuid).map_err(|_| ResponseError { method: DATALOG_METHOD.to_owned(), path: format!("answer[{at}][0].uuid"), problem: "expected a uuid".to_owned() })?);
-        names.extend(PageLabel::new(&page.name).ok());
+        let refuse = |field: &str, problem: &str| ResponseError { method: DATALOG_METHOD.to_owned(), path: format!("answer[{at}][0].{field}"), problem: problem.to_owned() };
+        let uuid = page.uuid.ok_or_else(|| refuse("uuid", "required, but missing"))?;
+        uuids.push(PageUuid::parse(&uuid).map_err(|_| refuse("uuid", "expected a uuid"))?);
+        let name = page.name.ok_or_else(|| refuse("name", "required, but missing"))?;
+        names.extend(PageLabel::new(&name).ok());
     }
     Ok(Some(LeftOutPages::new(&uuids, &names)))
 }
@@ -209,7 +214,11 @@ mod tests {
         assert_eq!(indexed(&json!(null)).unwrap(), None);
         let bad = json!([[{"id": 1, "uuid": "x", "name": "agent/memories/a", "properties": {"agent-memory": true}}]]);
         assert_eq!(indexed(&bad).unwrap_err().path, "answer[0][0].uuid");
-        assert_eq!(indexed(&json!([[{"id": 1, "uuid": uuid}]])).unwrap_err().path, "answer[0][0].name");
+        assert_eq!(indexed(&json!([[{"id": 1, "uuid": uuid, "properties": {"agent-memory": true}}]])).unwrap_err().path, "answer[0][0].name");
+        let without_a_uuid = json!([[{"id": 1, "name": "agent/memories/a", "properties": {"agent-memory": true}}]]);
+        assert_eq!(indexed(&without_a_uuid).unwrap_err().path, "answer[0][0].uuid");
+        // a page that is no memory needs neither
+        assert_eq!(indexed(&json!([[{"id": 1, "name": "agent/memories/stub"}], [{"id": 2}]])).unwrap(), Some(LeftOutPages::default()));
     }
 
     #[test]
