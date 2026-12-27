@@ -596,6 +596,19 @@ async fn filters_that_leave_only_memory_blocks_find_nothing_and_say_nothing_of_t
     let (results, meta) = world.find(true, json!({"query": "quokka", "property": "status", "value": "doing"})).await.unwrap();
     assert!(results.is_empty());
     assert_eq!((&meta["totals"]["matches"], codes(&meta)), (&json!(0), Vec::<&str>::new()));
+    assert_eq!((&meta["ranking"]["index"]["chunks"], &meta["ranking"]["index"]["pagesIndexed"]), (&json!(5), &json!(5)));
+}
+
+#[tokio::test]
+async fn filters_that_match_nothing_still_count_the_index_without_its_memory_pages() {
+    let world = lagging().await;
+    let from = world.calls();
+    let (results, meta) = world.find(true, json!({"query": "quokka", "property": "status", "value": "doing"})).await.unwrap();
+    assert!(results.is_empty());
+    assert_eq!((&meta["ranking"]["index"]["chunks"], &meta["ranking"]["index"]["pagesIndexed"]), (&json!(5), &json!(5)));
+    let queries = world.queries_from(from);
+    assert_eq!(queries.len(), 2, "the search, then which pages are memories: {queries:?}");
+    assert!(queries[1].contains("starts-with?"), "{queries:?}");
 }
 
 /// A page moved into the namespace and given a new uuid since the last pass: the index holds it under neither, and the page id
@@ -636,7 +649,7 @@ async fn once_the_index_holds_no_memory_page_a_query_on_one_is_searched_literall
     let (results, meta) = world.find(true, json!({"query": "quokka", "page": "agent/memories/terse-prs"})).await.unwrap();
     assert_eq!(uuids(&results), sorted(world.blocks_of(&[TERSE])));
     let message = warning(&meta, "semantic_unavailable");
-    assert!(message.ends_with("The index holds no memory page, so `query` on one is always searched literally."), "{message}");
+    assert!(message.ends_with("If this is a memory page, the index never holds it, so `query` on it is always searched literally."), "{message}");
     // with the feature off the same warning says nothing of it
     let (_, meta) = world.find(false, json!({"query": "quokka", "page": "agent/memories/terse-prs"})).await.unwrap();
     assert!(!warning(&meta, "semantic_unavailable").contains("memory"), "{meta}");
