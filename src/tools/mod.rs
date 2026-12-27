@@ -85,8 +85,8 @@ pub fn list() -> Vec<Tool> {
 }
 
 /// Run the tool called `name`, or `None` when there is none. A memory tool is none unless `memory` is configured, and
-/// with it the `find` and `explore` tools leave memory pages out (ADR-0047 point 8) and no other tool reaches a memory
-/// page the call does not name (ADR-0048).
+/// with it the `find` and `explore` tools leave memory pages out (ADR-0047 point 8) and no tool guesses at a memory page
+/// the call does not name (ADR-0048).
 pub async fn call(
     name: &str,
     client: &LogseqClient,
