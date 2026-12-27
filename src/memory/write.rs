@@ -4,8 +4,9 @@
 //!
 //! No write function takes a string of the caller's. A page name reaches a write only from a [`Target`], which is built
 //! from a [`MemoryPath`]. A block uuid reaches one only inside a [`PageBlock`], whose fields are private to this module
-//! and which only a read here builds, from a block it found on that page: the first block of a memory, or the one block
-//! the same call just put on an empty page. The text written is a parsed [`FileText`] and nothing else.
+//! and which only a read here builds, from a block it found on that page: a block of a memory, or the one block the same
+//! call just put on an empty page. The text written is a parsed [`FileText`], or the [`Edited`] content that the checks
+//! of `edit.rs` made from a block's own, and nothing else.
 //!
 //! What LogSeq does that these calls allow for is in `docs/logseq-behaviour.md`, "Writing".
 
@@ -17,6 +18,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use crate::client::LogseqClient;
 use crate::edn::{BlockUuid, DatalogInput, PageName, Query};
 use crate::errors::ToolError;
+use crate::memory::edit::Edited;
 use crate::memory::file_text::{Block, FileText, MARKER_KEY};
 use crate::memory::{MemoryPath, Namespace, is_memory};
 use crate::resolve::RETRY_ADVICE;
@@ -65,6 +67,7 @@ impl Target {
 }
 
 /// A block found on the page of a memory path by a read of this call.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct PageBlock {
     uuid: BlockUuid,
     /// The path whose page the block was read from (ADR-0046 point 4)
@@ -90,6 +93,7 @@ pub(super) struct EmptyPage<'a>(&'a Target);
 /// A block and the blocks under it, as LogSeq holds them.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Stored {
+    block: PageBlock,
     pub(super) content: String,
     pub(super) children: Vec<Stored>,
 }
@@ -114,6 +118,20 @@ impl MemoryPage {
 
     pub(super) fn first_block(&self) -> Option<&PageBlock> {
         self.property_block.as_ref().map(|(block, _)| block)
+    }
+
+    /// Every block of the page in page order, the property block first: each with its content and whether it is that
+    /// block.
+    pub(super) fn blocks(&self) -> Vec<(&PageBlock, &str, bool)> {
+        fn add<'a>(blocks: &'a [Stored], out: &mut Vec<(&'a PageBlock, &'a str, bool)>) {
+            for stored in blocks {
+                out.push((&stored.block, &stored.content, false));
+                add(&stored.children, out);
+            }
+        }
+        let mut out: Vec<_> = self.property_block.iter().map(|(block, text)| (block, text.as_str(), true)).collect();
+        add(&self.body, &mut out);
+        out
     }
 }
 
@@ -161,8 +179,11 @@ impl TreeBlock {
         self.format.as_deref() == Some("org") || self.children.iter().flatten().any(TreeBlock::is_org)
     }
 
-    fn stored(self) -> Stored {
-        Stored { content: self.content.unwrap_or_default(), children: self.children.unwrap_or_default().into_iter().map(TreeBlock::stored).collect() }
+    fn stored(self, target: &Target) -> Result<Stored, ToolError> {
+        let block = self.found_on(target)?;
+        let content = self.content.unwrap_or_default();
+        let children = self.children.unwrap_or_default().into_iter().map(|child| child.stored(target)).collect::<Result<_, _>>()?;
+        Ok(Stored { block, content, children })
     }
 
     /// The block as one a write may name: only a read of `target`'s page calls this.
@@ -213,7 +234,8 @@ pub(super) async fn read<'a>(client: &LogseqClient, target: &'a Target) -> Resul
             }
             _ => None,
         };
-        State::Memory(MemoryPage { property_block, body: blocks.into_iter().map(TreeBlock::stored).collect() })
+        let body = blocks.into_iter().map(|block| block.stored(target)).collect::<Result<_, _>>()?;
+        State::Memory(MemoryPage { property_block, body })
     } else if blocks.is_empty() && page.properties.is_none_or(|properties| properties.0.is_empty()) {
         State::Empty(EmptyPage(target))
     } else {
@@ -345,6 +367,13 @@ fn batch(block: &Block) -> Value {
 pub(super) async fn insert_after(client: &LogseqClient, _: &FreeFile, after: &PageBlock, blocks: &[Block]) -> Result<(), ToolError> {
     let blocks: Vec<Value> = blocks.iter().map(batch).collect();
     client.call_api(INSERT_BLOCKS, &[json!(after.uuid.as_str()), Value::Array(blocks), json!({ "sibling": true })]).await?;
+    Ok(())
+}
+
+/// Give a block of a memory new content, which keeps its uuid. It is the whole content, so the lines LogSeq keeps in a
+/// block go back with it. LogSeq answers `null` whether or not it changed anything: the caller reads the page.
+pub(super) async fn update_block(client: &LogseqClient, _: &FreeFile, block: &PageBlock, content: &Edited) -> Result<(), ToolError> {
+    client.call_api(UPDATE_BLOCK, &[json!(block.uuid.as_str()), json!(content.as_str()), json!({ "focus": false })]).await?;
     Ok(())
 }
 

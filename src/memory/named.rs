@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::client::LogseqClient;
 use crate::edn::{DatalogInput, PageName, Query};
 use crate::errors::ToolError;
+use crate::memory::file_text::BUILT_IN_KEYS;
 use crate::resolve::RETRY_ADVICE;
 use crate::wire::{DATALOG_METHOD, parse};
 
@@ -35,14 +36,19 @@ fn existing_query(names: &[PageName]) -> Query {
     Query { text: text.to_owned(), inputs: vec![DatalogInput::PageNames(names.to_vec())] }
 }
 
-/// The pages the lines of `properties` name: each key, each `[[link]]` and `#tag` of a value, and each item of a value
+/// The pages the lines of `properties` name: each key that is not one of LogSeq's own, each `[[link]]` and `#tag` of a
+/// value, and each item of a value
 /// whose key splits at commas. `None` when a value holds something this can't tell a page name from: it errs towards
 /// naming more, since a name too many only refuses.
 pub(super) fn named_pages(properties: &[(&str, &str)], comma_keys: &[String]) -> Option<Vec<PageName>> {
     let mut names = Vec::new();
     for &(key, value) in properties {
-        names.push(PageName::new(key));
-        let items: Vec<&str> = if comma_keys.iter().any(|comma| comma == key) && !value.starts_with('"') {
+        // as LogSeq reads it: it has no page for a key it keeps for itself
+        let key = key.to_lowercase().replace('_', "-");
+        if !BUILT_IN_KEYS.contains(&key.as_str()) {
+            names.push(PageName::new(&key));
+        }
+        let items: Vec<&str> = if comma_keys.contains(&key) && !value.starts_with('"') {
             value.split([',', '，']).map(str::trim).filter(|item| !item.is_empty()).collect()
         } else {
             Vec::new()
@@ -140,6 +146,11 @@ mod tests {
         );
         assert_eq!(named(&[("learned", "[[Jan 1st, 2025]]")], &[]), names(&["jan 1st, 2025", "learned"]));
         assert_eq!(named(&[("see", "[docs](https://example.com/x)")], &[]), names(&["see"]));
+    }
+
+    #[test]
+    fn a_key_is_named_as_logseq_reads_it_and_logseq_s_own_keys_are_not() {
+        assert_eq!(named(&[("My_Key", "x"), ("id", "12"), ("collapsed", "true"), ("tags", "#a")], &[]), names(&["a", "my-key"]));
     }
 
     #[test]

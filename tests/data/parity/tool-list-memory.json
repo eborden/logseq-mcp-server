@@ -85,5 +85,40 @@
         }
       }
     }
+  },
+  {
+    "name": "logseq_memory_str_replace",
+    "title": "Edit a memory",
+    "annotations": {
+      "title": "Edit a memory",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "description": "Replace text in one block of a memory. old_str must occur exactly once in the page, within one block, without view's line numbers, bullets or indent. Refused when a retry would replace again: give a longer old_str. After an unknown outcome, view before repeating. Can't find: a memory or its text; use logseq_memory_view.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "path",
+        "old_str",
+        "new_str"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The memory's path, such as /memories/terse-prs",
+          "type": "string"
+        },
+        "old_str": {
+          "description": "The text to replace, as the block holds it",
+          "type": "string"
+        },
+        "new_str": {
+          "description": "The text to put there; empty removes old_str",
+          "type": "string"
+        }
+      }
+    }
   }
 ]

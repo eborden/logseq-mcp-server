@@ -29,6 +29,7 @@ pub mod get_current;
 pub mod get_graph;
 pub mod get_page;
 pub mod memory_create;
+pub mod memory_str_replace;
 pub mod memory_view;
 
 /// What a memory tool is called with.
@@ -60,6 +61,11 @@ const MEMORY_TOOLS: &[MemoryTool] = &[
         name: memory_create::NAME,
         definition: memory_create::definition,
         call: |call| Box::pin(memory_create::call(call.client, call.writes, call.namespace, call.arguments)),
+    },
+    MemoryTool {
+        name: memory_str_replace::NAME,
+        definition: memory_str_replace::definition,
+        call: |call| Box::pin(memory_str_replace::call(call.client, call.writes, call.namespace, call.arguments)),
     },
 ];
 
