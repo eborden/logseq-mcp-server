@@ -1,8 +1,8 @@
 # LogSeq MCP Server
 
-A read-only [MCP](https://modelcontextprotocol.io) server that lets Claude (or any MCP client) search and read your [LogSeq](https://logseq.com) graph. It follows links, builds context for a topic and reads journals by date, using batched Datalog queries so a question costs a handful of LogSeq calls, not one per page.
+An [MCP](https://modelcontextprotocol.io) server that lets Claude (or any MCP client) search and read your [LogSeq](https://logseq.com) graph. It follows links, builds context for a topic and reads journals by date, using batched Datalog queries so a question costs a handful of LogSeq calls, not one per page.
 
-It never writes to your graph. Every tool only reads.
+It is read-only unless you turn on its [memory tools](docs/configuration.md#memory-tools-opt-in): without them it never writes to your graph.
 
 Install: see [Install](#install) (Claude Code plugin, `uvx`, or a clone).
 
@@ -89,13 +89,13 @@ The `logseq-skills` workflows ship with the Claude Code plugin and live in `skil
 - **Fact checks:** every summary is checked against the level below it, and you can ask for a check of an older one. It changes a page only as you approve.
 - **Linking:** add `[[links]]` to notes already written, after you confirm the changes.
 
-The server never writes to your graph. When you ask for a summary or for links, your client writes the pages with its own file access.
+The server does not write summaries or links. When you ask for them, your client writes the pages with its own file access.
 
 The server also offers five prompts and two resources; see [docs/tools.md](docs/tools.md).
 
 ## Privacy and read-only
 
-- The server only reads. It has no tool that edits, creates or deletes anything in your graph (BR-0002).
+- By default the server only reads: no tool edits, creates or deletes anything in your graph. The exception is opt-in: with a `memory` section in the config, `logseq_memory_create` writes new memory pages under the memory namespace (`agent/memories` by default), and never overwrites, renames or deletes a page (BR-0002, [memory tools](docs/configuration.md#memory-tools-opt-in)). LogSeq also creates an empty page for each link, tag, property name and namespace parent a memory mentions.
 - It talks to LogSeq at `apiUrl` (`http://127.0.0.1:12315` by default) and logs to stderr only, never graph content. It makes no other network calls unless you turn on [semantic search](docs/configuration.md#semantic-search-opt-in-used-by-find_blocks-query), which sends your text to an embedding endpoint on your own machine and keeps an index next to the config file.
 - Your token stays in `~/.logseq-mcp/config.json`. Error messages never echo it.
 - What a client does with the results (for example, sending them to a model) is up to that client.

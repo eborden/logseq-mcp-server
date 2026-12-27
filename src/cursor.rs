@@ -6,7 +6,7 @@
 //! Nothing in a token is trusted. A bad version, a payload that doesn't parse or a token made by another tool is an
 //! [`InvalidParameter`] before any LogSeq call ([`decode`]). The arguments are parsed again by the tool
 //! (`parse_args`), and the position is checked against the list it indexes (`crate::paging`). There is no signature:
-//! every tool is read-only, so a forged token can only ask for a read the caller could have asked for with arguments.
+//! every tool that pages is read-only, so a forged token can only ask for a read the caller could have asked for with arguments.
 //!
 //! The arguments are stored as resolved: a period given as `last_n` or a preset is stored as its start and end dates,
 //! so a page read again after midnight reads the same window.

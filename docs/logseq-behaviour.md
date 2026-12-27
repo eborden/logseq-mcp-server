@@ -48,7 +48,7 @@ How to tell which pages changed since the last run, in a bounded number of calls
 
 ## Writing (probed in #906, for the memory tools of #905)
 
-What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.0.0 app bundle. The server calls none of them today. Each bullet says how it is known. **Probe** means `PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts` re-runs it: it writes only to this worktree's instance copy of the fixture (`scripts/lib/write-target.ts` refuses any other graph, and any page the run did not make), and removes what it made. **Hand check** means it was tried once on that copy and the probe does not repeat it. Nothing here was tried across a restart or a re-index of LogSeq. "Re-read" means LogSeq parsed the page's file again after an edit from outside.
+What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.0.0 app bundle. With the memory tools off, which is the default, the server calls none of them. With them on, `logseq_memory_create` calls `createPage`, `appendBlockInPage`, `updateBlock` and `insertBatchBlock`, from `src/memory/write.rs` alone. Each bullet says how it is known. **Probe** means `PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts` re-runs it: it writes only to this worktree's instance copy of the fixture (`scripts/lib/write-target.ts` refuses any other graph, and any page the run did not make), and removes what it made. **Hand check** means it was tried once on that copy and the probe does not repeat it. Nothing here was tried across a restart or a re-index of LogSeq. "Re-read" means LogSeq parsed the page's file again after an edit from outside.
 
 ### What breaks or limits the #905 design
 
@@ -79,6 +79,9 @@ What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.
 - [ ] `upsertBlockProperty` with a **page** uuid sets the page's properties in the database and writes nothing to the file (probe). They survive a re-read of the file, so a re-index or restart is what would drop them (not tried). Don't use it.
 - [ ] `insertBlock` of a property line before the first block sets the page's properties only after a re-read. `removeBlock` of the first block clears them at once (probe).
 - [ ] To give properties to an existing page with no blocks: `appendBlockInPage` a placeholder, then `updateBlock` it with the lines. It becomes the pre-block and the page's properties are set at once (probe).
+- [ ] Appending the property lines alone is not enough: `appendBlockInPage` sets the block's properties and no page property, at once or a few seconds later, and an `updateBlock` to the same text changes nothing. The update has to change the text (hand check, #919).
+- [ ] An alias written by `updateBlock` is stored as `:block/alias` on the declaring page **alone**: the page it names has none of its own, so a check for an alias group reads both directions (`:block/_alias`). `createPage` with an `alias` property makes no alias at all (hand check, #919).
+- [ ] A page name with a single `_` keeps it when LogSeq reads the page's file again (`tests/integration/memory-create.test.ts`).
 
 ### Pages without a uuid
 

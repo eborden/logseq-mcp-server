@@ -1,4 +1,4 @@
-//! MCP resources. Read-only, like everything here (BR-0002).
+//! MCP resources. Read-only (BR-0002).
 //! Two: `logseq://page/{name}`, one page as Markdown text, through the same lookup as
 //! `logseq_get_page` (aliases, ISO dates, case-insensitive names) and the same renderer
 //! (`crate::markdown`, never a second one).

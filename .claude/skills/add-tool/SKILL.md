@@ -5,7 +5,7 @@ description: 'Use when adding a new MCP tool, or changing a tool''s name, descri
 
 # Add a tool
 
-Two rules stay in CLAUDE.md whether or not this skill loads: every tool is read-only (BR-0002), and a change to the recorded `tools/list` or the goldens needs the maintainer's OK and the `golden-change` label.
+Two rules stay in CLAUDE.md whether or not this skill loads: every tool is read-only but the memory tools that write (BR-0002), and a change to the recorded `tools/list` or the goldens needs the maintainer's OK and the `golden-change` label.
 
 Checklist for new Datalog-based tools. Each tool is a directory in `src/tools/<tool>/`:
 
@@ -32,7 +32,7 @@ Checklist for new Datalog-based tools. Each tool is a directory in `src/tools/<t
    - Fail loud, never skip (see "Integration Test Requirements" in [`docs/testing.md`](../../../docs/testing.md))
 
 5. **Contract and documentation** - The tool's `definition`
-   - Give the tool `read_only_annotations("Title")` (`tests/guards/tool-list.test.ts` and `src/server.rs` fail without it). Every tool is read-only: [BR-0002 (tools-read-only)](../../../docs/business-rules/0002-tools-read-only.md)
+   - Give the tool `read_only_annotations("Title")` (`tests/guards/tool-list.test.ts` and `src/server.rs` fail without it). Every tool is read-only but the memory tools that write: [BR-0002 (tools-read-only)](../../../docs/business-rules/0002-tools-read-only.md). A memory tool that writes carries the hints of [ADR-0047](../../../docs/adr/0047-memory-tool-kind.md)'s table, is added to `MEMORY_TOOLS` and writes only through `src/memory/write.rs`
    - Generate the `inputSchema` from the argument type with `input_schema`, and parse the arguments into that type with `parse_args` (`src/args.rs`) before the first LogSeq call. `tests/rust-guards/tool-arguments.test.ts` sends a wrong-typed value to every parameter and checks it fails
    - Write the description with a "Can't find" line (ADR-0015), and add the tool's cases to the parity data (a new `tests/data/parity/<tool>.json`, recorded with `PARITY_RECORD=1`). A new tool changes `tests/data/parity/tool-list.json` and adds golden results and call ceilings (`call-ceilings.json`, recorded with the cases), which the `golden-files` job fails until the maintainer has OKed them and added the `golden-change` label (see "Verification before merge" in CLAUDE.md)
 
