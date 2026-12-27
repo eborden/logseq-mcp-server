@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -158,6 +158,30 @@ describe('logseq_memory_create - Integration', () => {
     return result.content[0].text;
   };
 
+  // Named as LogSeq would name the file of a memory, and titled as some other page
+  const title = (of: string) => `title:: ${PROBE_PREFIX} ${of}\n- A block of mine.\n`;
+  const fileNamed = (path: string) => `pages/${PROBE_PREFIX}___memories___${path}.md`;
+  const THEIRS: Record<string, string> = {
+    [fileNamed('titled')]: title('titled elsewhere'),
+    // for the page only a link made
+    [fileNamed('taken')]: title('taken elsewhere'),
+    // the same file as the lowercase one where the filesystem folds case
+    [`pages/Write-Probe___Memories___Capital.md`]: title('capital elsewhere'),
+    // a second file with one title: LogSeq reads it and gives it no page
+    [fileNamed('first-of-two')]: title('one title'),
+    [fileNamed('second-of-two')]: title('one title'),
+  };
+
+  async function indexed(files: string[]): Promise<void> {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const rows = await client.executeDatalogQuery<Array<[string]>>('[:find ?path :where [?f :file/path ?path]]');
+      const paths = new Set(rows.map(([path]) => path));
+      if (files.every(file => paths.has(file))) return;
+      await sleep(1000);
+    }
+    throw new Error('LogSeq did not read the files');
+  }
+
   beforeAll(async () => {
     const connection = await connectFixture();
     client = connection.client;
@@ -173,12 +197,16 @@ describe('logseq_memory_create - Integration', () => {
     await writer.call('logseq.Editor.appendBlockInPage', [`${NS}/unmarked`, 'A list of my own.']);
     // pages only a link made, and a name that another page declares as its alias
     await writer.call('logseq.Editor.createPage', [`${PROBE_PREFIX}/linker`, {}, bare]);
-    await writer.call('logseq.Editor.appendBlockInPage', [`${PROBE_PREFIX}/linker`, `see [[${NS}/linked]] and [[${NS}/waiting]]`]);
+    await writer.call('logseq.Editor.appendBlockInPage', [`${PROBE_PREFIX}/linker`, `see [[${NS}/linked]], [[${NS}/waiting]] and [[${NS}/taken]]`]);
     await writer.call('logseq.Editor.createPage', [`${PROBE_PREFIX}/alias-source`, {}, bare]);
     // an alias is made by an update, not by `createPage` or an append; the second blank makes the update a change
     const alias = await writer.call<{ uuid: string }>('logseq.Editor.appendBlockInPage', [`${PROBE_PREFIX}/alias-source`, `alias::  ${NS}/aliased`]);
     await writer.call('logseq.Editor.updateBlock', [alias.uuid, `alias:: ${NS}/aliased`]);
     await writer.call('logseq.Editor.createPage', [`${NS}/org-page`, {}, { ...bare, format: 'org' }]);
+
+    // the user's own files that LogSeq would write a memory to: each holds another page by its `title::` line, or none
+    for (const [file, text] of Object.entries(THEIRS)) await writeFile(join(writer.graphDir, file), text);
+    await indexed(Object.keys(THEIRS));
   });
 
   afterAll(async () => {
@@ -193,6 +221,9 @@ describe('logseq_memory_create - Integration', () => {
       }
       await sleep(1500);
     }
+    // a file with no page is not removed with one
+    for (const file of Object.keys(THEIRS)) await rm(join(writer.graphDir, file), { force: true });
+    await sleep(3000);
     // the other suites count the graph's pages, so it is as it was
     const atEnd = await settled();
     expect(Object.keys(atEnd.pages).sort()).toEqual(Object.keys(atStart.pages).sort());
@@ -233,6 +264,15 @@ describe('logseq_memory_create - Integration', () => {
     await refused({ path: '/memories/org-page', file_text: TEXT }, 'Org page');
     // a write by this name is refused before it can follow the alias to the page that declares it
     await refused({ path: '/memories/aliased', file_text: TEXT }, 'alias group');
+  });
+
+  it('never writes over a file that holds something else, whichever page LogSeq read it as', async () => {
+    for (const name of ['titled', 'taken', 'capital', 'first-of-two', 'second-of-two']) {
+      await refused({ path: `/memories/${name}`, file_text: TEXT }, 'a file of the graph');
+    }
+    for (const [file, text] of Object.entries(THEIRS)) {
+      expect(await readFile(join(writer.graphDir, file), 'utf-8'), file).toBe(text);
+    }
   });
 
   it('refuses /memories and a text LogSeq would change, writing nothing', async () => {

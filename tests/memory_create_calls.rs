@@ -64,8 +64,10 @@ enum Fault {
     Null,
 }
 
+/// A file of the graph: its path, its text and the pages LogSeq keeps in it.
 #[derive(Default)]
 struct Graph {
+    files: Vec<(&'static str, &'static str, Vec<&'static str>)>,
     pages: Vec<Page>,
     next: i64,
     format: Option<&'static str>,
@@ -180,6 +182,21 @@ fn answer(graph: &mut Graph, request: &Value) -> Reply {
     Reply::Answer(match method {
         USER => json!({"preferredFormat": graph.format.unwrap_or("markdown")}),
         CONFIGS => json!({"preferred-format": "markdown", "property/separated-by-commas": graph.comma_keys}),
+        QUERY if text(0).contains(":file/path") => {
+            let pattern: String = serde_json::from_str(&text(1)).unwrap();
+            assert_eq!(pattern, r"(?i)(^|/)agent(___|%2F|\.)memories(___|%2F|\.)terse-prs\.(md|markdown|org)$");
+            json!(graph
+                .files
+                .iter()
+                .map(|(_, content, pages)| {
+                    let mut file = json!({"content": content});
+                    if !pages.is_empty() {
+                        file["_file"] = json!(pages.iter().map(|page| json!({"name": page})).collect::<Vec<_>>());
+                    }
+                    json!([file])
+                })
+                .collect::<Vec<_>>())
+        }
         QUERY if text(0).contains("[?name ...]") => {
             let asked: Vec<String> = serde_json::from_str(&text(1)).unwrap();
             json!(asked.iter().filter(|name| graph.page(name).is_some()).map(|name| json!([name])).collect::<Vec<_>>())
@@ -342,14 +359,14 @@ async fn a_new_page_is_created_with_its_properties_then_given_its_blocks_and_rea
     let graph = graph();
     let logseq = logseq(&graph).await;
     assert_eq!(create(&logseq, terse()).await.unwrap(), DONE);
-    assert_eq!(methods(&logseq), [USER, QUERY, CREATE, QUERY, TREE, INSERT, QUERY, TREE]);
+    assert_eq!(methods(&logseq), [USER, QUERY, QUERY, CREATE, QUERY, TREE, INSERT, QUERY, TREE]);
     assert_eq!(written(&graph), expected_blocks());
 
     let seen = logseq.seen.lock().unwrap();
     assert_eq!(seen[1]["args"][1], json!("\"agent/memories/terse-prs\""), "the name is bound with :in");
     assert!(!seen[1]["args"][0].as_str().unwrap().contains("terse"));
-    assert_eq!(seen[2]["args"][0], json!(NAME));
-    let given: Vec<(&String, &Value)> = seen[2]["args"][1].as_object().unwrap().iter().collect();
+    assert_eq!(seen[3]["args"][0], json!(NAME));
+    let given: Vec<(&String, &Value)> = seen[3]["args"][1].as_object().unwrap().iter().collect();
     assert_eq!(
         given,
         [
@@ -359,9 +376,9 @@ async fn a_new_page_is_created_with_its_properties_then_given_its_blocks_and_rea
         ]
     );
     // after the property block, as siblings, each later line with two blanks more for LogSeq to take off
-    assert_eq!(seen[5]["args"][0], json!(uuid(1)), "the property block of the page");
-    assert_eq!(seen[5]["args"][1][0]["content"], json!("Keep them short.\n  ```\n    two deep\n  ```"));
-    assert_eq!(seen[5]["args"][1][0]["children"][0]["content"], json!("Why: a long one stalls."));
+    assert_eq!(seen[6]["args"][0], json!(uuid(1)), "the property block of the page");
+    assert_eq!(seen[6]["args"][1][0]["content"], json!("Keep them short.\n  ```\n    two deep\n  ```"));
+    assert_eq!(seen[6]["args"][1][0]["children"][0]["content"], json!("Why: a long one stalls."));
 }
 
 #[tokio::test]
@@ -370,7 +387,7 @@ async fn a_text_of_properties_alone_creates_the_page_and_inserts_nothing() {
     let logseq = logseq(&graph).await;
     let args = json!({"path": "/memories/terse-prs", "file_text": "description:: Alice"});
     assert_eq!(create(&logseq, args.clone()).await.unwrap(), DONE);
-    assert_eq!(methods(&logseq), [USER, QUERY, CREATE, QUERY, TREE]);
+    assert_eq!(methods(&logseq), [USER, QUERY, QUERY, CREATE, QUERY, TREE]);
     forget(&logseq);
     assert_eq!(create(&logseq, args).await.unwrap(), SAME);
     assert_eq!(methods(&logseq), [USER, QUERY, TREE]);
@@ -416,7 +433,7 @@ async fn a_page_with_only_those_properties_gets_the_blocks_an_earlier_call_did_n
     graph.lock().unwrap().fault = None;
     forget(&logseq);
     assert_eq!(create(&logseq, terse()).await.unwrap(), DONE);
-    assert_eq!(methods(&logseq), [USER, QUERY, TREE, INSERT, QUERY, TREE]);
+    assert_eq!(methods(&logseq), [USER, QUERY, TREE, QUERY, INSERT, QUERY, TREE]);
     assert_eq!(written(&graph), expected_blocks());
 }
 
@@ -444,16 +461,16 @@ async fn an_empty_page_takes_its_first_block_by_append_and_its_properties_by_upd
     let graph = linked_only();
     let logseq = logseq(&graph).await;
     assert_eq!(create(&logseq, linked()).await.unwrap(), DONE);
-    assert_eq!(methods(&logseq), [USER, QUERY, TREE, CONFIGS, QUERY, APPEND, QUERY, TREE, UPDATE, QUERY, TREE, INSERT, QUERY, TREE]);
+    assert_eq!(methods(&logseq), [USER, QUERY, TREE, QUERY, CONFIGS, QUERY, APPEND, QUERY, TREE, UPDATE, QUERY, TREE, INSERT, QUERY, TREE]);
     assert_eq!(
         written(&graph),
         ["0p agent-memory:: true\ndescription:: Alice wants [[Project Atlas]] notes\nmemory-type:: feedback", "0 Keep them short."]
     );
     {
         let seen = logseq.seen.lock().unwrap();
-        assert_eq!(seen[4]["args"][1], json!("[\"agent-memory\",\"description\",\"memory-type\",\"project atlas\"]"));
-        assert!(seen[5]["args"][1].as_str().unwrap().starts_with("agent-memory::  true\n"), "the first write differs from the second");
-        assert!(seen[8]["args"][1].as_str().unwrap().starts_with("agent-memory:: true\n"));
+        assert_eq!(seen[5]["args"][1], json!("[\"agent-memory\",\"description\",\"memory-type\",\"project atlas\"]"));
+        assert!(seen[6]["args"][1].as_str().unwrap().starts_with("agent-memory::  true\n"), "the first write differs from the second");
+        assert!(seen[9]["args"][1].as_str().unwrap().starts_with("agent-memory:: true\n"));
     }
     forget(&logseq);
     assert_eq!(create(&logseq, linked()).await.unwrap(), SAME);
@@ -519,6 +536,58 @@ async fn a_page_in_an_alias_group_or_written_as_org_is_refused() {
     refused(&org_block, terse(), "Org page").await;
     let org_graph = with_page(|graph| graph.format = Some("org"));
     refused(&org_graph, terse(), "preferred format is not Markdown").await;
+}
+
+const FILE: &str = "pages/agent___memories___terse-prs.md";
+
+/// LogSeq writes a page with no file to one named after it, over whatever a file of that name holds.
+#[tokio::test]
+async fn a_file_of_the_pages_name_that_holds_something_else_stops_every_write() {
+    // another page by its title:: line, no page (a second file with one title), and two pages
+    for pages in [vec!["other name"], vec![], vec!["other name", NAME]] {
+        let absent = with_page(|graph| graph.files = vec![(FILE, "title:: other name\n- mine", pages.clone())]);
+        refused(&absent, terse(), "a file of the graph").await;
+        let empty = linked_only();
+        empty.lock().unwrap().files = vec![(FILE, "- mine", pages.clone())];
+        refused(&empty, linked(), "a file of the graph").await;
+    }
+    // even a blank one, when it is another page's
+    let blank = with_page(|graph| graph.files = vec![(FILE, "", vec!["other name"])]);
+    refused(&blank, terse(), "a file of the graph").await;
+    // the empty page's own file, holding text its blocks don't show
+    let own = linked_only();
+    own.lock().unwrap().files = vec![(FILE, "- not read yet", vec![NAME])];
+    refused(&own, linked(), "a file of the graph").await;
+    // one file that is free does not excuse another
+    let two = linked_only();
+    two.lock().unwrap().files = vec![(FILE, "", vec![NAME]), ("pages/agent.memories.terse-prs.md", "- mine", vec!["other name"])];
+    refused(&two, linked(), "a file of the graph").await;
+    // a memory an earlier call left half written, with a file of its name beside its own
+    let half = graph();
+    half.lock().unwrap().fault = Some((INSERT, Fault::Status(500)));
+    error(&logseq(&half).await, terse()).await;
+    {
+        let mut graph = half.lock().unwrap();
+        graph.fault = None;
+        graph.files = vec![(FILE, "- mine", vec!["other name"])];
+    }
+    refused(&half, terse(), "a file of the graph").await;
+}
+
+#[tokio::test]
+async fn a_file_that_is_the_pages_own_is_no_bar() {
+    let empty = linked_only();
+    empty.lock().unwrap().files = vec![(FILE, "-\n", vec![NAME])];
+    assert_eq!(create(&logseq(&empty).await, linked()).await.unwrap(), DONE);
+    let half = graph();
+    half.lock().unwrap().fault = Some((INSERT, Fault::Status(500)));
+    error(&logseq(&half).await, terse()).await;
+    {
+        let mut graph = half.lock().unwrap();
+        graph.fault = None;
+        graph.files = vec![(FILE, "agent-memory:: true", vec![NAME])];
+    }
+    assert_eq!(create(&logseq(&half).await, terse()).await.unwrap(), DONE);
 }
 
 #[tokio::test]
@@ -640,7 +709,7 @@ async fn a_failed_create_page_is_an_error_and_is_never_sent_again_without_proper
     let logseq = logseq(&graph).await;
     let message = error(&logseq, terse()).await;
     assert!(message.contains("boom"), "{message}");
-    assert_eq!(methods(&logseq), [USER, QUERY, CREATE]);
+    assert_eq!(methods(&logseq), [USER, QUERY, QUERY, CREATE]);
 }
 
 /// One memory write at a time: without the lock both calls would read before either wrote, and the page would hold the
@@ -654,7 +723,7 @@ async fn a_second_call_waits_for_the_first_and_changes_nothing() {
     let mut results = [first.unwrap(), second.unwrap()];
     results.sort_unstable();
     assert_eq!(results, [SAME, DONE]);
-    assert_eq!(methods(&logseq), [USER, QUERY, CREATE, QUERY, TREE, INSERT, QUERY, TREE, USER, QUERY, TREE]);
+    assert_eq!(methods(&logseq), [USER, QUERY, QUERY, CREATE, QUERY, TREE, INSERT, QUERY, TREE, USER, QUERY, TREE]);
     assert_eq!(written(&graph), expected_blocks());
 }
 

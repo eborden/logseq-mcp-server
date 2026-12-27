@@ -9,8 +9,10 @@
 //! - a memory that holds those properties and no block: the blocks;
 //! - anything else: an error. `create` never overwrites.
 //!
-//! Calls are bounded whatever the text and the graph hold: 3 when nothing is written, 5 or 8 for a new page (without
-//! and with blocks), at most 14 for an empty page.
+//! Before the first write, one query asks whether a file of the page's name holds something else, and refuses if so.
+//!
+//! Calls are bounded whatever the text and the graph hold: 3 when nothing is written, 6 or 9 for a new page (without
+//! and with blocks), at most 15 for an empty page.
 
 use serde_json::Value;
 
@@ -18,7 +20,7 @@ use crate::client::LogseqClient;
 use crate::edn::{DatalogInput, PageName, Query};
 use crate::errors::{InvalidParameter, ToolError};
 use crate::memory::file_text::{Block, FileText};
-use crate::memory::write::{self, Found, MemoryPage, State, Stored, Target, WriteLock};
+use crate::memory::write::{self, FreeFile, Found, MemoryPage, State, Stored, Target, WriteLock};
 use crate::memory::{MemoryPath, Namespace};
 use crate::resolve::RETRY_ADVICE;
 use crate::wire::{DATALOG_METHOD, parse};
@@ -49,22 +51,24 @@ pub async fn create(
     }
     match found.state {
         State::Absent(page) => {
+            let free = require_free_file(client, &target, false).await?;
             sent(&target, async {
-                write::create_page(client, &page, text).await?;
+                write::create_page(client, &page, &free, text).await?;
                 let page = written(client, &target).await?;
-                add_blocks(client, &target, page, text).await
+                add_blocks(client, &target, &free, page, text).await
             })
             .await?;
             Ok(true)
         }
         State::Empty(page) => {
+            let free = require_free_file(client, &target, false).await?;
             require_named_pages(client, &target, text).await?;
             sent(&target, async {
-                let appended = write::append_first_block(client, &page, text).await?;
+                let appended = write::append_first_block(client, &page, &free, text).await?;
                 let block = write::own_block(client, &page, appended).await?.ok_or_else(unseen)?;
                 write::set_properties(client, &block, text).await?;
                 let page = written(client, &target).await?;
-                add_blocks(client, &target, page, text).await
+                add_blocks(client, &target, &free, page, text).await
             })
             .await?;
             Ok(true)
@@ -81,7 +85,8 @@ pub async fn create(
                 ));
             }
             // an earlier call set the properties and stopped there
-            sent(&target, add_blocks(client, &target, page, text)).await?;
+            let free = require_free_file(client, &target, true).await?;
+            sent(&target, add_blocks(client, &target, &free, page, text)).await?;
             Ok(true)
         }
         State::NotMemory => Err(refused(
@@ -100,6 +105,18 @@ pub fn not_a_memory_path(path: &MemoryPath) -> InvalidParameter {
         expected: "a memory's path, \"/memories/\" then at least one name: /memories itself is the list and is never written".to_owned(),
         example: Some("path: \"/memories/terse-prs\"".to_owned()),
     }
+}
+
+/// Refuse the write when a file it could replace holds something else (see [`FreeFile`]).
+async fn require_free_file(client: &LogseqClient, target: &Target, memory: bool) -> Result<FreeFile, ToolError> {
+    write::free_file(client, target, memory).await?.ok_or_else(|| {
+        refused(
+            target,
+            "a file of the graph already has the name LogSeq gives this page's file and holds something else (a title:: \
+             line can name a file's page differently), so a write could replace it. Rename that file, or choose another \
+             path",
+        )
+    })
 }
 
 /// A call refused before any write was sent.
@@ -134,7 +151,13 @@ async fn written(client: &LogseqClient, target: &Target) -> Result<MemoryPage, T
 }
 
 /// `page` holds the properties of `text` and no block: add the blocks and read them back.
-async fn add_blocks(client: &LogseqClient, target: &Target, page: MemoryPage, text: &FileText) -> Result<(), ToolError> {
+async fn add_blocks(
+    client: &LogseqClient,
+    target: &Target,
+    free: &FreeFile,
+    page: MemoryPage,
+    text: &FileText,
+) -> Result<(), ToolError> {
     if !(holds_properties(&page, text) && page.body().is_empty()) {
         return Err(unseen());
     }
@@ -142,7 +165,7 @@ async fn add_blocks(client: &LogseqClient, target: &Target, page: MemoryPage, te
         return Ok(());
     }
     let first = page.first_block().ok_or_else(unseen)?;
-    write::insert_after(client, first, text.blocks()).await?;
+    write::insert_after(client, free, first, text.blocks()).await?;
     let page = written(client, target).await?;
     if holds_properties(&page, text) && holds_blocks(page.body(), text.blocks()) { Ok(()) } else { Err(unseen()) }
 }
