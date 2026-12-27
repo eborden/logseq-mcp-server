@@ -1,0 +1,53 @@
+//! What the commands that write share (ADR-0046 points 6 and 7): the refusal before any write, the unknown outcome
+//! after one, and the read that shows the page. Each command decides what to write; `write.rs` writes it.
+
+use std::future::Future;
+
+use crate::client::LogseqClient;
+use crate::errors::ToolError;
+use crate::memory::write::{self, FreeFile, Found, MemoryPage, State, Target};
+
+/// A call refused before any write was sent.
+pub(super) fn refused(target: &Target, why: &str) -> ToolError {
+    ToolError::Failed(format!("{} (page {}) is not written: {why}. Nothing was changed.", target.path(), target.page()))
+}
+
+/// Refuse the write when a file it could replace holds something else (see [`FreeFile`]). `memory` is whether the
+/// page is a memory already, whose own file may hold text.
+pub(super) async fn require_free_file(client: &LogseqClient, target: &Target, memory: bool) -> Result<FreeFile, ToolError> {
+    write::free_file(client, target, memory).await?.ok_or_else(|| {
+        refused(
+            target,
+            "a file of the graph already has the name LogSeq gives this page's file and holds something else (a title:: \
+             line can name a file's page differently), so a write could replace it. Rename that file, or choose another \
+             path",
+        )
+    })
+}
+
+/// Run the writes of a call. From the first one on, a failure leaves the graph in a state this call can't name: a
+/// timeout, a lost connection, an error from LogSeq or a read that does not show the change. `repeat` says what
+/// calling again does.
+pub(super) async fn sent(target: &Target, repeat: &str, writes: impl Future<Output = Result<(), ToolError>>) -> Result<(), ToolError> {
+    writes.await.map_err(|cause| {
+        ToolError::Failed(format!(
+            "Unknown outcome: a write for {} (page {}) was sent and could not be confirmed, so it is not reported as done. \
+             Call logseq_memory_view to see what is there. {repeat}\n\nCause: {cause}",
+            target.path(),
+            target.page()
+        ))
+    })
+}
+
+/// A write answered and a read does not show it.
+pub(super) fn unseen() -> ToolError {
+    ToolError::Failed("LogSeq answered, but a read does not show the change (a page open in the editor can do this).".to_owned())
+}
+
+/// The page after a write: a memory, or the change is not there.
+pub(super) async fn written(client: &LogseqClient, target: &Target) -> Result<MemoryPage, ToolError> {
+    match write::read(client, target).await? {
+        Found { state: State::Memory(page), aliased: false, org: false } => Ok(page),
+        _ => Err(unseen()),
+    }
+}
