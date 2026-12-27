@@ -1,7 +1,7 @@
 //! MCP prompts (#46): reusable starting messages a host shows as
 //! slash commands or menu entries. Each returns one short user message that tells the model which
-//! tools to call, in what order, and what to hand back. The server stays read-only (BR-0002): a
-//! prompt never calls LogSeq and never asks the model to write to the graph through these tools.
+//! tools to call, in what order, and what to hand back. A prompt writes nothing (BR-0002): it
+//! never calls LogSeq and never asks the model to write to the graph through these tools.
 //!
 //! The long-form guidance lives in `skills/logseq-skills/`. These prompts carry only the steps and the
 //! hard limits, and say to follow the skill when the host has it, so the two don't drift into two

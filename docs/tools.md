@@ -1,6 +1,6 @@
 # Tools, prompts and resources
 
-The server has 10 tools in four kinds, named in the tool names: `get`, `find`, `explore` and `check`. Tools are shown here by bare name (`find_blocks`); your host may add a prefix such as `mcp__plugin_logseq_logseq__logseq_*`. Every tool is read-only. The skills refer to them by bare name, so either form works.
+The server has 10 tools in four kinds, named in the tool names: `get`, `find`, `explore` and `check`. Tools are shown here by bare name (`find_blocks`); your host may add a prefix such as `mcp__plugin_logseq_logseq__logseq_*`. Every tool is read-only, but the [memory tools](#memory-read-your-memories-opt-in) that write, which are listed only when you turn them on. The skills refer to them by bare name, so either form works.
 
 ## Get: one thing you can name
 
@@ -39,6 +39,7 @@ Listed only when the config has a `memory` section ([configuration.md](configura
 | Tool | Purpose |
 |------|---------|
 | `memory_view` | `/memories` lists every memory with its path, page name, `type` and description; a memory's path returns its page as numbered lines (`view_range` picks some) and lists the memories under it; a path that only has memories under it lists them. Read to the end with a `cursor` |
+| `memory_create` | **Writes to the graph.** Makes a new memory page from `path` and `file_text` (`key:: value` lines, then `- ` blocks) and marks it `agent-memory:: true`. It never overwrites: a repeat changes nothing, and other content at the path is an error. The answer says `changed` and gives the path and page name |
 
 The line format, the limits and the errors are in [tool-behaviour.md](tool-behaviour.md).
 

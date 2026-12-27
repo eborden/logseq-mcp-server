@@ -1,6 +1,6 @@
 # logseq-mcp-server
 
-A read-only [MCP](https://modelcontextprotocol.io) server for [LogSeq](https://logseq.com) graphs. It gives an AI client 10 tools in four kinds: `get` (a page, a block, what is open now, the graph), `find` (blocks and pages by text, link, property or period), `explore` (a page's context, its link network and its timeline) and `check` (a gate on a `[[link]]` pass). It never writes to the graph.
+An [MCP](https://modelcontextprotocol.io) server for [LogSeq](https://logseq.com) graphs. It gives an AI client 10 tools in four kinds: `get` (a page, a block, what is open now, the graph), `find` (blocks and pages by text, link, property or period), `explore` (a page's context, its link network and its timeline) and `check` (a gate on a `[[link]]` pass). It is read-only unless you turn on its memory tools in the config file: without them it never writes to the graph.
 
 This package is the server itself: one native Rust binary, with no Python code and no runtime dependencies. It is the same binary, byte for byte, as the one on the project's [GitHub Releases](https://github.com/eborden/logseq-mcp-server/releases). The wheels are built and attested by the release workflow, attached to the release beside the binaries, and uploaded here from there once the release is public.
 

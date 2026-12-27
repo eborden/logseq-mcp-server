@@ -5,7 +5,7 @@
     "url": "https://github.com/eborden"
   },
   "metadata": {
-    "description": "Read-only LogSeq MCP server and skills for Claude Code"
+    "description": "LogSeq MCP server and skills for Claude Code. Read-only unless the memory tools are turned on"
   },
   "plugins": [
     {

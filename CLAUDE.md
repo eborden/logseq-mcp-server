@@ -30,7 +30,7 @@ Procedures live in repo skills (`.claude/skills/<name>/SKILL.md`). A skill may n
 | Skill | Use when | Stays in CLAUDE.md |
 |---|---|---|
 | `datalog-queries` | Writing or reviewing a query builder (`queries.rs`), or a query returns 0 rows or errors | The five Datalog rules |
-| `add-tool` | Adding a tool, or changing a tool's name, description or schema | Tools are read-only (BR-0002); contract changes need the maintainer's OK |
+| `add-tool` | Adding a tool, or changing a tool's name, description or schema | Only memory tools write (BR-0002); contract changes need the maintainer's OK |
 | `plan-in-issues` | Planning multi-part work, filing an issue or PR, setting blocked-by edges or board status | `--body-file`, never `--body` |
 | `work-the-queue` | Picking up Ready issues, briefing subagents, opening or reviewing a PR | The merge gate and Merge policy; briefs name the skill |
 | `verify-before-merge` | About to merge or approve a PR, or judging its test plan | CI green; `golden-change` on the maintainer's OK only; privacy grep |
@@ -132,7 +132,7 @@ These rules stay in force whether or not the skill loads:
 
 ## Overview
 
-This is an MCP (Model Context Protocol) server that provides Claude with 10 tools for querying LogSeq knowledge graphs. It is written in Rust (the crate at the repo root, see [`docs/architecture.md`](docs/architecture.md) for the file-by-file map) and uses LogSeq's HTTP API and DataScript query engine to enable efficient graph traversal and context building.
+This is an MCP (Model Context Protocol) server that provides Claude with 10 tools for querying LogSeq knowledge graphs, and opt-in memory tools that may write (ADR-0046). It is written in Rust (the crate at the repo root, see [`docs/architecture.md`](docs/architecture.md) for the file-by-file map) and uses LogSeq's HTTP API and DataScript query engine to enable efficient graph traversal and context building.
 
 The repo is Rust-only since #356 (the Go on #349, ADR-0025). A TypeScript server was the first implementation, and the Rust crate was held to its results byte for byte. Its last version is readable with `git show 35fa2dd3:<path>`, and comments in the crate that name a `src/*.ts` file mean it. Its recorded results, with the cases they belong to (`tests/data/parity/`), are the golden tests of the Rust server and the tool contract. Node is still here for the tooling around the crate: the guard tests, the integration suites and the scripts, all dev-only. The Rust binary is released as native binaries on GitHub Releases and started by a launcher script, `scripts/logseq-mcp-server.sh` (ADR-0035); `package.json` is private tooling and `publish.yml` is gone.
 
@@ -237,5 +237,5 @@ npx tsx scripts/logseq-instance.ts stop                         # then `git stat
 
 These two rules stay in force whether or not the skill loads:
 
-- **Every tool is read-only:** [BR-0002 (tools-read-only)](docs/business-rules/0002-tools-read-only.md). Give each tool `read_only_annotations("Title")`.
+- **Every tool is read-only, but the memory tools that write:** [BR-0002 (tools-read-only)](docs/business-rules/0002-tools-read-only.md). Give each read-only tool `read_only_annotations("Title")`.
 - **The tool contract needs the maintainer's OK.** A change to the recorded `tools/list` (`tests/data/parity/tool-list.json`) or to the golden results fails the `golden-files` job until the maintainer has OKed it and added the `golden-change` label (see "Verification before merge").

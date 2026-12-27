@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::errors::ToolError;
 use crate::meta::ambiguous_page_result;
 
-/// Hints shared by every tool: each only reads from one known local LogSeq (BR-0002).
+/// Hints of a tool that only reads from one known local LogSeq: every tool but the memory tools that write (BR-0002).
 pub fn read_only_annotations(title: &str) -> ToolAnnotations {
     ToolAnnotations::with_title(title).read_only(true).destructive(false).idempotent(true).open_world(false)
 }
