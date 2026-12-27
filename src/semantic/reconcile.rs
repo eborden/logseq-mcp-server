@@ -8,7 +8,8 @@
 //!    `:block/updated-at` is not a change signal and is never read. The HTTP API has no change feed.
 //!    **With the memory tools on** (ADR-0047 point 8) the listing pulls each page's properties too, at no call of its own, and the memory
 //!    pages ([`is_memory_page`]) are set apart: they are not counted, read or embedded, and what the index holds of them (built before
-//!    the tools were turned on, or a page adopted since) is removed first, before anything that needs the embedder. A page that stops
+//!    the tools were turned on, or a page adopted since) is removed first, before any page is embedded. A periodic pass asks the embedder
+//!    for the model's digest before it gets here, so while that can't be answered the rows stay; `query` leaves them out either way. A page that stops
 //!    being one, or a server with the tools off again, finds it as a page the index does not hold, and embeds it.
 //! 2. Reads what the index holds ([`IndexWriter::indexed_pages`]) and compares. A page is unchanged when the signal it
 //!    was indexed under is the one it has now. The signal includes a token of the page's name, so a rename is a change.
@@ -503,7 +504,7 @@ impl<E: Embedder + Send + Sync> Reconciler<E> {
         if listing.is_empty() && memories.is_empty() && !stored.is_empty() {
             return Err(Stop::EmptyListing);
         }
-        // Before anything that needs the embedder, so an index that holds memory pages loses them whatever else fails.
+        // Before any page is embedded, so an index that holds memory pages loses them though embedding then fails.
         self.remove_memory_pages(&memories, &listing, &mut stored, &mut report).await?;
 
         let listed: HashSet<&PageUuid> = listing.iter().map(|pending| &pending.page.uuid).collect();

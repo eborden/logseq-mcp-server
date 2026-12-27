@@ -432,7 +432,7 @@ async fn an_index_built_before_loses_the_memory_pages_on_the_next_pass_and_gets_
 }
 
 #[tokio::test]
-async fn memory_pages_leave_the_index_even_when_the_embedder_is_down() {
+async fn memory_pages_leave_the_index_even_when_no_text_can_be_embedded() {
     let world = World::standard().await;
     world.boot(false).await.expect("a pass");
     // an edit that needs the embedder, and a memory page LogSeq gave a new uuid: told by its name then
