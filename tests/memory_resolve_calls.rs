@@ -1,7 +1,6 @@
-//! With the memory tools on, nothing reaches a memory page the call does not name (ADR-0048, #930): "did you mean"
-//! suggestions, `logseq_check_links`, the namespace leaf of a short page name and `resolve_refs`. Against a mock LogSeq,
-//! through the server, with the calls each makes with the feature on and off. Every page and block here is made up
-//! (BR-0001).
+//! With the memory tools on, "did you mean" suggestions, `logseq_check_links`, the namespace leaf of a short page name
+//! and `resolve_refs` reach no memory page the call does not name (ADR-0048, #930). Against a mock LogSeq, through the
+//! server, with the calls each makes with the feature on and off. Every page and block here is made up (BR-0001).
 
 mod common;
 
@@ -40,9 +39,10 @@ const fn stub(id: i64, name: &'static str, alias: &'static [i64]) -> Page {
     Page { id, name, marked: false, alias, written: false }
 }
 
-/// `terse-prs` (10) is a memory with two aliases: `pr style` (20) is its alone, `house rules` (21) Alice's too. `atlas`
-/// is the leaf of a memory (13) and of a user's page (3), `quokka` of a memory alone (11), `scratch` of an unmarked page
-/// under the namespace (12). `notes/tone` (22) is a namespaced alias of `terse-prs` alone.
+/// `terse-prs` (10) is a memory with three aliases: `pr style` (20) and `notes/tone` (22), a namespaced one, are its
+/// alone, `house rules` (21) Alice's too. As LogSeq does, the stubs of a page's aliases link to each other. `atlas` is
+/// the leaf of a memory (13) and of a user's page (3), `quokka` of a memory alone (11), `scratch` of an unmarked page
+/// under the namespace (12), `lake` of a page with no file and no alias link (23).
 const PAGES: &[Page] = &[
     Page { alias: &[21], ..page(1, "Alice") },
     page(3, "projects/atlas"),
@@ -50,9 +50,10 @@ const PAGES: &[Page] = &[
     memory(11, "agent/memories/projects/quokka"),
     page(12, "agent/memories/scratch"),
     memory(13, "agent/memories/atlas"),
-    stub(20, "pr style", &[10]),
-    stub(21, "house rules", &[10, 1]),
-    stub(22, "notes/tone", &[10]),
+    stub(20, "pr style", &[10, 21, 22]),
+    stub(21, "house rules", &[10, 1, 20, 22]),
+    stub(22, "notes/tone", &[10, 20, 21]),
+    stub(23, "drafts/lake", &[]),
 ];
 
 const MEMORY_NAMES: [&str; 3] = ["agent/memories/terse-prs", "agent/memories/projects/quokka", "agent/memories/atlas"];
@@ -65,7 +66,8 @@ struct Block {
 }
 
 /// 101 is Alice's, with a ref into the memory block 102 and one to Alice's own 103; 104 embeds the memory page; 105 is
-/// a memory block with a ref into another memory's block 106; 107 refs its own memory's 102.
+/// a memory block with a ref into another memory's block 106; 107 refs its own memory's 102; 108 embeds the memory block
+/// 102, on a user's page that no other test reads the statuses of.
 fn blocks() -> Vec<Block> {
     let block = |id, page, content: String| Block { id, page, content };
     vec![
@@ -76,6 +78,7 @@ fn blocks() -> Vec<Block> {
         block(105, 11, format!("tally as (({})) says", uuid(106))),
         block(106, 13, "atlas is surveyed monthly".to_owned()),
         block(107, 10, format!("why: (({}))", uuid(102))),
+        block(108, 3, format!("{{{{embed (({}))}}}}", uuid(102))),
     ]
 }
 
@@ -223,6 +226,14 @@ fn answer(request: &Value) -> Value {
         }
         // a row is one cell
         return Value::Array(rows.into_iter().map(|row| json!([row[0]])).collect());
+    }
+    // a period: one journal day, with one block that refs the memory block 102 and Alice's 103
+    if query.contains(":in $ ?start ?end") {
+        return match query.starts_with("[:find (pull ?page") {
+            true => json!([[{"id": 40, "uuid": uuid(40), "name": "jan 1st, 2025", "original-name": "Jan 1st, 2025", "journal-day": 20250101}]]),
+            false => json!([[{"id": 109, "uuid": uuid(109), "content": format!("today (({})) and (({}))", uuid(102), uuid(103)),
+                              "page": {"id": 40}, "parent": {"id": 40}, "left": {"id": 40}}]]),
+        };
     }
     // the blocks of a page, as `explore_context` reads them
     if query.contains(":in $ ?page-name :where [?page :block/name ?page-name] [?block :block/page ?page]") {
@@ -414,6 +425,17 @@ async fn a_leaf_shared_with_a_users_page_finds_that_page_alone_at_no_extra_call(
 }
 
 #[tokio::test]
+async fn a_leaf_match_with_no_file_and_no_alias_link_asks_nothing_about_memories() {
+    // a page nobody wrote and no page declares, as a namespace's own page is: it can be no memory's name
+    let off = served(false, "logseq_get_page", json!({"page": "lake"})).await;
+    let on = served(true, "logseq_get_page", json!({"page": "lake"})).await;
+    assert_eq!(on.json()["originalName"], "drafts/lake");
+    assert_eq!(on.json()["resolvedFrom"]["matchedBy"], "namespace-leaf");
+    assert_eq!(memory_queries(&on), 0);
+    assert_eq!(on.calls, off.calls);
+}
+
+#[tokio::test]
 async fn an_unmarked_page_under_the_namespace_is_still_found_by_its_leaf() {
     let on = served(true, "logseq_get_page", json!({"page": "scratch"})).await;
     assert_eq!(on.json()["originalName"], "agent/memories/scratch");
@@ -550,7 +572,7 @@ async fn a_ref_into_a_memory_block_stays_as_written_and_shows_nothing_of_it() {
 }
 
 #[tokio::test]
-async fn an_embed_of_a_memory_page_or_block_shows_nothing_of_it() {
+async fn an_embed_of_a_memory_page_shows_nothing_of_it() {
     let on = served(true, "logseq_get_block", json!({"uuid": uuid(104), "resolve_refs": true})).await;
     let block = on.json();
     assert_eq!(block["resolvedContent"], "{{embed [[agent/memories/terse-prs]]}}");
@@ -558,6 +580,21 @@ async fn an_embed_of_a_memory_page_or_block_shows_nothing_of_it() {
     assert!(!on.texts[0].contains("keep summaries short"), "{}", on.texts[0]);
     let off = served(false, "logseq_get_block", json!({"uuid": uuid(104), "resolve_refs": true})).await;
     assert!(off.json()["resolvedContent"].as_str().unwrap().contains("keep summaries short"), "{:?}", off.texts);
+}
+
+#[tokio::test]
+async fn an_embed_of_a_memory_block_shows_nothing_of_it() {
+    let off = served(false, "logseq_get_block", json!({"uuid": uuid(108), "resolve_refs": true})).await;
+    assert_eq!(off.json()["resolvedContent"], "keep summaries short");
+
+    let on = served(true, "logseq_get_block", json!({"uuid": uuid(108), "resolve_refs": true})).await;
+    let block = on.json();
+    assert_eq!(block["resolvedContent"], format!("{{{{embed (({}))}}}}", uuid(102)));
+    assert_eq!(block["resolvedRefs"], json!([{"uuid": uuid(102), "embed": "block", "content": null, "page": null, "status": "memory"}]));
+    for hidden in ["keep summaries short", "terse-prs"] {
+        assert!(!on.texts[0].contains(hidden), "{}", on.texts[0]);
+    }
+    assert_eq!(on.calls, off.calls);
 }
 
 #[tokio::test]
@@ -646,4 +683,19 @@ async fn explore_timeline_follows_the_refs_of_the_page_it_names_and_no_other_mem
     assert_eq!(timeline("Alice").await, ["memory", "ok", "memory"]);
     assert_eq!(timeline("agent/memories/terse-prs").await, ["ok"]);
     assert_eq!(timeline("agent/memories/projects/quokka").await, ["memory"]);
+}
+
+#[tokio::test]
+async fn a_period_with_no_page_names_none_and_follows_no_ref_into_a_memory() {
+    let args = json!({"start_date": 20250101, "end_date": 20250101, "resolve_refs": true, "include_content": true});
+    let statuses_of = |body: &Value| {
+        let blocks: Vec<Value> = body["entries"].as_array().unwrap().iter().flat_map(|entry| entry["blocks"].as_array().unwrap().clone()).collect();
+        statuses(&blocks).into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let off = served(false, "logseq_explore_timeline", args.clone()).await;
+    assert_eq!(statuses_of(&off.json()), ["ok", "ok"]);
+    let on = served(true, "logseq_explore_timeline", args).await;
+    assert_eq!(statuses_of(&on.json()), ["memory", "ok"]);
+    assert!(!on.texts[0].contains("keep summaries short"), "{}", on.texts[0]);
+    assert_eq!(on.calls, off.calls);
 }
