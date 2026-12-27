@@ -55,5 +55,35 @@
       },
       "type": "object"
     }
+  },
+  {
+    "name": "logseq_memory_create",
+    "title": "Create a memory",
+    "annotations": {
+      "title": "Create a memory",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "description": "Create a new memory, one fact a page. file_text is key:: value lines (description; memory-type: user, feedback, project or reference), then - blocks. Never overwrites: a repeat changes nothing, other content there is an error. An unknown outcome is safe to repeat. Can't find: existing memories; list them with logseq_memory_view.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "path",
+        "file_text"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The new memory's path, such as /memories/terse-prs: names of lowercase letters, digits, - and _",
+          "type": "string"
+        },
+        "file_text": {
+          "description": "Properties, then - blocks, indented to nest. Task markers, macros, block refs and HTML only in code fences",
+          "type": "string"
+        }
+      }
+    }
   }
 ]

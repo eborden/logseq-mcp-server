@@ -29,7 +29,7 @@ pub const MAX_LINE_CHARS: usize = 2_000;
 pub const MAX_PROPERTIES: usize = 20;
 
 /// The property a memory carries. `create` writes it, so [`FileText::properties`] does not hold it.
-const MARKER_KEY: &str = "agent-memory";
+pub(super) const MARKER_KEY: &str = "agent-memory";
 
 /// The blanks of a line, which are also all the white space a content may hold besides its newlines.
 const BLANKS: [char; 2] = [' ', '\t'];

@@ -1,18 +1,24 @@
 //! What the memory tools are built on (#905, ADR-0046, ADR-0047): the path a memory is named by, the namespace
-//! it maps into, what makes a page a memory, and how its text reads as lines. Pure: nothing here calls LogSeq.
+//! it maps into, what makes a page a memory, how its text reads as lines, and the writes. Only `create.rs` and
+//! `write.rs` call LogSeq, and only `write.rs` writes to it; the rest is pure.
 
 use serde_json::Value;
 
 use crate::config::{ConfigError, NOT_A_STRING, invalid};
 use crate::wire::{Properties, PropertyValue};
 
-// A module of its own, so nothing else here (the write code to come included) can reach the private fields of
+// A module of its own, so nothing else here (the write code included) can reach the private fields of
 // `MemoryPath` and `Namespace` and build one without parsing (ADR-0046 point 4).
 mod path;
+pub mod create;
 pub mod file_text;
 pub mod lines;
+// Private: the write functions and the proofs they take are for this module alone, and the lock is the one thing the
+// server holds of it.
+mod write;
 
 pub use path::{DEFAULT_NAMESPACE, MAX_NAMESPACE_CHARS, MAX_PATH_CHARS, MAX_SEGMENTS, MemoryPath, Namespace};
+pub use write::WriteLock;
 
 /// The marker property, as Datalog and the Editor API spell its key.
 const MARKER_KEYS: [&str; 2] = ["agent-memory", "agentMemory"];
