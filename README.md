@@ -95,7 +95,7 @@ The server also offers five prompts and two resources; see [docs/tools.md](docs/
 
 ## Privacy and read-only
 
-- By default the server only reads: no tool edits, creates or deletes anything in your graph. The exception is opt-in: with a `memory` section in the config, `logseq_memory_create` writes new memory pages under the memory namespace (`agent/memories` by default), and never overwrites, renames or deletes a page (BR-0002, [memory tools](docs/configuration.md#memory-tools-opt-in)). LogSeq also creates an empty page for each link, tag, property name and namespace parent a memory mentions.
+- By default the server only reads: no tool edits, creates or deletes anything in your graph. The exception is opt-in: with a `memory` section in the config, `logseq_memory_create` writes new memory pages under the memory namespace (`agent/memories` by default) and `logseq_memory_str_replace` edits text in a memory; neither touches the text of another page, renames or deletes (BR-0002, [memory tools](docs/configuration.md#memory-tools-opt-in)). LogSeq also creates an empty page for each link, tag, property name and namespace parent a memory mentions.
 - It talks to LogSeq at `apiUrl` (`http://127.0.0.1:12315` by default) and logs to stderr only, never graph content. It makes no other network calls unless you turn on [semantic search](docs/configuration.md#semantic-search-opt-in-used-by-find_blocks-query), which sends your text to an embedding endpoint on your own machine and keeps an index next to the config file.
 - Your token stays in `~/.logseq-mcp/config.json`. Error messages never echo it.
 - What a client does with the results (for example, sending them to a model) is up to that client.

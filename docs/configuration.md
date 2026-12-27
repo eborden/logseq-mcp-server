@@ -107,7 +107,7 @@ A LogSeq that is down is still an error, as for every tool. The embedder and the
 
 ## Memory tools (opt-in)
 
-A `memory` section turns on the tools that keep the model's memories as LogSeq pages ([ADR-0046](adr/0046-write-only-through-memory-tools.md), [ADR-0047](adr/0047-memory-tool-kind.md)). Today those are `logseq_memory_view`, which only reads, and `logseq_memory_create`, which writes a new memory page under the namespace and never overwrites one ([tools.md](tools.md#memory-read-your-memories-opt-in)). The tools that change or remove a memory arrive in later releases. Without the section no memory tool is listed or callable, and the server writes nothing to the graph. With it, the other tools also stop searching and guessing at memory pages, and the semantic index does not embed them ([tools.md](tools.md#memory-read-your-memories-opt-in)).
+A `memory` section turns on the tools that keep the model's memories as LogSeq pages ([ADR-0046](adr/0046-write-only-through-memory-tools.md), [ADR-0047](adr/0047-memory-tool-kind.md)). Today those are `logseq_memory_view`, which only reads, `logseq_memory_create`, which writes a new memory page under the namespace and never overwrites one, and `logseq_memory_str_replace`, which edits the text of one block of a memory ([tools.md](tools.md#memory-read-your-memories-opt-in)). The tools that add to, delete or rename a memory arrive in later releases. Without the section no memory tool is listed or callable, and the server writes nothing to the graph. With it, the other tools also stop searching and guessing at memory pages, and the semantic index does not embed them ([tools.md](tools.md#memory-read-your-memories-opt-in)).
 
 ```json
 {

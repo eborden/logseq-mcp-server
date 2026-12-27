@@ -48,7 +48,7 @@ How to tell which pages changed since the last run, in a bounded number of calls
 
 ## Writing (probed in #906, for the memory tools of #905)
 
-What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.0.0 app bundle. With the memory tools off, which is the default, the server calls none of them. With them on, `logseq_memory_create` calls `createPage`, `appendBlockInPage`, `updateBlock` and `insertBatchBlock`, from `src/memory/write.rs` alone. Each bullet says how it is known. **Probe** means `PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts` re-runs it: it writes only to this worktree's instance copy of the fixture (`scripts/lib/write-target.ts` refuses any other graph, and any page the run did not make), and removes what it made. **Hand check** means it was tried once on that copy and the probe does not repeat it. Nothing here was tried across a restart or a re-index of LogSeq. "Re-read" means LogSeq parsed the page's file again after an edit from outside.
+What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.0.0 app bundle. With the memory tools off, which is the default, the server calls none of them. With them on, `logseq_memory_create` calls `createPage`, `appendBlockInPage`, `updateBlock` and `insertBatchBlock`, and `logseq_memory_str_replace` calls `updateBlock`, from `src/memory/write.rs` alone. Each bullet says how it is known. **Probe** means `PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts` re-runs it: it writes only to this worktree's instance copy of the fixture (`scripts/lib/write-target.ts` refuses any other graph, and any page the run did not make), and removes what it made. **Hand check** means it was tried once on that copy and the probe does not repeat it. Nothing here was tried across a restart or a re-index of LogSeq. "Re-read" means LogSeq parsed the page's file again after an edit from outside.
 
 ### What breaks or limits the #905 design
 
@@ -132,6 +132,7 @@ What the block parser (mldoc) did with content written through `insertBatchBlock
 - [ ] It keeps the block uuid, at once and after a re-read (probe).
 - [ ] It replaces the whole content: a property line that is not in the new text is **gone**. The `properties` option adds lines to the new text only (probe). Send back the property lines you want to keep.
 - [ ] A second identical call, and a uuid no block has, answer `null` and change no block (probe).
+- [ ] Empty content is stored: the block stays, written as a bare `-`. Trailing blanks of lines, tabs, a fenced `id::` line and a `:LOGBOOK:` drawer come back as sent, at once and after a re-read; a re-read may add newlines at the end of the first block (hand check, #920).
 - [ ] A block another block refers to gets an `id::` line in the file. A block that already has a property got none, neither within 3 s of the reference nor after a later `updateBlock` (probe).
 - [ ] A re-read after an outside edit kept the uuid of all three: a referred block with an `id::` line, a referred block with a property and no line, and an unreferenced block (probe).
 - [ ] Background, not tried here: LogSeq relies on the `id::` line to keep a uuid across a re-index. If it does, a `((uuid))` to a block that has a property would not survive one.
