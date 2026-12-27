@@ -16,7 +16,7 @@
 //!
 //! With the memory tools on, blocks on memory pages are left out (ADR-0047 point 8), before the list is counted or
 //! cut. That is 1 more call (`crate::memory_scope`) however many searches the list takes, made only when one found
-//! blocks (or before a `query` is ranked by meaning, `semantic.rs`), and never when `page` is given: its blocks are all
+//! blocks (or for any `query` ranked by meaning, `semantic.rs`), and never when `page` is given: its blocks are all
 //! on the page the call names, which is read.
 //!
 //! The whole match list is read in that one query and cut here into pages (ADR-0038). A page holds at most `limit`

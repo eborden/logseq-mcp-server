@@ -26,8 +26,8 @@
 //!
 //! **Calls.** The literal search's one query is the filtered list when there are filters, or the lookup of the ranked hits when there are none;
 //! nothing else is asked of LogSeq (the index's place and graph were published by the reconciler). `include_context` adds its one page lookup
-//! as before. With the memory tools on and no `page`, one query asks which pages are memories: the one a literal search makes, or with no
-//! other filter a query of its own before the ranking.
+//! as before. With the memory tools on and no `page`, one query asks which pages are memories, whatever the filters matched: the one the
+//! filtered list's search makes, or else one of its own before the ranking.
 
 use std::collections::HashMap;
 
@@ -95,9 +95,9 @@ pub(super) async fn rank(
     let candidate_count = candidates.as_ref().map(Vec::len);
     let nothing_to_rank = candidate_uuids.as_ref().is_some_and(Vec::is_empty);
 
-    // Memory pages are left out in the index, before the nearest are cut, since it may hold them still (ADR-0047 point 8). Not on a
-    // `page` the call names, which is read
-    let memories = if filters.scope.page.is_none() && !nothing_to_rank { left_out.found(client).await? } else { None };
+    // Memory pages are left out in the index, before the nearest are cut, since it may hold them still (ADR-0047 point 8). Also when the
+    // filters leave nothing to rank: the counts in `meta.ranking.index` leave them out too. Not on a `page` the call names, which is read
+    let memories = if filters.scope.page.is_none() { left_out.found(client).await? } else { None };
     let ready = match memories {
         Some(memories) => match ready.leaving_out(memories.indexed.clone()).await {
             Ok(ready) => ready,
@@ -144,7 +144,7 @@ pub(super) async fn rank(
     if candidate_count.is_some_and(|count| count > 0) && blocks.is_empty() {
         let mut warning = Fallback::new(Cause::NoRankableBlocks(candidate_count.unwrap_or(0)), ready.status.clone()).warning();
         if left_out.is_on() && filters.scope.page.is_some() {
-            warning.message.push_str(" The index holds no memory page, so `query` on one is always searched literally.");
+            warning.message.push_str(" If this is a memory page, the index never holds it, so `query` on it is always searched literally.");
         }
         return Ok(Outcome::Literal(warning));
     }
