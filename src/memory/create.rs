@@ -314,7 +314,7 @@ fn plain_name(name: &str) -> Option<PageName> {
 /// The `[[links]]` and `#tags` of a value.
 fn named_in(value: &str, names: &mut Vec<PageName>) -> Option<()> {
     // a markdown link to a file can be a page reference too
-    if value.contains("](") && !value.contains("](http://") && !value.contains("](https://") {
+    if value.split("](").skip(1).any(|target| !target.starts_with("http://") && !target.starts_with("https://")) {
         return None;
     }
     let mut rest = value;
@@ -389,7 +389,7 @@ mod tests {
     fn what_can_t_be_told_is_none() {
         for value in [
             "[[a [[b]] c]]", "[[a", "a]]", "[[a][label]]", "[[ a]]", "[[a ]]", "[[#a]]", "[[a/]]", "[[]]", "#a（b）", "#a,b", "#a#b",
-            "#👩", "[file](../pages/x.md)",
+            "#👩", "[file](../pages/x.md)", "[a](http://example.com) [b](../pages/x.md)", "[a](../pages/x.md) [b](https://example.com)",
         ] {
             assert_eq!(named(&[("description", value)], &[]), None, "{value}");
         }
