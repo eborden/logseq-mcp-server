@@ -262,9 +262,11 @@ describe('the write probes', () => {
     for (const method of Object.keys(GATED_METHODS)) expect(reads, `${method} writes`).not.toContain(`'${method}'`);
   });
 
-  it('are the only code in the repo’s tooling that names a LogSeq write method', () => {
-    const writes = Object.keys(GATED_METHODS).map(method => method.replaceAll('.', '\\.'));
-    const named = new RegExp(`['"\`](${writes.join('|')})['"\`]`);
+  const writes = Object.keys(GATED_METHODS).map(method => method.replaceAll('.', '\\.'));
+  const named = new RegExp(`['"\`](${writes.join('|')})['"\`]`);
+  const writeSuites = ['tests/integration/memory-create.test.ts'];
+
+  it('are the only code in the repo’s tooling that names a LogSeq write method, the gated write suites aside', () => {
     const theProbe = ['scripts/lib/probe-write.ts', 'scripts/lib/write-target.ts'];
     const tooling = ['scripts', 'tests/integration'].flatMap(dir =>
       readdirSync(join(repoRoot, dir), { recursive: true, encoding: 'utf-8' })
@@ -275,8 +277,20 @@ describe('the write probes', () => {
     expect(tooling).toEqual(
       expect.arrayContaining([...theProbe, 'scripts/probe-constraints.ts', 'tests/integration/helpers/fixture-graph.ts'])
     );
-    for (const path of tooling.filter(path => !theProbe.includes(path))) {
+    for (const path of tooling.filter(path => !theProbe.includes(path) && !writeSuites.includes(path))) {
       expect(code(path), path).not.toMatch(named);
+    }
+  });
+
+  // The suites of the memory tools that write (#919) set up and remove their own pages
+  it('name a write method in a write suite only where it is handed to the gated writer', () => {
+    for (const path of writeSuites) {
+      // and it runs after the suites that count the graph's pages
+      expect(code('vitest.integration.config.ts'), path).toContain(`'${path}'`);
+      const suite = code(path);
+      expect(suite, path).toMatch(/await openWriteGate\(/);
+      const rest = suite.replace(new RegExp(`writer\\.call(<[^()]*>)?\\(\\s*['"\`](${writes.join('|')})['"\`]`, 'g'), '');
+      expect(rest, path).not.toMatch(named);
     }
   });
 });
