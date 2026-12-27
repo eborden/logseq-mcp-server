@@ -450,6 +450,30 @@ async fn memory_pages_leave_the_index_even_when_the_embedder_is_down() {
     assert_eq!(world.held(), ORDINARY);
 }
 
+/// The page the index knows by a memory's name is another page now: it moved away, and a new memory took its old name. Its
+/// rows are its own, and stay until it is written again.
+#[tokio::test]
+async fn a_page_moved_off_a_name_that_a_new_memory_takes_keeps_its_rows() {
+    let world = World::standard().await;
+    world.boot(true).await.expect("a pass");
+    {
+        let mut graph = world.graph.lock().unwrap();
+        let moved = graph.page_mut(SCRATCH);
+        moved.title = "notes/scratch".to_owned();
+        moved.file_time = Some("2025-02-01T00:00:00.000Z".to_owned());
+        graph.add(20, "agent/memories/scratch", true, &[paragraph("taken")]);
+    }
+    world.embedder.down.store(true, Ordering::SeqCst);
+    let mut setup = world.setup(true);
+    setup.settings.max_consecutive_failures = 1;
+    boot::run_with(Arc::clone(&world.embedder), &setup, &world.status).await;
+    assert_eq!(world.held(), ORDINARY, "still there under the name it was written with");
+
+    world.embedder.down.store(false, Ordering::SeqCst);
+    world.boot(true).await.expect("a pass");
+    assert_eq!(world.held(), ["agent/memories", "alice", "notes/quokka", "notes/scratch", "project atlas"]);
+}
+
 #[tokio::test]
 async fn a_page_adopted_as_a_memory_leaves_the_index_and_a_released_one_comes_back() {
     let world = World::standard().await;
@@ -569,6 +593,22 @@ async fn a_filtered_query_holds_no_memory_block_at_the_calls_of_a_literal_search
     let queries = world.queries_from(from);
     assert_eq!(queries.len(), 2, "{queries:?}");
     assert!(queries[1].contains("starts-with?"), "the search first, as a literal one does: {queries:?}");
+}
+
+/// Each way the index may still know a memory page is enough on its own: by name after LogSeq gave it a new uuid, by uuid
+/// after it was renamed. The dropped blocks would hide a miss, so the counts are what is read.
+#[tokio::test]
+async fn a_memory_page_is_left_out_of_a_lagging_index_by_its_name_alone_or_by_its_uuid_alone() {
+    let new_uuid: fn(&mut Page) = |page| page.uuid_number = 9_000;
+    let renamed: fn(&mut Page) = |page| page.title = "agent/memories/renamed".to_owned();
+    for (by, change) in [("name", new_uuid), ("uuid", renamed)] {
+        let world = lagging().await;
+        change(world.graph.lock().unwrap().page_mut(TERSE));
+        let (results, meta) = world.find(true, json!({"query": "quokka"})).await.unwrap();
+        assert_eq!(uuids(&results), sorted(world.blocks_of(&ORDINARY_PAGES)), "by {by}");
+        assert_eq!((&meta["ranking"]["index"]["chunks"], &meta["ranking"]["index"]["pagesIndexed"]), (&json!(5), &json!(5)), "by {by}");
+        assert_eq!(meta["ranking"]["keywordChunks"], 5, "by {by}");
+    }
 }
 
 /// An unmarked page under the namespace with no uuid, as a link written by `updateBlock` leaves one: no memory, and no error.
