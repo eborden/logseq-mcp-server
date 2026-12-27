@@ -46,7 +46,7 @@ This amends point 8 of ADR-0047. Two of its sentences no longer hold: "the `get`
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-26
 
