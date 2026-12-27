@@ -18,7 +18,7 @@ pub const NAME: &str = "logseq_memory_create";
 
 const DESCRIPTION: &str = "Create a new memory, one fact a page. file_text is key:: value lines (description; memory-type: user, \
 feedback, project or reference), then - blocks. Never overwrites: a repeat changes nothing, other content there is an \
-error. An unknown outcome is safe to repeat. Can't find: existing memories; list them with logseq_memory_view.";
+error. After an unknown outcome, view before repeating. Can't find: existing memories; list them with logseq_memory_view.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {

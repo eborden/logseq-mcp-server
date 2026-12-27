@@ -66,7 +66,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Create a new memory, one fact a page. file_text is key:: value lines (description; memory-type: user, feedback, project or reference), then - blocks. Never overwrites: a repeat changes nothing, other content there is an error. An unknown outcome is safe to repeat. Can't find: existing memories; list them with logseq_memory_view.",
+    "description": "Create a new memory, one fact a page. file_text is key:: value lines (description; memory-type: user, feedback, project or reference), then - blocks. Never overwrites: a repeat changes nothing, other content there is an error. After an unknown outcome, view before repeating. Can't find: existing memories; list them with logseq_memory_view.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "required": [
