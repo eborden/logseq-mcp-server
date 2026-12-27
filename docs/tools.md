@@ -45,6 +45,8 @@ The line format, the limits and the errors are in [tool-behaviour.md](tool-behav
 
 With a `memory` section, the `find` and `explore` tools leave memory pages and their blocks out, so the model's own notes are not taken for yours ([ADR-0047](adr/0047-memory-tool-kind.md), point 8). This narrows what they search: lists, paths and totals count what is left, and no warning says it. A page the call itself names is still read: a memory page listed in `find_pages` `names`, given as `find_blocks` `page`, or as `page` (or `to`) of an `explore` tool. A memory page given as `links_to` names only the link's target, so memory blocks that link to it stay out. A walk or a path does not go through a memory page. `find_blocks` `query` leaves them out too, ranked by meaning or not, and the [semantic index](configuration.md#semantic-search-opt-in-used-by-find_blocks-query) does not embed them. Since the index holds none, a `query` with `page` naming a memory page is searched literally and says so (`semantic_unavailable`).
 
+No other path reaches a memory page the call does not name ([ADR-0048](adr/0048-memory-pages-only-by-name.md)). A short page name never resolves to one by its namespace leaf, and the closest names of a miss hold none. `check_links` reaches one by its full name alone. `resolve_refs` leaves a ref or embed into one as written, with status `memory`, unless the call names that page. A memory page is still read by its full name or an alias, and `get_block` still reads a memory block by its uuid.
+
 ## Long results
 
 A result that is cut says so in `warnings` and sets `hasMore`. Where a call can read on, the result carries a `nextCursor`; pass it back as `cursor`, alone, to get the next part. A cursor only moves forward.
