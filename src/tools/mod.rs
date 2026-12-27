@@ -13,7 +13,7 @@ use rmcp::model::{CallToolResult, JsonObject, Tool};
 use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::errors::ToolError;
-use crate::memory::{MemoryConfig, Namespace};
+use crate::memory::{MemoryConfig, Namespace, WriteLock};
 use crate::semantic::search::SemanticSearch;
 use crate::snapshots::Snapshots;
 use check_links::FileTextReader;
@@ -28,6 +28,7 @@ pub mod get_block;
 pub mod get_current;
 pub mod get_graph;
 pub mod get_page;
+pub mod memory_create;
 pub mod memory_view;
 
 /// What a memory tool is called with.
@@ -35,6 +36,8 @@ struct MemoryCall<'a> {
     client: &'a LogseqClient,
     namespace: &'a Namespace,
     snapshots: &'a Snapshots,
+    /// The server's one memory write at a time
+    writes: &'a WriteLock,
     arguments: Option<JsonObject>,
 }
 
@@ -47,11 +50,18 @@ struct MemoryTool {
 }
 
 /// The memory tools: a new one is one entry here.
-const MEMORY_TOOLS: &[MemoryTool] = &[MemoryTool {
-    name: memory_view::NAME,
-    definition: memory_view::definition,
-    call: |call| Box::pin(memory_view::call(call.client, call.namespace, call.snapshots, call.arguments)),
-}];
+const MEMORY_TOOLS: &[MemoryTool] = &[
+    MemoryTool {
+        name: memory_view::NAME,
+        definition: memory_view::definition,
+        call: |call| Box::pin(memory_view::call(call.client, call.namespace, call.snapshots, call.arguments)),
+    },
+    MemoryTool {
+        name: memory_create::NAME,
+        definition: memory_create::definition,
+        call: |call| Box::pin(memory_create::call(call.client, call.writes, call.namespace, call.arguments)),
+    },
+];
 
 /// The memory tools, as `tools/list` shows them after the others when the config turns them on.
 pub fn memory_list() -> Vec<Tool> {
@@ -85,6 +95,7 @@ pub async fn call(
     files: &FileTextReader,
     semantic: Option<&SemanticSearch>,
     memory: Option<&MemoryConfig>,
+    writes: &WriteLock,
     arguments: Option<JsonObject>,
 ) -> Option<Result<CallToolResult, ToolError>> {
     match name {
@@ -104,7 +115,7 @@ pub async fn call(
         _ => {
             let namespace = &memory?.namespace;
             let tool = MEMORY_TOOLS.iter().find(|tool| tool.name == name)?;
-            Some((tool.call)(MemoryCall { client, namespace, snapshots, arguments }).await)
+            Some((tool.call)(MemoryCall { client, namespace, snapshots, writes, arguments }).await)
         }
     }
 }

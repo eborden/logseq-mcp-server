@@ -17,7 +17,7 @@ use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::env::FileDirs;
 use crate::instructions::SERVER_INSTRUCTIONS;
-use crate::memory::MemoryConfig;
+use crate::memory::{MemoryConfig, WriteLock};
 use crate::prompts;
 use crate::resources;
 use crate::semantic::search::SemanticSearch;
@@ -69,6 +69,8 @@ pub struct LogseqServer {
     semantic: Option<Arc<SemanticSearch>>,
     /// The memory tools (ADR-0047), when the config has a `memory` section. `None` lists none and refuses their names.
     memory: Option<MemoryConfig>,
+    /// One memory write at a time (ADR-0046 point 6): one owner, shared by every clone of the server
+    writes: Arc<WriteLock>,
 }
 
 impl LogseqServer {
@@ -77,7 +79,7 @@ impl LogseqServer {
         // server must not hand out a key a client still holds
         let started = Clock::System.now_ms().max(0) as u64;
         let files = FileTextReader::new(Vec::new(), client.timeout());
-        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files, semantic: None, memory: None }
+        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files, semantic: None, memory: None, writes: Arc::default() }
     }
 
     /// The same server reading files from the directories `LOGSEQ_MCP_FILE_DIRS` names, besides the temp and graph
@@ -120,7 +122,7 @@ impl LogseqServer {
     }
 
     async fn dispatch(&self, request: CallToolRequestParams) -> CallToolResult {
-        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, &self.files, self.semantic.as_deref(), self.memory.as_ref(), request.arguments).await {
+        match tools::call(request.name.as_ref(), &self.client, self.tips_enabled, self.clock, &self.snapshots, &self.files, self.semantic.as_deref(), self.memory.as_ref(), &self.writes, request.arguments).await {
             Some(outcome) => into_result(outcome),
             None => error_result(&format!("Unknown tool: {}", request.name)),
         }
