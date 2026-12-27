@@ -266,6 +266,9 @@ pub struct Finding<'a> {
 /// it would split the block ([`Reason::Cut`]). The parser refuses any of it. An edit compares these before and after,
 /// so it refuses only what it adds. A property line is one of them: the first block of a page holds the page's
 /// properties there.
+///
+/// After the first line that has a finding, no fence is taken to protect its lines, so that a fence added after markup
+/// a block already holds cannot hide a split.
 pub fn findings(content: &str) -> Vec<Finding<'_>> {
     let mut found = Vec::new();
     if content.trim_matches(PADDING) != content {
@@ -273,7 +276,8 @@ pub fn findings(content: &str) -> Vec<Finding<'_>> {
     }
     // the open fence: its run, its line and where that line starts
     let mut fence: Option<(&str, usize, usize)> = None;
-    let mut listed = false;
+    // a later fence protects nothing: after a list item LogSeq does not read one, and after a finding it may not
+    let mut spoiled = false;
     let mut at = 0;
     for (index, line) in content.split('\n').enumerate() {
         let open = fence.map(|(run, ..)| run);
@@ -281,8 +285,11 @@ pub fn findings(content: &str) -> Vec<Finding<'_>> {
         let reason = if line.chars().any(unusual) {
             Some(Reason::Character)
         } else {
-            judge(line, index == 0, &mut now, &mut listed)
+            judge(line, index == 0, &mut now, &mut spoiled)
         };
+        if reason.is_some() {
+            (now, spoiled) = (None, true);
+        }
         found.extend(reason.map(|reason| Finding { line: index + 1, reason, text: line }));
         if now != open {
             fence = now.map(|run| (run, index + 1, at));
@@ -295,8 +302,9 @@ pub fn findings(content: &str) -> Vec<Finding<'_>> {
     found
 }
 
-/// Why one line of a block is refused, `fence` and `listed` being what the lines before it leave open.
-fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, listed: &mut bool) -> Option<Reason> {
+/// Why one line of a block is refused, `fence` being the one the lines before it leave open and `spoiled` whether they
+/// leave a later fence protecting nothing.
+fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, spoiled: &mut bool) -> Option<Reason> {
     let rest = line.trim_start_matches(BLANKS);
     if let Some(run) = *fence {
         // LogSeq closes a fence at any fence line, so another than its own would not keep it whole
@@ -314,8 +322,7 @@ fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, listed: &m
     }
     if let Some(run) = fence_run(rest) {
         let language = rest[run.len()..].trim_matches(BLANKS);
-        // after a list item LogSeq does not read a fence as one
-        if *listed || !language.chars().all(|c| c.is_ascii_alphanumeric() || "+-_.#".contains(c)) {
+        if *spoiled || !language.chars().all(|c| c.is_ascii_alphanumeric() || "+-_.#".contains(c)) {
             return Some(Reason::Fence);
         }
         *fence = Some(run);
@@ -326,7 +333,7 @@ fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, listed: &m
         Some(title) => title,
         None => match list_item(rest) {
             Some(item) => {
-                *listed = true;
+                *spoiled = true;
                 item
             }
             None => rest,
@@ -1088,6 +1095,24 @@ mod tests {
         assert!(accepted > 1_000, "{accepted}");
     }
 
+    /// An edit refuses what it adds to a block's findings. A block edited in LogSeq may hold markup already, and a fence
+    /// added after it protects nothing: each of these split on the fixture instance (PR #931).
+    #[test]
+    fn a_fence_added_after_markup_a_block_holds_shows_as_new_findings() {
+        for (before, after) in [
+            ("> q", "> q\n```\n- y\n```"),
+            ("<div>", "<div>\n```\n</div>\n- y\n```"),
+            ("$$", "$$\n```\n$$\n- y\n```"),
+            // a character that is not stored counts too, inside a fence as before one
+            ("a\u{a0}b", "a\u{a0}b\n```\n- y\n```"),
+            ("```\n\u{a0}", "```\n\u{a0}\n- y\n```"),
+        ] {
+            let had = findings(before);
+            let added = findings(after).into_iter().filter(|new| !had.iter().any(|old| old.text == new.text));
+            assert!(added.map(|finding| finding.reason).any(|reason| reason == Reason::Cut), "{after:?}");
+        }
+    }
+
     #[test]
     fn the_size_caps_are_exact() {
         let line = "a".repeat(MAX_LINE_CHARS);
@@ -1159,11 +1184,10 @@ mod tests {
         let found = |content| findings(content).iter().map(|f| (f.line, f.reason, f.text.to_owned())).collect::<Vec<_>>();
         let want = |found: &[(usize, Reason, &str)]| found.iter().map(|(l, r, t)| (*l, *r, (*t).to_owned())).collect::<Vec<_>>();
         assert_eq!(
-            found("TODO x\nkey:: v\n```\n{{fenced}}\n```\nb {{c}}\n- d\n  ## e"),
+            found("a\n```\n{{fenced}}\n```\nb {{c}}\nkey:: v\n- d\n  ## e"),
             want(&[
-                (1, Reason::TaskMarker, "TODO x"),
-                (2, Reason::PropertyLine, "key:: v"),
-                (6, Reason::Macro, "b {{c}}"),
+                (5, Reason::Macro, "b {{c}}"),
+                (6, Reason::PropertyLine, "key:: v"),
                 (7, Reason::Cut, "- d"),
                 (8, Reason::Cut, "  ## e"),
             ])
