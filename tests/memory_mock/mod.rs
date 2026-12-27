@@ -300,6 +300,13 @@ pub fn graph() -> Shared {
     Arc::new(Mutex::new(Graph { next: 0, ..Graph::default() }))
 }
 
+/// A graph as `change` leaves an empty one.
+pub fn with_page(change: impl FnOnce(&mut Graph)) -> Shared {
+    let shared = graph();
+    change(&mut shared.lock().unwrap());
+    shared
+}
+
 pub async fn logseq(graph: &Shared) -> MockLogseq {
     let graph = Arc::clone(graph);
     mock_logseq_replying(move |request| answer(&mut graph.lock().unwrap(), request)).await

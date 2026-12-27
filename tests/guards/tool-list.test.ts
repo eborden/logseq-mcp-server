@@ -163,7 +163,7 @@ describe('tools/list guardrails', () => {
 
   describe('the memory tools (ADR-0047)', () => {
     it('lists the memory tools, once each, and none of them in the other list', () => {
-      expect(memoryTools.map(t => t.name)).toEqual(['logseq_memory_view', 'logseq_memory_create']);
+      expect(memoryTools.map(t => t.name)).toEqual(['logseq_memory_view', 'logseq_memory_create', 'logseq_memory_str_replace']);
       for (const tool of memoryTools) expect(tools.map(t => t.name)).not.toContain(tool.name);
     });
 

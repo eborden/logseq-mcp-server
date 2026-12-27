@@ -58,7 +58,7 @@ const MIN_EXAMPLES_PER_TOOL = 2;
  * Tools the tool reference has no heading (and so no examples) for yet. The memory tools are off unless a config turns
  * them on (ADR-0047), and the skill describes their kind in #924, which deletes the entry.
  */
-const MISSING_SECTION_ALLOWANCES: readonly string[] = ['logseq_memory_view', 'logseq_memory_create'];
+const MISSING_SECTION_ALLOWANCES: readonly string[] = ['logseq_memory_view', 'logseq_memory_create', 'logseq_memory_str_replace'];
 
 describe('the skills name only real tools (#486)', () => {
   const tools = [TOOL_LIST_FILE, MEMORY_TOOL_LIST_FILE].flatMap(file => JSON.parse(readFileSync(file, 'utf-8')) as RecordedTool[]);

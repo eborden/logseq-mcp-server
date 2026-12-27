@@ -36,7 +36,7 @@ pub(super) const MARKER_KEY: &str = "agent-memory";
 const BLANKS: [char; 2] = [' ', '\t'];
 
 /// What is trimmed from the ends of a block's content.
-const PADDING: [char; 3] = [' ', '\t', '\n'];
+pub(super) const PADDING: [char; 3] = [' ', '\t', '\n'];
 
 /// The property keys LogSeq uses itself, from its source (logseq/og 1.0.0, the same file as logseq/logseq 0.10.15):
 /// `hidden-built-in-properties`, `editable-built-in-properties`, `editable-linkable-built-in-properties` and
@@ -64,7 +64,7 @@ pub const BUILT_IN_KEYS: [&str; 57] = [
 ];
 
 /// The words that make a block a task when it starts with one.
-const TASK_MARKERS: [&str; 11] =
+pub(super) const TASK_MARKERS: [&str; 11] =
     ["TODO", "DOING", "DONE", "NOW", "LATER", "WAITING", "WAIT", "CANCELED", "CANCELLED", "STARTED", "IN-PROGRESS"];
 
 /// What LogSeq reads as more than text wherever it sits in a line.
@@ -82,7 +82,7 @@ const MARKUP: [(&str, Reason); 10] = [
 ];
 
 /// Why a text was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reason {
     TooManyChars,
     TooManyBlocks,
@@ -278,6 +278,34 @@ pub struct Finding<'a> {
 /// a block already holds cannot hide a split. A line LogSeq takes out of a fence ([`Reason::DroppedFromFence`]) is not
 /// such a line: the fence stands without it.
 pub fn findings(content: &str) -> Vec<Finding<'_>> {
+    walk(content).0
+}
+
+/// Which lines of `content` are a code block: those of a fence [`findings`] trusts and sees closed, its own lines
+/// included. What they hold is only text.
+pub(super) fn code_lines(content: &str) -> Vec<bool> {
+    walk(content).1
+}
+
+/// Whether LogSeq would make more than one block of `content`: a later line it splits off, outside a closed fence.
+/// Lines that hold an unusual character are judged as any other, which [`findings`] does not do for them.
+pub(super) fn splits(content: &str) -> bool {
+    let cuts = |line: &str| {
+        let rest = line.trim_start_matches(BLANKS);
+        bullet(rest).is_some() || hashed(rest)
+    };
+    let plain: String = content.chars().map(|c| if unusual(c) { 'x' } else { c }).collect();
+    [content, &plain].into_iter().any(|text| {
+        findings(text).iter().any(|finding| match finding.reason {
+            Reason::Cut => true,
+            Reason::UnclosedFence => finding.text.split('\n').skip(1).any(cuts),
+            _ => false,
+        })
+    })
+}
+
+fn walk(content: &str) -> (Vec<Finding<'_>>, Vec<bool>) {
+    let mut code = vec![false; content.split('\n').count()];
     let mut found = Vec::new();
     if content.trim_matches(PADDING) != content {
         found.push(Finding { line: 1, reason: Reason::Padded, text: content });
@@ -301,6 +329,9 @@ pub fn findings(content: &str) -> Vec<Finding<'_>> {
             (now, spoiled) = (None, true);
         }
         found.extend(reason.map(|reason| Finding { line: index + 1, reason, text: line }));
+        if let (Some((_, opened, _)), None, None) = (fence, now, reason) {
+            code[opened - 1..=index].fill(true);
+        }
         if now != open {
             fence = now.map(|run| (run, index + 1, at));
         }
@@ -309,7 +340,7 @@ pub fn findings(content: &str) -> Vec<Finding<'_>> {
     if let Some((_, line, at)) = fence {
         found.push(Finding { line, reason: Reason::UnclosedFence, text: &content[at..] });
     }
-    found
+    (found, code)
 }
 
 /// Why one line of a block is refused, `fence` being the one the lines before it leave open, `spoiled` whether they
@@ -376,7 +407,7 @@ fn dropped_from_fence(rest: &str, drawer_ends: bool) -> bool {
 }
 
 /// Why something in a line or a property value is refused wherever it sits.
-fn inline(line: &str) -> Option<Reason> {
+pub(super) fn inline(line: &str) -> Option<Reason> {
     if let Some((_, reason)) = MARKUP.iter().find(|(mark, _)| line.contains(mark)) {
         return Some(*reason);
     }
@@ -396,10 +427,10 @@ fn inline(line: &str) -> Option<Reason> {
         .then_some(Reason::Schedule)
 }
 
-/// Whether the character is a space or control character that is not stored as it looks.
-fn unusual(c: char) -> bool {
+/// Whether the character is a space or control character that is not stored as it looks. The newline is stored.
+pub(super) fn unusual(c: char) -> bool {
     let invisible = matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-    !BLANKS.contains(&c) && (c.is_whitespace() || c.is_control() || invisible)
+    c != '\n' && !BLANKS.contains(&c) && (c.is_whitespace() || c.is_control() || invisible)
 }
 
 /// Whether the text of a line starts in a way that is only text.
@@ -487,7 +518,7 @@ fn dedented(line: &str, column: usize) -> &str {
 }
 
 /// The key and the value of a `key:: value` line: a key with no blank and no colon, `::`, then a blank or nothing.
-fn property_line(line: &str) -> Option<(&str, &str)> {
+pub(super) fn property_line(line: &str) -> Option<(&str, &str)> {
     let rest = line.trim_start_matches(BLANKS);
     let (key, after) = rest.split_at(rest.find([':', ' ', '\t'])?);
     let value = after.strip_prefix("::").filter(|value| ends_marker(value))?;

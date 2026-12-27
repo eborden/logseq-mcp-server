@@ -225,12 +225,6 @@ async fn refused(graph: &Shared, args: Value, why: &str) {
     assert_eq!(graph.lock().unwrap().pages, before);
 }
 
-fn with_page(change: impl FnOnce(&mut Graph)) -> Shared {
-    let shared = graph();
-    change(&mut shared.lock().unwrap());
-    shared
-}
-
 #[tokio::test]
 async fn a_page_in_an_alias_group_or_written_as_org_is_refused() {
     let aliased = with_page(|graph| graph.add(NAME).aliased = true);
