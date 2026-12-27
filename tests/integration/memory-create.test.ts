@@ -1,4 +1,4 @@
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { openWriteGate, PROBE_PREFIX, WRITE_ENV, type Writer } from '../../scripts/lib/write-target.js';
 import { connectFixture } from './helpers/fixture-client.js';
+import { blocksOf, callTool, contentsOf, expectOnly, fileOf, isMemory, readGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
 import { connectMcpToApi } from './helpers/server-under-test.js';
 
 /**
@@ -21,108 +22,15 @@ import { connectMcpToApi } from './helpers/server-under-test.js';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NS = `${PROBE_PREFIX}/memories`;
 
-interface Page {
-  name: string;
-  properties?: Record<string, unknown>;
-  [key: string]: unknown;
-}
-interface Block {
-  uuid: string;
-  content: string;
-  page: { name: string };
-  [key: string]: unknown;
-}
-interface Graph {
-  pages: Record<string, Page>;
-  blocks: Record<string, Block>;
-  files: Record<string, string>;
-}
-interface Result {
-  isError: boolean;
-  value: { path?: string; page?: string; changed?: boolean; error?: string };
-}
-
-const fileOf = (page: string) => `pages/${page.replaceAll('/', '___')}.md`;
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 describe('logseq_memory_create - Integration', () => {
   let client: LogseqClient;
   let writer: Writer;
   let server: Client;
   let atStart: Graph;
 
-  async function graph(): Promise<Graph> {
-    const pages = await client.executeDatalogQuery<Array<[Page]>>(
-      '[:find (pull ?p [:block/name :block/original-name :block/properties :block/format {:block/alias [:block/name]}]) :where [?p :block/name]]'
-    );
-    const blocks = await client.executeDatalogQuery<Array<[Block]>>(
-      '[:find (pull ?b [:block/uuid :block/content :block/properties :block/format {:block/parent [:db/id]} {:block/left [:db/id]} {:block/page [:block/name]}]) :where [?b :block/page]]'
-    );
-    const files: Record<string, string> = {};
-    for (const folder of ['pages', 'journals']) {
-      for (const file of await readdir(join(writer.graphDir, folder))) {
-        files[`${folder}/${file}`] = await readFile(join(writer.graphDir, folder, file), 'utf-8');
-      }
-    }
-    files['logseq/config.edn'] = await readFile(join(writer.graphDir, 'logseq/config.edn'), 'utf-8');
-    return {
-      pages: Object.fromEntries(pages.map(([page]) => [page.name, page])),
-      blocks: Object.fromEntries(blocks.map(([block]) => [block.uuid, block])),
-      files,
-    };
-  }
-
-  /** The graph once LogSeq has stopped writing: two reads a while apart that agree. It saves files after a delay. */
-  async function settled(): Promise<Graph> {
-    let last = await graph();
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await sleep(1500);
-      const next = await graph();
-      if (JSON.stringify(next) === JSON.stringify(last)) return next;
-      last = next;
-    }
-    throw new Error('the graph never settled');
-  }
-
-  const blocksOf = (of: Graph, page: string) => Object.values(of.blocks).filter(block => block.page.name === page);
-  const isMemory = (page: Page | undefined) => String(page?.properties?.['agent-memory']) === 'true';
-
-  /** Everything of `of` that is not of a page in `writes`. */
-  function outside(of: Graph, writes: string[]): Graph {
-    const written = new Set(writes.map(fileOf));
-    const keep = <T>(record: Record<string, T>, holds: (key: string, value: T) => boolean) =>
-      Object.fromEntries(Object.entries(record).filter(([key, value]) => holds(key, value)));
-    return {
-      pages: keep(of.pages, name => !writes.includes(name)),
-      blocks: keep(of.blocks, (_, block) => !writes.includes(block.page.name)),
-      files: keep(of.files, file => !written.has(file)),
-    };
-  }
-
-  function expectOnly(before: Graph, after: Graph, writes: string[]): void {
-    for (const page of writes) {
-      const old = before.pages[page];
-      // only a page that did not exist, one with nothing on it, or a memory may be written
-      expect(old === undefined || isMemory(old) || (old.properties === undefined && blocksOf(before, page).length === 0), page).toBe(true);
-    }
-    const [was, now] = [outside(before, writes), outside(after, writes)];
-    const stubs = Object.values(now.pages).filter(page => !(page.name in was.pages));
-    for (const stub of stubs) {
-      expect(stub.properties, stub.name).toBeUndefined();
-      expect(blocksOf(after, stub.name), stub.name).toEqual([]);
-      delete now.pages[stub.name];
-    }
-    expect(now).toEqual(was);
-  }
-
-  async function call(args: Record<string, unknown>): Promise<Result> {
-    const result = (await server.callTool({ name: 'logseq_memory_create', arguments: args })) as {
-      content: Array<{ text: string }>;
-      isError?: boolean;
-    };
-    expect(result.content).toHaveLength(1);
-    return { isError: result.isError === true, value: JSON.parse(result.content[0].text) };
-  }
+  const graph = () => readGraph(client, writer.graphDir);
+  const settled = () => settledGraph(client, writer.graphDir);
+  const call = (args: Record<string, unknown>) => callTool(server, 'logseq_memory_create', args);
 
   /**
    * One command, with the graph around it: only the pages in `writes` may change. Then the same command again, which
@@ -145,13 +53,7 @@ describe('logseq_memory_create - Integration', () => {
     expect(result.value.error).toContain(why);
   }
 
-  const contents = async (page: string): Promise<string[]> => {
-    type Node = { content: string; children?: Node[] };
-    const tree = await client.callAPI<Node[]>('logseq.Editor.getPageBlocksTree', [page]);
-    const walk = (nodes: Node[], depth: number): string[] =>
-      nodes.flatMap(node => [`${depth} ${node.content}`, ...walk(node.children ?? [], depth + 1)]);
-    return walk(tree, 0);
-  };
+  const contents = (page: string) => contentsOf(client, page);
 
   const view = async (path: string): Promise<string> => {
     const result = (await server.callTool({ name: 'logseq_memory_view', arguments: { path } })) as { content: Array<{ text: string }> };
