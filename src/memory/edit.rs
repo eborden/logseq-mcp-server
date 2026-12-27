@@ -349,7 +349,9 @@ fn constructs(content: &str) -> Vec<Construct<'_>> {
         }
         seen = from;
         if !code[line] {
-            let quoted = content[line_start..from].matches('`').count() % 2 == 1;
+            // a run of backticks that nothing closes is only text
+            let opened = content[line_start..from].split(|c| c != '`').filter(|run| !run.is_empty()).count() % 2 == 1;
+            let quoted = opened && content[end..].split('\n').next().is_some_and(|rest| rest.contains('`'));
             found.push(Construct { at: from..end, text: &content[from..end], reason, quoted });
         }
     }
@@ -656,6 +658,9 @@ mod tests {
             ("run {{q}} now", "now", "{{q}}", Reason::Macro),
             // code made live
             ("`{{q}}`", "`{{q}}`", "{{q}}", Reason::Macro),
+            // by removing the closing backtick alone, or a pair of two
+            ("`{{q}}`", "}}`", "}}", Reason::Macro),
+            ("``{{q}}``", "``{{q}}``", "{{q}}", Reason::Macro),
             (&format!("```\n(({UUID}))\n```"), &format!("```\n(({UUID}))\n```"), &format!("(({UUID}))"), Reason::BlockReference),
             // a priority block stays one, but DONE is not the TODO it was
             ("TODO call", "TODO", "DONE", Reason::TaskMarker),
