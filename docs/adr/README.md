@@ -64,7 +64,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0045-drop-the-intel-macos-release-build](0045-drop-the-intel-macos-release-build.md) | Stop building and shipping an Intel macOS binary and wheel | accepted |
 | [0046-write-only-through-memory-tools](0046-write-only-through-memory-tools.md) | Let only the opt-in memory tools write, and aim them at one namespace | accepted |
 | [0047-memory-tool-kind](0047-memory-tool-kind.md) | Add a `memory` tool kind beside get, find, explore and check | accepted |
-| [0048-memory-pages-only-by-name](0048-memory-pages-only-by-name.md) | Reach a memory page only by a name the call gives | proposed |
+| [0048-memory-pages-only-by-name](0048-memory-pages-only-by-name.md) | Don't guess a memory page from a name or a ref | proposed |
 
 ## File naming rule
 
