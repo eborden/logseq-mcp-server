@@ -184,7 +184,7 @@ What the MCP server, and a LogSeq used without the instance, need:
 
 - Tests **FAIL** (not skip) if LogSeq is not running, not configured, or not serving the fixture graph
 - Tests assert exact results on the fixture's known data
-- Tests are non-destructive (read-only operations)
+- Tests only read, but for the memory write suites (`WRITE_SUITES` in `vitest.integration.config.ts`), which write to the instance copy, never to the committed fixture, and remove what they made. They run after the others and refuse any graph but this worktree's instance copy
 
 Integration tests must prove the system works. A test that skips, or passes without finding data, proves nothing; with the fixture, missing data means the fixture changed, and the test says so.
 

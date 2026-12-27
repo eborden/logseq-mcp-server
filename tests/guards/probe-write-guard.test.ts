@@ -282,6 +282,28 @@ describe('the write probes', () => {
     }
   });
 
+  // A suite can also write through the server, naming no LogSeq method, so it is listed by the tool it calls (#935)
+  const writingTools = (JSON.parse(readFileSync(join(repoRoot, 'tests/data/parity/tool-list-memory.json'), 'utf-8')) as Array<{ name: string; annotations: { readOnlyHint: boolean } }>)
+    .filter(tool => !tool.annotations.readOnlyHint)
+    .map(tool => tool.name);
+  const writesThroughTheServer = (suite: string) =>
+    /\bmemory['"]?\s*:\s*(\{|true\b)/.test(suite) && writingTools.some(tool => new RegExp(`\\b${tool}\\b`).test(suite));
+
+  it('lists every integration suite that turns the memory tools on and calls one that writes', () => {
+    expect(writingTools).toContain('logseq_memory_create');
+    const unlisted = readdirSync(join(repoRoot, 'tests/integration'), { recursive: true, encoding: 'utf-8' })
+      .filter(path => path.endsWith('.ts'))
+      .map(path => `tests/integration/${path}`)
+      .filter(path => writesThroughTheServer(code(path)) && !writeSuites.includes(path));
+    expect(unlisted).toEqual([]);
+    for (const path of writeSuites) expect(writesThroughTheServer(code(path)), path).toBe(true);
+    // it holds what it is for: both halves are needed
+    expect(writesThroughTheServer("connect({ memory: {} }); call('logseq_memory_create')")).toBe(true);
+    expect(writesThroughTheServer("write({ memory: true }); call('logseq_memory_create')")).toBe(true);
+    expect(writesThroughTheServer("connect({ memory: {} }); call('logseq_memory_view')")).toBe(false);
+    expect(writesThroughTheServer("call('logseq_memory_create')")).toBe(false);
+  });
+
   // The suites of the memory tools that write (#919) set up and remove their own pages
   it('name a write method in a write suite only where it is handed to the gated writer', () => {
     for (const path of writeSuites) {
