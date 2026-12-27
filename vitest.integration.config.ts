@@ -16,11 +16,21 @@ if (!process.env[CONFIG_PATH_ENV]?.trim() && existsSync(instanceConfig)) {
   process.env[CONFIG_PATH_ENV] = instanceConfig;
 }
 
+// The suites that write to the graph, through the memory tools. Other suites count the graph's pages, so these run
+// after all of them and never beside one. Keep them to one file, or make them run one at a time.
+const WRITE_SUITES = ['tests/integration/memory-create.test.ts'];
+// Never a copy under the instance's scratch folder (profile, graph copy)
+const excluded = [...configDefaults.exclude, '**/.logseq-instance/**'];
+
 export default defineConfig({
   test: {
-    include: ['tests/integration/**/*.test.ts'],
-    // Never a copy under the instance's scratch folder (profile, graph copy)
-    exclude: [...configDefaults.exclude, '**/.logseq-instance/**'],
+    projects: [
+      {
+        extends: true,
+        test: { name: 'read', include: ['tests/integration/**/*.test.ts'], exclude: [...excluded, ...WRITE_SUITES], sequence: { groupOrder: 0 } },
+      },
+      { extends: true, test: { name: 'write', include: WRITE_SUITES, exclude: excluded, sequence: { groupOrder: 1 } } },
+    ],
     globalSetup: ['tests/integration/global-setup.ts'],
     // LogSeq answers one request at a time, so with several worktrees' suites (or one suite's
     // parallel files) on a machine, each call waits behind everyone else's. With 4 full suites
