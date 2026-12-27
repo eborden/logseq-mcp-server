@@ -10,7 +10,8 @@
 //!   the block before it. Blank lines at either end of a block are not stored.
 //! - **A line** is plain text, a heading (on a block's first line), a simple list item (`* `, `+ `, `1. `) or part of a
 //!   code fence. Text starts with a letter, digit, non-ASCII character, link, tag, bracket, quote or inline formatting.
-//! - **Code fences** hold anything. They open with a language word at most, close with their own fence, and do not
+//! - **Code fences** hold anything but the lines LogSeq takes out of one (`id::`, `custom_id::`, `:id:`,
+//!   `:custom_id:` and a `:PROPERTIES:` to `:END:` drawer). They open with a language word at most, close with their own fence, and do not
 //!   follow a list item in their block.
 //! - **Refused outside a fence**, wherever it sits: `{{`, `((`, `#+`, `$$`, `\begin`, `\[`, `\(`, `[#`, `[^`, `[:`,
 //!   an HTML tag, and a schedule. Also property lines and, at the start of a block, task markers.
@@ -113,6 +114,8 @@ pub enum Reason {
     /// A fence line that would not open or close a fence as it looks
     Fence,
     UnclosedFence,
+    /// A line LogSeq takes out of a code fence when it stores the block
+    DroppedFromFence,
     Macro,
     BlockReference,
     Directive,
@@ -173,6 +176,10 @@ impl fmt::Display for Refusal {
                  does not follow a list item in the same block"
             }
             Reason::UnclosedFence => "this code fence is not closed",
+            Reason::DroppedFromFence => {
+                "LogSeq removes an id::, custom_id::, :id: or :custom_id: line, or a :PROPERTIES: to :END: drawer, from a \
+                 code fence; write it another way"
+            }
             Reason::Macro => "{{ starts a macro; put it in a code fence",
             Reason::BlockReference => "(( starts a block reference; put it in a code fence",
             Reason::Directive => "#+ starts a directive or a query; put it in a code fence",
@@ -268,7 +275,8 @@ pub struct Finding<'a> {
 /// properties there.
 ///
 /// After the first line that has a finding, no fence is taken to protect its lines, so that a fence added after markup
-/// a block already holds cannot hide a split.
+/// a block already holds cannot hide a split. A line LogSeq takes out of a fence ([`Reason::DroppedFromFence`]) is not
+/// such a line: the fence stands without it.
 pub fn findings(content: &str) -> Vec<Finding<'_>> {
     let mut found = Vec::new();
     if content.trim_matches(PADDING) != content {
@@ -279,15 +287,17 @@ pub fn findings(content: &str) -> Vec<Finding<'_>> {
     // a later fence protects nothing: after a list item LogSeq does not read one, and after a finding it may not
     let mut spoiled = false;
     let mut at = 0;
+    // the last line that closes a drawer
+    let drawer_end = content.split('\n').enumerate().filter(|(_, line)| line.trim_matches(BLANKS).eq_ignore_ascii_case(":end:")).last();
     for (index, line) in content.split('\n').enumerate() {
         let open = fence.map(|(run, ..)| run);
         let mut now = open;
         let reason = if line.chars().any(unusual) {
             Some(Reason::Character)
         } else {
-            judge(line, index == 0, &mut now, &mut spoiled)
+            judge(line, index == 0, &mut now, &mut spoiled, drawer_end.is_some_and(|(end, _)| end > index))
         };
-        if reason.is_some() {
+        if reason.is_some_and(|reason| reason != Reason::DroppedFromFence) {
             (now, spoiled) = (None, true);
         }
         found.extend(reason.map(|reason| Finding { line: index + 1, reason, text: line }));
@@ -302,11 +312,14 @@ pub fn findings(content: &str) -> Vec<Finding<'_>> {
     found
 }
 
-/// Why one line of a block is refused, `fence` being the one the lines before it leave open and `spoiled` whether they
-/// leave a later fence protecting nothing.
-fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, spoiled: &mut bool) -> Option<Reason> {
+/// Why one line of a block is refused, `fence` being the one the lines before it leave open, `spoiled` whether they
+/// leave a later fence protecting nothing and `drawer_ends` whether an `:END:` line follows.
+fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, spoiled: &mut bool, drawer_ends: bool) -> Option<Reason> {
     let rest = line.trim_start_matches(BLANKS);
     if let Some(run) = *fence {
+        if dropped_from_fence(rest, drawer_ends) {
+            return Some(Reason::DroppedFromFence);
+        }
         // LogSeq closes a fence at any fence line, so another than its own would not keep it whole
         fence_run(rest)?;
         *fence = None;
@@ -351,6 +364,15 @@ fn judge<'a>(line: &'a str, first: bool, fence: &mut Option<&'a str>, spoiled: &
     } else {
         inline(line)
     }
+}
+
+/// Whether LogSeq takes a line of a code fence, given without its indentation, out of the block it stores, in any case:
+/// an `id::` or `custom_id::` line, their drawer forms, and the opening of a `:PROPERTIES:` drawer that an `:END:` line
+/// closes (`drawer_ends`), which it rewrites as property lines (probed on the fixture, #935).
+fn dropped_from_fence(rest: &str, drawer_ends: bool) -> bool {
+    let lower = rest.trim_end_matches(BLANKS).to_ascii_lowercase();
+    ["id::", "custom_id::", ":id:", ":custom_id:"].iter().any(|start| lower.starts_with(start))
+        || (drawer_ends && lower == ":properties:")
 }
 
 /// Why something in a line or a property value is refused wherever it sits.
@@ -1097,6 +1119,35 @@ mod tests {
 
     /// An edit refuses what it adds to a block's findings. A block edited in LogSeq may hold markup already, and a fence
     /// added after it protects nothing: each of these split on the fixture instance (PR #931).
+    #[test]
+    fn a_line_logseq_takes_out_of_a_fence_is_refused_there() {
+        let lines = [
+            "id:: x", "ID:: x", "  iD:: x", "\tid:: x", "id::", ":id: x", ":ID:x", ":id:", "custom_id:: x", "CUSTOM_ID:: x",
+            ":custom_id: x",
+        ];
+        for line in lines {
+            for fence in ["```", "~~~"] {
+                let text = format!("- intro\n  {fence}\n  {line}\n  keep\n  {fence}");
+                assert_eq!(
+                    FileText::parse(&text).unwrap_err(),
+                    Refusal::at(3, Reason::DroppedFromFence),
+                    "{text:?}"
+                );
+            }
+        }
+        // a drawer is rewritten as property lines; its opening or its end alone is stored
+        for text in ["- ```\n  :PROPERTIES:\n  :a: b\n  :END:\n  ```", "- ```\n  :properties:  \n  :end:\n  ```"] {
+            assert_eq!(FileText::parse(text).unwrap_err(), Refusal::at(2, Reason::DroppedFromFence), "{text:?}");
+        }
+        assert!(FileText::parse("- ```\n  :END:\n  :PROPERTIES:\n  :a: b\n  ```").is_ok());
+        // the fence stays open, so an edit sees that one finding and no other
+        let found = findings("a\n```\nid:: x\n- b\n```");
+        assert_eq!(found.iter().map(|f| (f.line, f.reason)).collect::<Vec<_>>(), [(3, Reason::DroppedFromFence)]);
+        // the other property-like lines are stored in a fence
+        let kept = "x id:: a\nids:: a\nuuid:: a\ncustom-id:: a\ncollapsed:: true\nheading:: true\nalias:: a\n:key: a\n:END:\n:LOGBOOK:";
+        assert!(FileText::parse(&format!("- ```\n{}\n  ```", kept.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n"))).is_ok());
+    }
+
     #[test]
     fn a_fence_added_after_markup_a_block_holds_shows_as_new_findings() {
         for (before, after) in [
