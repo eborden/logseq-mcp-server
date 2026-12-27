@@ -11,7 +11,7 @@ use crate::memory::file_text::{
 
 /// What takes the lines after it until its end (`docs/logseq-behaviour.md`, "Writing"): with fewer of these in a block,
 /// one may have lost its end, and LogSeq would then merge the blocks that follow into it.
-const SPANS: [&str; 10] = ["#+", "$$", "\\begin", "\\end", "\\[", "\\]", "\\(", "\\)", "[:", "-->"];
+const SPANS: [&str; 9] = ["#+", "$$", "\\begin", "\\end", "\\[", "\\]", "\\(", "\\)", "[:"];
 
 /// The `old_str` and `new_str` of a call. It can only be made by parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,8 +133,8 @@ impl fmt::Display for Refused {
             Refused::PropertyLine => f.write_str("old_str touches a property line (key:: value) of the block, which goes back as it is"),
             Refused::Adds(reason) => write!(f, "the result would hold what a memory is not written with: {}", Refusal { line: None, reason: *reason }),
             Refused::Markup => f.write_str(
-                "the block holds markup that takes the lines after it (#+, $$, \\begin, [: or HTML), and the replacement removes a \
-                 part of it, which could merge the blocks that follow",
+                "the replacement removes a part of markup that runs over lines (#+, $$, \\begin, [: or HTML), or puts a : line \
+                 under another, either of which could make LogSeq merge the blocks that follow into this one",
             ),
             Refused::KeptProperty => f.write_str(
                 "agent-memory:: true and the property lines LogSeq acts on (id, title, alias, tags and the like) go back exactly \
@@ -215,9 +215,6 @@ fn more<K: Ord>(before: impl IntoIterator<Item = K>, after: impl IntoIterator<It
 
 /// What any block's result must be.
 fn judge_text(held: &str, result: &str) -> Result<(), Refused> {
-    if result.trim_matches(PADDING) != result {
-        return Err(Refused::Blank);
-    }
     if result.len() > held.len() && result.chars().nth(MAX_TEXT_CHARS).is_some() {
         return Err(Refused::Adds(Reason::TooManyChars));
     }
@@ -226,6 +223,11 @@ fn judge_text(held: &str, result: &str) -> Result<(), Refused> {
     }
     if !more(held.chars().filter(|&c| unusual(c)), result.chars().filter(|&c| unusual(c))).is_empty() {
         return Err(Refused::Adds(Reason::Character));
+    }
+    // LogSeq drops the blanks at the ends, and may take more for a blank than the outline does: none is moved there
+    let bare = |text: &str| text.trim() == text && !text.starts_with('\u{feff}');
+    if result.trim_matches(PADDING) != result || (bare(held) && !bare(result)) {
+        return Err(Refused::Blank);
     }
     if splits(result) {
         return Err(Refused::Splits);
@@ -265,14 +267,25 @@ fn judge_content(held: &str, result: &str, matched: std::ops::Range<usize>) -> R
     if let Some((reason, _)) = new.first() {
         return Err(Refused::Adds(*reason));
     }
+    // an arrow is only text, but for one that ends a comment
+    let comment = held.contains("<!--");
     let spans = |content: &str| {
         let tags = content.split('<').skip(1).filter(|after| after.starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c)));
-        SPANS.iter().map(|mark| content.matches(mark).count()).chain([tags.count()]).collect::<Vec<_>>()
+        let ends = if comment { content.matches("-->").count() } else { 0 };
+        SPANS.iter().map(|mark| content.matches(mark).count()).chain([tags.count(), ends]).collect::<Vec<_>>()
     };
-    if spans(&held).iter().zip(spans(&result)).any(|(before, after)| after < *before) {
+    let lost = spans(&held).iter().zip(spans(&result)).any(|(before, after)| after < *before);
+    if lost || definitions(&result) > definitions(&held) {
         return Err(Refused::Markup);
     }
     Ok(())
+}
+
+/// The `: ` lines that stand right under another line: LogSeq reads a definition list there, which takes the blocks that
+/// follow in the file.
+fn definitions(content: &str) -> usize {
+    let lines: Vec<&str> = content.split('\n').collect();
+    lines.windows(2).filter(|pair| !pair[0].trim().is_empty() && pair[1].trim_start().starts_with(": ")).count()
 }
 
 /// Everything in a content that a memory is not written with, each under what makes it the same one after an edit
@@ -304,46 +317,40 @@ struct Construct<'a> {
     quoted: bool,
 }
 
-/// The macros and references of `content` that are not in a code block, one inside another counted with it.
+/// The macros and references of `content` that are not in a code block, one inside another counted with it. An opening
+/// that nothing closes is none, and hides none inside it.
 fn constructs(content: &str) -> Vec<Construct<'_>> {
-    let code = code_lines(content);
-    let mut found = Vec::new();
-    let (mut from, bytes) = (0, content.as_bytes());
-    while from + 1 < bytes.len() {
-        let (open, close, reason) = match &bytes[from..from + 2] {
-            b"{{" => (b"{{", b"}}", Reason::Macro),
-            b"((" => (b"((", b"))", Reason::BlockReference),
-            _ => {
-                from += 1;
-                continue;
-            }
-        };
-        let line = content[..from].matches('\n').count();
-        let (mut depth, mut end) = (0, None);
-        let mut at = from;
+    let mut pairs = Vec::new();
+    for (open, close, reason) in [(b"{{", b"}}", Reason::Macro), (b"((", b"))", Reason::BlockReference)] {
+        let (mut opened, mut at) = (Vec::new(), 0);
+        let bytes = content.as_bytes();
         while at + 1 < bytes.len() {
             if &bytes[at..at + 2] == open {
-                depth += 1;
+                opened.push(at);
                 at += 2;
             } else if &bytes[at..at + 2] == close {
-                depth -= 1;
+                pairs.extend(opened.pop().map(|from| (from, at + 2, reason)));
                 at += 2;
-                if depth == 0 {
-                    end = Some(at);
-                    break;
-                }
             } else {
                 at += 1;
             }
         }
-        match end {
-            Some(end) if !code[line] => {
-                let before = &content[content[..from].rfind('\n').map_or(0, |newline| newline + 1)..from];
-                let quoted = before.matches('`').count() % 2 == 1;
-                found.push(Construct { at: from..end, text: &content[from..end], reason, quoted });
-                from = end;
-            }
-            _ => from += 2,
+    }
+    pairs.sort_unstable_by_key(|&(from, ..)| from);
+    let code = code_lines(content);
+    let mut found: Vec<Construct<'_>> = Vec::new();
+    let (mut line, mut line_start, mut seen) = (0, 0, 0);
+    for (from, end, reason) in pairs {
+        if found.last().is_some_and(|last| from < last.at.end) {
+            continue;
+        }
+        for (at, _) in content[seen..from].match_indices('\n') {
+            (line, line_start) = (line + 1, seen + at + 1);
+        }
+        seen = from;
+        if !code[line] {
+            let quoted = content[line_start..from].matches('`').count() % 2 == 1;
+            found.push(Construct { at: from..end, text: &content[from..end], reason, quoted });
         }
     }
     found
@@ -424,6 +431,11 @@ fn judge_properties(held: &str, result: &str) -> Result<PropertyEdit, Refused> {
         }
     }
     let (masked_held, masked_result) = masked(held, result)?;
+    // the block's text is all an update leaves of the page's properties
+    let marks = |line: &str| property_line(line).is_some_and(|(key, value)| normalized(key) == MARKER_KEY && value == "true");
+    if !result.split('\n').any(marks) {
+        return Err(Refused::KeptProperty);
+    }
     let marked = |content: &str| content.split('\n').filter_map(|line| inline(line).map(|reason| (reason, line.to_owned()))).collect::<Vec<_>>();
     if let Some((reason, _)) = more(marked(&masked_held), marked(&masked_result)).first() {
         return Err(Refused::Adds(*reason));
@@ -603,7 +615,7 @@ mod tests {
             ("a {{q}}\n```\n- b\n```", "a", "c"),
             ("a\n```\n- b", "a", "c"),
             // the line LogSeq would not judge because it holds an unusual character
-            ("a\n```\n- b\u{a0}\n```", "\u{a0}\n```", "\u{a0}"),
+            ("a\n```\n- b\u{a0}\nc\n```", "\nc\n```", "\nc"),
         ] {
             assert_eq!(on(content, old, new), Err(Refused::Splits), "{content:?}: {old:?} -> {new:?}");
         }
@@ -697,6 +709,37 @@ mod tests {
         let big = format!("{lines}{lines}x");
         assert_eq!(on(&big, "x", "").map(|_| ()), Err(Refused::Blank));
         assert_eq!(on(&big, "\nx", "").map(|_| ()), Ok(()));
+    }
+
+    /// The first block's text is all an update leaves of the page's properties.
+    #[test]
+    fn a_first_block_that_would_not_hold_the_marker_is_not_rewritten() {
+        assert_eq!(on_properties("description:: d", ":: d", ":: e"), Err(Refused::KeptProperty));
+        assert_eq!(on_properties("agent-memory:: false\ndescription:: d", ":: d", ":: e"), Err(Refused::KeptProperty));
+    }
+
+    #[test]
+    fn a_blank_logseq_might_trim_is_not_moved_to_an_end() {
+        for (content, old, new) in [("a\u{a0}b", "a", ""), ("a\u{a0}b", "b", ""), ("x\u{feff}b", "x", "")] {
+            assert_eq!(on(content, old, new), Err(Refused::Blank), "{content:?}");
+        }
+        // one that was at the end already stays there
+        assert_eq!(on("a b\u{a0}", "a", "c").unwrap(), "c b\u{a0}");
+    }
+
+    #[test]
+    fn a_definition_list_is_not_formed_and_an_arrow_is_only_text() {
+        assert_eq!(on("term\n\n: def", "term\n\n", "term\n"), Err(Refused::Markup));
+        assert_eq!(on("a --> b", "-->", "->").unwrap(), "a -> b");
+        assert_eq!(on("x <!-- c\n-->", "\n-->", ""), Err(Refused::Markup));
+    }
+
+    #[test]
+    fn a_macro_is_found_inside_one_that_is_not_closed() {
+        assert_eq!(on("x {{\n{{a}} y", "y", "z").unwrap(), "x {{\n{{a}} z");
+        assert_eq!(on("x {{\n{{a}} y", "a}}", "b}}"), Err(Refused::Adds(Reason::Macro)));
+        let many = "{{ ".repeat(600);
+        assert_eq!(on(&format!("{many}\nend"), "end", "fin").map(|_| ()), Ok(()));
     }
 
     #[test]
