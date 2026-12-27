@@ -222,6 +222,55 @@ pub(super) async fn read<'a>(client: &LogseqClient, target: &'a Target) -> Resul
     Ok(Found { state, aliased, org })
 }
 
+/// Proof that no file of the graph holds anything a write could replace under the name LogSeq gives the target's
+/// page. LogSeq writes a page that has no file to one named after it, whatever that file holds: a `title::` line, or
+/// a second file with one title, makes a file's name another than its page's, and the write would replace it with no
+/// copy kept. Every call that can start a file or add to one takes this.
+pub(super) struct FreeFile(());
+
+/// The files LogSeq could write the page `name` to: each way the `/` of a namespaced name is written (`___` of
+/// `:triple-lowbar`, `%2F` and `.` of the older format), in either format and any folder, and in any case, since a
+/// filesystem may fold it. A memory's page name holds letters, digits, `-`, `_` and `/` alone, so none of it means
+/// anything to the pattern.
+fn file_pattern(name: &PageName) -> String {
+    let stem = name.as_str().split('/').collect::<Vec<_>>().join(r"(___|%2F|\.)");
+    format!(r"(?i)(^|/){stem}\.(md|markdown|org)$")
+}
+
+fn file_query(name: &PageName) -> Query {
+    let text = "[:find (pull ?f [:file/content {:block/_file [:block/name]}]) \
+                :in $ ?pattern :where [?f :file/path ?path] [(re-pattern ?pattern) ?re] [(re-find ?re ?path)]]";
+    Query { text: text.to_owned(), inputs: vec![DatalogInput::Str(file_pattern(name))] }
+}
+
+#[derive(Deserialize)]
+struct FileRow {
+    content: Option<String>,
+    /// The pages LogSeq keeps in this file: none for a second file with one title
+    #[serde(rename = "_file")]
+    pages: Option<Vec<FilePage>>,
+}
+
+#[derive(Deserialize)]
+struct FilePage {
+    name: String,
+}
+
+/// Whether a write to the target may go ahead as far as files go: every file of its name is the target's alone, and,
+/// unless the target is a memory (`memory`), holds no text. `None` when one is not. 1 query.
+pub(super) async fn free_file(client: &LogseqClient, target: &Target, memory: bool) -> Result<Option<FreeFile>, ToolError> {
+    let query = file_query(&target.name);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    let files = parse::<Option<Vec<(FileRow,)>>>(DATALOG_METHOD, &answer)?.ok_or_else(unanswered)?;
+    let free = files.iter().all(|(file,)| {
+        let own = matches!(file.pages.as_deref(), Some([page]) if page.name == target.page());
+        // LogSeq leaves a `-` in the file of a page whose last block was removed
+        let blank = file.content.as_deref().is_some_and(|content| matches!(content.trim(), "" | "-"));
+        own && (memory || blank)
+    });
+    Ok(free.then_some(FreeFile(())))
+}
+
 /// The page properties a memory made from `text` has: the marker, then the ones given.
 pub(super) fn properties_of(text: &FileText) -> Vec<(&str, &str)> {
     let given = text.properties().iter().map(|property| (property.key(), property.value()));
@@ -242,7 +291,7 @@ fn first_write(properties: &[(&str, &str)]) -> String {
 
 /// Make the page with its properties. LogSeq ignores them when the page exists, and answers as if it had not, so the
 /// answer says nothing and the caller reads the page.
-pub(super) async fn create_page(client: &LogseqClient, page: &AbsentPage<'_>, text: &FileText) -> Result<(), ToolError> {
+pub(super) async fn create_page(client: &LogseqClient, page: &AbsentPage<'_>, _: &FreeFile, text: &FileText) -> Result<(), ToolError> {
     let properties: Map<String, Value> = properties_of(text).into_iter().map(|(key, value)| (key.to_owned(), json!(value))).collect();
     let options = json!({ "redirect": false, "createFirstBlock": false });
     client.call_api(CREATE_PAGE, &[json!(page.0.page()), Value::Object(properties), options]).await?;
@@ -255,7 +304,7 @@ struct AnsweredBlock {
 }
 
 /// Put the first block on an empty page. Never `insertBatchBlock`, which stores a `* ` in front of it on such a page.
-pub(super) async fn append_first_block(client: &LogseqClient, page: &EmptyPage<'_>, text: &FileText) -> Result<Appended, ToolError> {
+pub(super) async fn append_first_block(client: &LogseqClient, page: &EmptyPage<'_>, _: &FreeFile, text: &FileText) -> Result<Appended, ToolError> {
     let content = first_write(&properties_of(text));
     let answer = client.call_api(APPEND_BLOCK, &[json!(page.0.page()), json!(content), json!({ "focus": false })]).await?;
     let block = parse::<Option<AnsweredBlock>>(APPEND_BLOCK, &answer)?.ok_or_else(unanswered)?;
@@ -293,7 +342,7 @@ fn batch(block: &Block) -> Value {
 }
 
 /// Add `blocks` after `after`, as its siblings. No insert is idempotent: the caller has read that the page lacks them.
-pub(super) async fn insert_after(client: &LogseqClient, after: &PageBlock, blocks: &[Block]) -> Result<(), ToolError> {
+pub(super) async fn insert_after(client: &LogseqClient, _: &FreeFile, after: &PageBlock, blocks: &[Block]) -> Result<(), ToolError> {
     let blocks: Vec<Value> = blocks.iter().map(batch).collect();
     client.call_api(INSERT_BLOCKS, &[json!(after.uuid.as_str()), Value::Array(blocks), json!({ "sibling": true })]).await?;
     Ok(())
@@ -302,6 +351,12 @@ pub(super) async fn insert_after(client: &LogseqClient, after: &PageBlock, block
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_pattern_takes_each_spelling_of_the_namespace_in_any_folder_and_case() {
+        let pattern = file_pattern(&PageName::new("agent/memories/projects/a_b-c"));
+        assert_eq!(pattern, r"(?i)(^|/)agent(___|%2F|\.)memories(___|%2F|\.)projects(___|%2F|\.)a_b-c\.(md|markdown|org)$");
+    }
 
     #[test]
     fn the_name_is_bound_and_never_written_into_the_query() {
