@@ -136,7 +136,7 @@ async fn a_replacement_that_can_not_be_made_is_refused_with_no_write() {
     refused(&graph, "Keep them short.\nWhy", "x", "can't span two blocks").await;
     // ADR-0047: a repeat would cut again
     refused(&graph, "Mon, Tue", "Mon", "would replace again").await;
-    refused(&graph, "on Mon", "on\n- Mon", "would be split").await;
+    refused(&graph, "on Mon", "on\n- Mon", "LogSeq splits a block").await;
     refused(&graph, "Bob", "{{query Bob}}", "{{ starts a macro").await;
     refused(&graph, "Ask", "TODO Ask", "task marker").await;
     refused(&graph, "agent-memory:: true\n", "", "agent-memory:: true and the property lines").await;

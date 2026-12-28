@@ -64,7 +64,7 @@ pub const BUILT_IN_KEYS: [&str; 57] = [
 ];
 
 /// The words that make a block a task when it starts with one.
-pub(super) const TASK_MARKERS: [&str; 11] =
+const TASK_MARKERS: [&str; 11] =
     ["TODO", "DOING", "DONE", "NOW", "LATER", "WAITING", "WAIT", "CANCELED", "CANCELLED", "STARTED", "IN-PROGRESS"];
 
 /// What LogSeq reads as more than text wherever it sits in a line.
@@ -82,7 +82,7 @@ const MARKUP: [(&str, Reason); 10] = [
 ];
 
 /// Why a text was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     TooManyChars,
     TooManyBlocks,
@@ -278,34 +278,6 @@ pub struct Finding<'a> {
 /// a block already holds cannot hide a split. A line LogSeq takes out of a fence ([`Reason::DroppedFromFence`]) is not
 /// such a line: the fence stands without it.
 pub fn findings(content: &str) -> Vec<Finding<'_>> {
-    walk(content).0
-}
-
-/// Which lines of `content` are a code block: those of a fence [`findings`] trusts and sees closed, its own lines
-/// included. What they hold is only text.
-pub(super) fn code_lines(content: &str) -> Vec<bool> {
-    walk(content).1
-}
-
-/// Whether LogSeq would make more than one block of `content`: a later line it splits off, outside a closed fence.
-/// Lines that hold an unusual character are judged as any other, which [`findings`] does not do for them.
-pub(super) fn splits(content: &str) -> bool {
-    let cuts = |line: &str| {
-        let rest = line.trim_start_matches(BLANKS);
-        bullet(rest).is_some() || hashed(rest)
-    };
-    let plain: String = content.chars().map(|c| if unusual(c) { 'x' } else { c }).collect();
-    [content, &plain].into_iter().any(|text| {
-        findings(text).iter().any(|finding| match finding.reason {
-            Reason::Cut => true,
-            Reason::UnclosedFence => finding.text.split('\n').skip(1).any(cuts),
-            _ => false,
-        })
-    })
-}
-
-fn walk(content: &str) -> (Vec<Finding<'_>>, Vec<bool>) {
-    let mut code = vec![false; content.split('\n').count()];
     let mut found = Vec::new();
     if content.trim_matches(PADDING) != content {
         found.push(Finding { line: 1, reason: Reason::Padded, text: content });
@@ -329,9 +301,6 @@ fn walk(content: &str) -> (Vec<Finding<'_>>, Vec<bool>) {
             (now, spoiled) = (None, true);
         }
         found.extend(reason.map(|reason| Finding { line: index + 1, reason, text: line }));
-        if let (Some((_, opened, _)), None, None) = (fence, now, reason) {
-            code[opened - 1..=index].fill(true);
-        }
         if now != open {
             fence = now.map(|run| (run, index + 1, at));
         }
@@ -340,7 +309,7 @@ fn walk(content: &str) -> (Vec<Finding<'_>>, Vec<bool>) {
     if let Some((_, line, at)) = fence {
         found.push(Finding { line, reason: Reason::UnclosedFence, text: &content[at..] });
     }
-    (found, code)
+    found
 }
 
 /// Why one line of a block is refused, `fence` being the one the lines before it leave open, `spoiled` whether they
@@ -427,10 +396,10 @@ pub(super) fn inline(line: &str) -> Option<Reason> {
         .then_some(Reason::Schedule)
 }
 
-/// Whether the character is a space or control character that is not stored as it looks. The newline is stored.
+/// Whether the character is a space or control character that is not stored as it looks.
 pub(super) fn unusual(c: char) -> bool {
     let invisible = matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-    c != '\n' && !BLANKS.contains(&c) && (c.is_whitespace() || c.is_control() || invisible)
+    !BLANKS.contains(&c) && (c.is_whitespace() || c.is_control() || invisible)
 }
 
 /// Whether the text of a line starts in a way that is only text.
@@ -484,7 +453,7 @@ fn list_item(rest: &str) -> Option<&str> {
 }
 
 /// The backticks or tildes a fence line starts with.
-fn fence_run(text: &str) -> Option<&str> {
+pub(super) fn fence_run(text: &str) -> Option<&str> {
     let fence = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let length = text.len() - text.trim_start_matches(fence).len();
     (length >= 3).then(|| &text[..length])
