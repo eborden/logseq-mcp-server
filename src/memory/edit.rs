@@ -94,7 +94,7 @@ pub(super) enum Refused {
     PropertyLine,
     /// The result holds something a memory is not written with, which the block did not hold
     Adds(Reason),
-    /// Markup that runs over lines would lose a part, such as its end
+    /// A line of markup that runs over lines, such as its end, would be removed, changed or moved
     Markup,
     /// A line of the first block that goes back as it is would not
     KeptProperty,
@@ -133,8 +133,8 @@ impl fmt::Display for Refused {
             Refused::PropertyLine => f.write_str("old_str touches a property line (key:: value) of the block, which goes back as it is"),
             Refused::Adds(reason) => write!(f, "the result would hold what a memory is not written with: {}", Refusal { line: None, reason: *reason }),
             Refused::Markup => f.write_str(
-                "the replacement removes a part of markup that runs over lines (#+, $$, \\begin, [: or HTML), or puts a : line \
-                 under another, either of which could make LogSeq merge the blocks that follow into this one",
+                "the replacement removes, changes or moves a line of markup that runs over lines (#+, $$, \\begin, [:, HTML or a \
+                 : line), which could make LogSeq merge the blocks that follow into this one; edit only the lines between",
             ),
             Refused::KeptProperty => f.write_str(
                 "agent-memory:: true and the property lines LogSeq acts on (id, title, alias, tags and the like) go back exactly \
@@ -267,25 +267,51 @@ fn judge_content(held: &str, result: &str, matched: std::ops::Range<usize>) -> R
     if let Some((reason, _)) = new.first() {
         return Err(Refused::Adds(*reason));
     }
-    // an arrow is only text, but for one that ends a comment
-    let comment = held.contains("<!--");
-    let spans = |content: &str| {
-        let tags = content.split('<').skip(1).filter(|after| after.starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c)));
-        let ends = if comment { content.matches("-->").count() } else { 0 };
-        SPANS.iter().map(|mark| content.matches(mark).count()).chain([tags.count(), ends]).collect::<Vec<_>>()
+    keeps_markup(&held, &result)
+}
+
+/// The lines that hold a part of markup that runs over lines, in order, each with whether it is in a code block.
+/// `comment` and `hiccup` are whether the block holds what an arrow or a bracket would end.
+fn markup_lines(content: &str, comment: bool, hiccup: bool) -> Vec<(bool, &str)> {
+    let tag = |after: &str| after.starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c));
+    let marks = |line: &str| {
+        SPANS.iter().any(|mark| line.contains(mark))
+            || line.split('<').skip(1).any(tag)
+            || (comment && line.contains("-->"))
+            || (hiccup && line.contains(']'))
+            // a drawer's own lines, and a definition
+            || (line.trim_start().starts_with(':') && (is_property(line) || is_definition(line)))
     };
-    let lost = spans(&held).iter().zip(spans(&result)).any(|(before, after)| after < *before);
-    if lost || definitions(&result) > definitions(&held) {
+    content.split('\n').zip(code_lines(content)).filter(|(line, _)| marks(line)).map(|(line, code)| (code, line)).collect()
+}
+
+/// Markup that runs over lines ends where its end stands, so with that line gone, changed or moved LogSeq may read the
+/// blocks that follow into this one. Its lines go back as they are and in their order, those shown as code included,
+/// unless the block holds none outside code.
+fn keeps_markup(held: &str, result: &str) -> Result<(), Refused> {
+    let (comment, hiccup) = (held.contains("<!--"), held.contains("[:"));
+    let (before, after) = (markup_lines(held, comment, hiccup), markup_lines(result, comment, hiccup));
+    let live = before.iter().chain(&after).any(|&(code, _)| !code);
+    if live && before != after {
+        return Err(Refused::Markup);
+    }
+    // a definition takes what follows it, so from the first one on the block stays as it is
+    let from_first = |content: &str| content.split('\n').skip_while(|line| !is_definition(line)).map(str::to_owned).collect::<Vec<_>>();
+    if definitions(result) > definitions(held) || (definitions(result) > 0 && from_first(held) != from_first(result)) {
         return Err(Refused::Markup);
     }
     Ok(())
+}
+
+fn is_definition(line: &str) -> bool {
+    line.trim_start().strip_prefix(':').is_some_and(|rest| rest.starts_with([' ', '\t']))
 }
 
 /// The `: ` lines that stand right under another line: LogSeq reads a definition list there, which takes the blocks that
 /// follow in the file.
 fn definitions(content: &str) -> usize {
     let lines: Vec<&str> = content.split('\n').collect();
-    lines.windows(2).filter(|pair| !pair[0].trim().is_empty() && pair[1].trim_start().starts_with(": ")).count()
+    lines.windows(2).filter(|pair| !pair[0].trim().is_empty() && is_definition(pair[1])).count()
 }
 
 /// Everything in a content that a memory is not written with, each under what makes it the same one after an edit
@@ -682,6 +708,27 @@ mod tests {
             assert_eq!(on(content, old, new), Err(Refused::Markup), "{content:?}");
         }
         assert_eq!(on("#+BEGIN_SRC\ncode\n#+END_SRC", "code", "more code").unwrap(), "#+BEGIN_SRC\nmore code\n#+END_SRC");
+    }
+
+    #[test]
+    fn markup_that_runs_over_lines_is_not_reordered_or_moved_into_code() {
+        for (content, old, new) in [
+            ("<div>\ntext\n</div>", "<div>\ntext\n</div>", "</div>\ntext\n<div>"),
+            ("#+BEGIN_SRC\ncode\n#+END_SRC", "#+BEGIN_SRC\ncode\n#+END_SRC", "#+END_SRC\ncode\n#+BEGIN_SRC"),
+            // the end moved up into a code block the block holds above its start
+            ("```\nfoo\n```\n<div>\ntext\n</div>", "foo\n```\n<div>\ntext\n</div>", "foo\n</div>\n```\n<div>\ntext"),
+            // the end of hiccup is a bracket alone
+            ("[:div \"x\"\n]\nmore", "\n]", ""),
+            // a definition list keeps what follows it
+            ("a\n: def\nend", "\nend", ""),
+        ] {
+            assert_eq!(on(content, old, new), Err(Refused::Markup), "{content:?}: {old:?} -> {new:?}");
+        }
+        assert_eq!(on("term\n\n:\tdef", "term\n\n", "term\n"), Err(Refused::Markup));
+        assert_eq!(on("<div>\ntext\n</div>", "text", "more").unwrap(), "<div>\nmore\n</div>");
+        assert_eq!(on("a\n: def", "a", "b").unwrap(), "b\n: def");
+        // code in a block with no markup outside code is only text
+        assert_eq!(on("```\nVec<u8>\n```", "u8", "u16").unwrap(), "```\nVec<u16>\n```");
     }
 
     #[test]
