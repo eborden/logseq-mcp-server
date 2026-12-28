@@ -200,6 +200,34 @@ describe('logseq_memory_str_replace - Integration', () => {
     await refused('o', 'x', 'times');
   });
 
+  it('sends back the macros and references a block holds, and never makes one LogSeq showed run', async () => {
+    const page = `${NS}/macros`;
+    const created = await callTool(server, 'logseq_memory_create', { path: '/memories/macros', file_text: '- A first note' });
+    expect(created.value.changed).toBe(true);
+    const why = (await block('Why')).uuid;
+    const running = `Run {{query [[project atlas]]}} daily, see ((${why}))`;
+    const shown = 'write _{{video shown}}_ as it is';
+    await writer.call('logseq.Editor.appendBlockInPage', [page, `${running}\n${shown}\nend`]);
+    await settled();
+    /** How many macros LogSeq has read in the block. */
+    const macros = async () => {
+      const rows = await client.executeDatalogQuery<Array<[{ 'block/macros'?: unknown[]; macros?: unknown[] }]>>(
+        '[:find (pull ?b [{:block/macros [:db/id]}]) :in $ ?n :where [?p :block/name ?n] [?b :block/page ?p] [?b :block/macros]]', page);
+      return rows.map(([row]) => (row.macros ?? row['block/macros'] ?? []).length);
+    };
+    expect(await macros()).toEqual([1]);
+
+    for (const [old_str, new_str] of [['daily', 'weekly'], ['\nend', '\nthe end']]) {
+      const { first } = await run(old_str, new_str, 'macros');
+      expect(first.value.changed, old_str).toBe(true);
+    }
+    // the underscore stays and would no longer open: LogSeq would run what it showed
+    await refused('write _', 'write _ ', 'may be shown as text', 'macros');
+    await refused('the end', '{{query (todo now)}}', 'macro', 'macros');
+    expect(await macros()).toEqual([1]);
+    expect((await contents(page)).at(-1)).toBe(`0 ${running.replace('daily', 'weekly')}\n${shown}\nthe end`);
+  });
+
   it('never edits a page that is not a memory, or a path with no page', async () => {
     await refused('my own', 'yours', 'is not a memory', 'unmarked');
     await refused('a', 'b', 'there is no memory', 'nowhere');
