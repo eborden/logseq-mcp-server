@@ -56,16 +56,37 @@ export async function readGraph(client: LogseqClient, graphDir: string): Promise
   };
 }
 
-/** The graph once LogSeq has stopped writing: two reads a while apart that agree. It saves files after a delay. */
+/**
+ * The graph once LogSeq has stopped writing: three reads, some seconds from first to last, that agree. It saves a file
+ * after its database changes, so two reads close together can agree on the old file.
+ */
 export async function settledGraph(client: LogseqClient, graphDir: string): Promise<Graph> {
   let last = await readGraph(client, graphDir);
+  let agreed = 0;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await sleep(1500);
     const next = await readGraph(client, graphDir);
-    if (JSON.stringify(next) === JSON.stringify(last)) return next;
+    agreed = JSON.stringify(next) === JSON.stringify(last) ? agreed + 1 : 0;
+    if (agreed === 2) return next;
     last = next;
   }
   throw new Error('the graph never settled');
+}
+
+/**
+ * The graph once LogSeq has saved a write of `page`. It can write the file seconds after its database shows the change,
+ * which is longer than `settledGraph` watches for, so first wait for the file to differ from what it was `before`.
+ */
+export async function savedGraph(client: LogseqClient, graphDir: string, before: Graph, page: string): Promise<Graph> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const text = await readFile(join(graphDir, fileOf(page)), 'utf-8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (text !== before.files[fileOf(page)]) return settledGraph(client, graphDir);
+    await sleep(200);
+  }
+  throw new Error(`${page}: the write was never saved to its file`);
 }
 
 /** Everything of `of` that is not of a page in `writes`. */

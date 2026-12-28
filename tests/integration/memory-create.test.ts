@@ -6,7 +6,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { openWriteGate, PROBE_PREFIX, WRITE_ENV, type Writer } from '../../scripts/lib/write-target.js';
 import { connectFixture } from './helpers/fixture-client.js';
-import { blocksOf, callTool, contentsOf, expectOnly, fileOf, isMemory, readGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
+import { blocksOf, callTool, contentsOf, expectOnly, fileOf, isMemory, readGraph, savedGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
 import { connectMcpToApi } from './helpers/server-under-test.js';
 
 /**
@@ -39,7 +39,8 @@ describe('logseq_memory_create - Integration', () => {
   async function run(args: Record<string, unknown>, writes: string[] = []): Promise<Result> {
     const before = await settled();
     const first = await call(args);
-    const after = await settled();
+    const wrote = first.value.changed === true && writes.length > 0;
+    const after = wrote ? await savedGraph(client, writer.graphDir, before, writes[0]) : await settled();
     expectOnly(before, after, writes);
     const second = await call(args);
     expect(await settled(), 'the graph after the same command again').toEqual(after);

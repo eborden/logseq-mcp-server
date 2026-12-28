@@ -6,7 +6,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { openWriteGate, PROBE_PREFIX, WRITE_ENV, type Writer } from '../../scripts/lib/write-target.js';
 import { connectFixture } from './helpers/fixture-client.js';
-import { blocksOf, callTool, contentsOf, expectOnly, fileOf, isMemory, readGraph, settledGraph, sleep, type Block, type Graph, type Result } from './helpers/memory-write.js';
+import { blocksOf, callTool, contentsOf, expectOnly, fileOf, isMemory, readGraph, savedGraph, settledGraph, sleep, type Block, type Graph, type Result } from './helpers/memory-write.js';
 import { connectMcpToApi } from './helpers/server-under-test.js';
 
 /**
@@ -51,7 +51,7 @@ describe('logseq_memory_str_replace - Integration', () => {
   async function run(old_str: string, new_str: string, path = 'terse-prs'): Promise<{ first: Result; second: Result }> {
     const before = await settled();
     const first = await replace(path, old_str, new_str);
-    const after = await settled();
+    const after = first.value.changed === true ? await savedGraph(client, writer.graphDir, before, `${NS}/${path}`) : await settled();
     expectOnly(before, after, first.value.changed === true ? [`${NS}/${path}`] : []);
     const second = await replace(path, old_str, new_str);
     expect(await settled(), 'the graph after the same call again').toEqual(after);
