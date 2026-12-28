@@ -13,6 +13,11 @@ use crate::memory::file_text::{
 /// one may have lost its end, and LogSeq would then merge the blocks that follow into it.
 const SPANS: [&str; 9] = ["#+", "$$", "\\begin", "\\end", "\\[", "\\]", "\\(", "\\)", "[:"];
 
+/// What, around a macro or a reference, can make LogSeq read it as text: an escape, code, a link, math, HTML, emphasis
+/// and the like. LogSeq also shows one as text when a letter or a mark stands right before it (probed on the fixture,
+/// #920).
+const QUOTES: [char; 15] = ['\\', '`', '[', ']', '(', ')', '$', '<', '>', '@', '=', '~', '*', '_', '^'];
+
 /// The `old_str` and `new_str` of a call. It can only be made by parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
@@ -94,6 +99,8 @@ pub(super) enum Refused {
     PropertyLine,
     /// The result holds something a memory is not written with, which the block did not hold
     Adds(Reason),
+    /// What stands around a macro or a reference the block holds would change
+    Requoted,
     /// A line of markup that runs over lines, such as its end, would be removed, changed or moved
     Markup,
     /// A line of the first block that goes back as it is would not
@@ -132,6 +139,11 @@ impl fmt::Display for Refused {
             ),
             Refused::PropertyLine => f.write_str("old_str touches a property line (key:: value) of the block, which goes back as it is"),
             Refused::Adds(reason) => write!(f, "the result would hold what a memory is not written with: {}", Refusal { line: None, reason: *reason }),
+            Refused::Requoted => f.write_str(
+                "the block holds a macro or block reference, and the replacement changes what stands around it, which could turn \
+                 text into one that runs; leave the character right before it, and the block's \\ ` [ ] ( ) $ < > @ = ~ * _ ^ \
+                 characters, as they are",
+            ),
             Refused::Markup => f.write_str(
                 "the replacement removes, changes or moves a line of markup that runs over lines (#+, $$, \\begin, [:, HTML or a \
                  : line), which could make LogSeq merge the blocks that follow into this one; edit only the lines between",
@@ -339,8 +351,6 @@ struct Construct<'a> {
     at: std::ops::Range<usize>,
     text: &'a str,
     reason: Reason,
-    /// Whether it stands between backticks, where LogSeq only shows it
-    quoted: bool,
 }
 
 /// The macros and references of `content` that are not in a code block, one inside another counted with it. An opening
@@ -365,35 +375,65 @@ fn constructs(content: &str) -> Vec<Construct<'_>> {
     pairs.sort_unstable_by_key(|&(from, ..)| from);
     let code = code_lines(content);
     let mut found: Vec<Construct<'_>> = Vec::new();
-    let (mut line, mut line_start, mut seen) = (0, 0, 0);
+    let (mut line, mut seen) = (0, 0);
     for (from, end, reason) in pairs {
         if found.last().is_some_and(|last| from < last.at.end) {
             continue;
         }
-        for (at, _) in content[seen..from].match_indices('\n') {
-            (line, line_start) = (line + 1, seen + at + 1);
-        }
+        line += content[seen..from].matches('\n').count();
         seen = from;
         if !code[line] {
-            // a run of backticks that nothing closes is only text
-            let opened = content[line_start..from].split(|c| c != '`').filter(|run| !run.is_empty()).count() % 2 == 1;
-            let quoted = opened && content[end..].split('\n').next().is_some_and(|rest| rest.contains('`'));
-            found.push(Construct { at: from..end, text: &content[from..end], reason, quoted });
+            found.push(Construct { at: from..end, text: &content[from..end], reason });
         }
     }
     found
 }
 
+/// A [`QUOTES`] character, and after a `\` the character it may escape.
+type Quote = (char, Option<char>);
+
+/// A construct, the number of quoting characters before it and the character right before it (`None` for a space or the
+/// start of a line).
+type Placed<'a> = (&'a str, usize, Option<char>);
+
+/// The quoting characters of `content` outside its code blocks and `found`, and where each construct stands.
+fn surroundings<'a>(content: &str, found: &[Construct<'a>]) -> (Vec<Quote>, Vec<Placed<'a>>) {
+    let (mut quotes, mut placed) = (Vec::new(), Vec::new());
+    let mut next = found.iter().peekable();
+    let (mut at, mut inside_to) = (0, 0);
+    for (line, code) in content.split('\n').zip(code_lines(content)) {
+        for (offset, c) in line.char_indices() {
+            let here = at + offset;
+            if let Some(construct) = next.next_if(|construct| construct.at.start == here) {
+                let before = content[..here].chars().next_back().filter(|c| !matches!(c, ' ' | '\t' | '\n'));
+                placed.push((construct.text, quotes.len(), before));
+                inside_to = construct.at.end;
+            }
+            if !code && here >= inside_to && QUOTES.contains(&c) {
+                quotes.push((c, content[here + c.len_utf8()..].chars().next().filter(|_| c == '\\')));
+            }
+        }
+        at += line.len() + 1;
+    }
+    (quotes, placed)
+}
+
 /// Both contents with their macros, references and unusual characters replaced by a letter, so that editing the text
-/// around one that the block holds is not read as adding it. Refused when the result holds one the block did not: another text, one more
-/// of the same, or one that was only shown as code.
+/// around one that the block holds is not read as adding it. Refused when the result holds one the block did not (another
+/// text, or one more of the same), or when what could make one of them read as text is no longer as it was around it:
+/// whether LogSeq runs it is not guessed at.
 fn masked(held: &str, result: &str) -> Result<(String, String), Refused> {
     let (before, after) = (constructs(held), constructs(result));
-    let all = |found: &[Construct<'_>], live: bool| found.iter().filter(|c| !live || !c.quoted).map(|c| c.text.to_owned()).collect::<Vec<_>>();
-    for live in [false, true] {
-        if let Some(added) = more(all(&before, live), all(&after, live)).first() {
-            let reason = after.iter().find(|construct| construct.text == added).map_or(Reason::Macro, |construct| construct.reason);
-            return Err(Refused::Adds(reason));
+    let texts = |found: &[Construct<'_>]| found.iter().map(|c| c.text.to_owned()).collect::<Vec<_>>();
+    let added = more(texts(&before), texts(&after));
+    if let Some(added) = added.first() {
+        let reason = after.iter().find(|construct| construct.text == added).map_or(Reason::Macro, |construct| construct.reason);
+        return Err(Refused::Adds(reason));
+    }
+    if !after.is_empty() {
+        let ((quotes, placed), (quotes_now, placed_now)) = (surroundings(held, &before), surroundings(result, &after));
+        if quotes != quotes_now || !more(placed, placed_now).is_empty() {
+            return Err(Refused::Requoted);
         }
     }
     let mask = |content: &str, found: &[Construct<'_>]| -> String {
@@ -682,12 +722,6 @@ mod tests {
             ("run {{query a}} now", "query a", "query b", Reason::Macro),
             ("run {{query\nalpha}} now", "alpha", "beta", Reason::Macro),
             ("run {{q}} now", "now", "{{q}}", Reason::Macro),
-            // code made live
-            ("`{{q}}`", "`{{q}}`", "{{q}}", Reason::Macro),
-            // by removing the closing backtick alone, or a pair of two
-            ("`{{q}}`", "}}`", "}}", Reason::Macro),
-            ("``{{q}}``", "``{{q}}``", "{{q}}", Reason::Macro),
-            (&format!("```\n(({UUID}))\n```"), &format!("```\n(({UUID}))\n```"), &format!("(({UUID}))"), Reason::BlockReference),
             // a priority block stays one, but DONE is not the TODO it was
             ("TODO call", "TODO", "DONE", Reason::TaskMarker),
             // a quote carries no right to what a line of text could not hold
@@ -729,6 +763,44 @@ mod tests {
         assert_eq!(on("a\n: def", "a", "b").unwrap(), "b\n: def");
         // code in a block with no markup outside code is only text
         assert_eq!(on("```\nVec<u8>\n```", "u8", "u16").unwrap(), "```\nVec<u16>\n```");
+    }
+
+    #[test]
+    fn a_macro_written_as_text_is_not_made_to_run() {
+        let reference = format!("(({UUID}))");
+        let swapped = |content: String, old: &str, new: &str| (content, old.to_owned(), new.to_owned());
+        for (content, old, new) in [
+            swapped("shown \\{{video x}}".to_owned(), "\\{{", "{{"),
+            swapped("[see {{video z}}](https://example.com)".to_owned(), "[see {{video z}}](https://example.com)", "{{video z}}"),
+            swapped("`` ` {{video y}} ``".to_owned(), "`` ` {{video y}} ``", "{{video y}}"),
+            swapped("`{{q}}`".to_owned(), "`{{q}}`", "{{q}}"),
+            swapped("`{{q}}`".to_owned(), "}}`", "}}"),
+            swapped("``{{q}}``".to_owned(), "``{{q}}``", "{{q}}"),
+            // the escape moved off the braces
+            swapped("a \\{{video x}}".to_owned(), "a \\", "\\a "),
+            // the quoting is on another line
+            swapped("a `\n{{q}}\n` b".to_owned(), "a `", "a"),
+            // emphasis and math show one as text, at any distance
+            swapped("a *{{video x}}* b".to_owned(), "*{{video x}}*", "{{video x}}"),
+            swapped("_a {{video x}} b_".to_owned(), "_a", "a"),
+            swapped("2*3 {{video x}} 4*5".to_owned(), "2*3", "6"),
+            swapped("$a {{video x}} b$".to_owned(), "$a", "a"),
+            // and so does a letter or a mark right before it
+            swapped("a{{video x}}b".to_owned(), "a{", "a {"),
+            swapped("x.{{video x}}".to_owned(), "x.", "x "),
+            swapped("a,{{video x}}".to_owned(), ",", " "),
+            swapped(format!("shown \\{reference}"), "shown \\", "shown "),
+            swapped(format!("`` ` {reference} ``"), "`` ` ", ""),
+            // a block's own code block removed
+            swapped(format!("``` {{.x}}\n{reference}\n```"), "``` {.x}\n", ""),
+        ] {
+            let refused = on(&content, &old, &new);
+            assert!(matches!(refused, Err(Refused::Requoted | Refused::Adds(_))), "{content:?}: {old:?} -> {new:?}: {refused:?}");
+        }
+        // the words around one are edited, and one is removed with its quoting
+        assert_eq!(on("(see {{q}}) today", "today", "now").unwrap(), "(see {{q}}) now");
+        assert_eq!(on("use `{{q}}` here", "`{{q}}` ", "").unwrap(), "use here");
+        assert_eq!(on("`{{q}}` x", "x", "y").unwrap(), "`{{q}}` y");
     }
 
     #[test]
