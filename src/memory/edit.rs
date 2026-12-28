@@ -215,7 +215,7 @@ fn more<K: Ord>(before: impl IntoIterator<Item = K>, after: impl IntoIterator<It
 
 /// What any block's result must be.
 fn judge_text(held: &str, result: &str) -> Result<(), Refused> {
-    if result.len() > held.len() && result.chars().nth(MAX_TEXT_CHARS).is_some() {
+    if result.chars().nth(MAX_TEXT_CHARS).is_some() && result.chars().count() > held.chars().count() {
         return Err(Refused::Adds(Reason::TooManyChars));
     }
     if more(held.split('\n'), result.split('\n')).iter().any(|line| line.chars().nth(MAX_LINE_CHARS).is_some()) {
@@ -714,6 +714,9 @@ mod tests {
         let big = format!("{lines}{lines}x");
         assert_eq!(on(&big, "x", "").map(|_| ()), Err(Refused::Blank));
         assert_eq!(on(&big, "\nx", "").map(|_| ()), Ok(()));
+        // counted in characters: as many bytes, and one character more
+        let over = format!("{lines}\u{e9}x");
+        assert_eq!(on(&over, "\u{e9}", "ab"), Err(Refused::Adds(Reason::TooManyChars)));
     }
 
     /// The first block's text is all an update leaves of the page's properties.
