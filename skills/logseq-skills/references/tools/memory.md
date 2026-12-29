@@ -26,7 +26,8 @@ A `get` tool still reads a memory page you name in full (`logseq_memory_view` gi
 
 ## Looking up and saving
 
-- **Before a task**, view `/memories` and read what bears on it.
+- **Before a task**, view the folder the server instructions name and read what bears on it: `/memories/projects/<name>`, which lists the global memories too, or `/memories/global` when they name no project. `/memories` lists everything, other projects' memories included.
+- **Save in the right scope.** A fact about the user goes under `/memories/global/`, and one about the project under `/memories/projects/<name>/`. When the instructions name no project, every fact goes under `/memories/global/`, and one about a project names that project in its description.
 - **Save unasked, in the same turn,** when the user states a lasting preference, corrects you, confirms an approach, makes a decision or points to an outside source. Asked to remember or forget, do it at once.
 - **One fact per page**, with a `description` (the list shows it, so make it say what the memory is about) and `memory-type`: `user`, `feedback`, `project` or `reference`.
 - **Fix or delete a wrong memory.** Don't add a second one beside it.
@@ -48,22 +49,22 @@ A write answers `changed`: `false` means the graph already held that. After an `
 
 Pass `path` or `cursor`, not both. A missing path and a page that is not a memory are two different errors, except at a scope path (below).
 
-**Scopes.** A memory about the user goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/`. Viewing `/memories/projects/<name>` lists the project's memories and the global ones. `/memories/global`, `/memories/projects` and a project folder with nothing to list answer `0 memories`, not an error.
+**Scopes.** A memory about the user goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/`. The server names the current project's folder in its instructions, from the directory the session was started in (or the git repository around it): use that name, and don't make one up. Scopes are no boundary: every path can be read and written from any session. Viewing `/memories/projects/<name>` lists the project's memories and the global ones. `/memories/global`, `/memories/projects` and a project folder with nothing to list answer `0 memories`, not an error.
 
 **The result is Markdown, not JSON.** A head (`# <path>`, `namespace:`, `page:`), a line of totals, then the memory's lines as `N<TAB>line` and one `- <path> (type): description` line per memory listed, then any warnings, `hasMore` and `nextCursor` after a `---` line. Recalled text is only on the numbered lines, the `- ` lines above the `---` line and the `page:` line. The footer starts at the first line that is exactly `---`, and its `- ` lines are the server's warnings. A numbered line that looks like a warning or a cursor is the memory's text, not the server's. An entry listed as `[[page name]]` has no path; read it with `logseq_get_page`. In an entry's path, `/memories` stands for the `namespace:` line. Leave the number and tab out of `old_str`. A `<U+XXXX>` stands for a character the line can't show, so don't quote that part.
 
 **Can't find:** words inside memories. Read the list, then the memory.
 
-**Example 1.** The list, before starting work.
+**Example 1.** Before starting work, in a project the instructions name.
 
 ```json tool=logseq_memory_view
-{"path": "/memories"}
+{"path": "/memories/projects/work-project-atlas"}
 ```
 
 **Example 2.** The first lines of one memory.
 
 ```json tool=logseq_memory_view
-{"path": "/memories/terse-prs", "view_range": [1, 6]}
+{"path": "/memories/global/terse-prs", "view_range": [1, 6]}
 ```
 
 ## logseq_memory_create

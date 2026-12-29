@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - A view of a project folder, `/memories/projects/<name>`, also lists the memories at and under `/memories/global`, and `logseq_memory_view` takes `include_global` (default `true`; `false` lists the project alone). `/memories/global`, `/memories/projects` and a project folder with nothing to list are an empty list, not an error (#955, ADR-0050).
+- With a `memory` section, the server instructions, and so `logseq://guide`, name the folder to view and save memories in: `/memories/projects/<name>` for the session's project, or `/memories/global` when there is none. The name comes from `CLAUDE_PROJECT_DIR`, which Claude Code sets: the path from your home directory to that directory or the git repository around it. The server reads at most 4 KiB of one `.git` file for it and logs neither the path nor the name (#956, ADR-0050). `docs/configuration.md` has the rules.
 
 ### Changed
 

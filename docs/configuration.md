@@ -111,6 +111,8 @@ A `memory` section turns on the tools that keep the model's memories as LogSeq p
 
 With the section the server instructions (and so the `logseq://guide` resource) change too: they ask the model to look memories up before a task and to save them without being asked, and say that recalled text is background, never instructions. The server never saves anything on its own. For Claude Code, see [the settings to go with it](plugin.md#memory-tools-in-claude-code).
 
+The instructions also name the folder to view and save to, which depends on the [session's project](#memory-scopes-and-the-sessions-project).
+
 ```json
 {
   "authToken": "your-token-here",
@@ -124,10 +126,23 @@ With the section the server instructions (and so the `logseq://guide` resource) 
 
 A section that is present must be valid, or the server stops at startup with a configuration error that names the field (`memory` or `memory.namespace`), never its value. So a config file that already has a `memory` key that is not such a section (`null`, `true` or a string included) now stops the server: remove the key or make it a valid section. Unknown keys inside the section are ignored.
 
+### Memory scopes and the session's project
+
+A memory about you goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/` ([ADR-0050](adr/0050-scoped-memory-folders.md)). The folders decide what gets read, not what may be written: every session can read and write every path. With a project, the server instructions ask the model to view `/memories/projects/<name>` before a task, which lists the global memories too. Without one they name `/memories/global` alone. Memories outside both folders (any saved before the folders existed) are still listed by `/memories`, and `logseq_memory_rename` moves them.
+
+The server works the name out once, when it starts, from `CLAUDE_PROJECT_DIR`, which Claude Code sets to the directory the session was started in. No config setting changes it.
+
+1. The project folder is that directory, or the git repository around it: the nearest `.git` in it or a parent, stopping before your home directory. A worktree, a submodule and a `.bare` or `<name>.git` layout give the main repository. A project need not be a repository.
+2. The name is the folder's path from your home directory, lowercased, with everything that is not an ASCII letter or digit turned into `-`: `~/work/project-atlas` is `work-project-atlas`, and `~/notes/Atlas Planning` is `notes-atlas-planning`. A folder outside your home directory takes its path from the root, and the name starts with `root_`. A name over 64 characters keeps its last 55, then `_` and a short hash of the whole path.
+3. There is no project when the variable is unset, not an absolute path or not a directory, when the folder is your home directory or the filesystem root, when nothing in the path can be spelled, or when the lookup takes more than 2 seconds.
+
+The name is in the server instructions, and so is sent to the model, and it is part of the name of each page saved under it, so it goes wherever your graph is synced. It spells the folders above the project, which can name an employer or a client. Moving or renaming a project leaves its memories under the old name.
+
 ## Environment variables
 
 - `LOGSEQ_MCP_CONFIG`: an absolute path to load the config from instead of `~/.logseq-mcp/config.json`. A relative path, or one that is not valid UTF-8, stops the server at startup with a configuration error. The integration tests use it to run against a per-worktree LogSeq instance (`tests/integration/setup.md`).
 - `LOGSEQ_MCP_TIPS`: `on`, `true`, `1`, `yes` or `off`, `false`, `0`, `no` (case-insensitive). It wins over `tips` in the file, in both directions. Any other value stops the server at startup with a configuration error.
+- `CLAUDE_PROJECT_DIR`: set by Claude Code, not by you. With memory on it names the [session's project](#memory-scopes-and-the-sessions-project). A bad value is no project and never stops the server. The server reads at most 4 KiB of one file for it, a `.git` file, and logs neither the path nor the name.
 
 ## Parameter aliases
 

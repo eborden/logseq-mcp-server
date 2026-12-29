@@ -37,7 +37,7 @@ Under a plugin, the tools appear as `mcp__plugin_logseq_logseq__logseq_*`. The s
 
 ## Memory tools in Claude Code
 
-The [memory tools](configuration.md#memory-tools-opt-in) are off until the config has a `memory` section. With them on, the server's instructions ask the model to look memories up before a task and to save them without being asked. In Claude Code's `settings.json`:
+The [memory tools](configuration.md#memory-tools-opt-in) are off until the config has a `memory` section. With them on, the server's instructions ask the model to look memories up before a task and to save them without being asked. Claude Code passes the server the directory a session was started in, so the instructions also name that project's memory folder, beside the global one ([memory scopes](configuration.md#memory-scopes-and-the-sessions-project)). In Claude Code's `settings.json`:
 
 ```json
 {
