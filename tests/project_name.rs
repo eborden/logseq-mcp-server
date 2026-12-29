@@ -151,6 +151,19 @@ fn a_bare_repository_named_dot_git_gives_its_name_without_the_suffix() {
 }
 
 #[test]
+fn a_part_that_would_leave_a_dot_or_two_is_no_bare_repository() {
+    let world = World::new();
+    for (folder, part) in [("two-dots", "...git"), ("one-dot", "..git")] {
+        // taken as a name, `...git` would give `<home>/x/..`: the home directory, spelled so that the check misses it
+        world.file(&format!("home/work/{folder}/.git"), format!("gitdir: {}/x/{part}\n", world.path("home").display()));
+        assert_eq!(world.project(&format!("home/work/{folder}")), Some(format!("work-{folder}")), "{part}");
+        // an earlier part that does name one still counts
+        world.file(&format!("home/work/{folder}-nested/.git"), format!("gitdir: ../../repos/atlas.git/{part}\n"));
+        assert_eq!(world.project(&format!("home/work/{folder}-nested")), named("repos-atlas"), "{part}");
+    }
+}
+
+#[test]
 fn a_submodule_is_in_its_superproject() {
     let world = World::new();
     world.dir("home/work/atlas/.git/modules/lib");

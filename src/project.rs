@@ -183,10 +183,11 @@ fn repository_of(gitdir: &Path) -> Option<PathBuf> {
     if let Some(at) = parts.iter().position(|part| *part == ".git" || *part == ".bare") {
         return Some(parts[..at].iter().collect());
     }
-    // a bare repository, `<name>.git`
+    // a bare repository, `<name>.git`. `...git` and `..git` name none: a `.` or `..` put back in the path would not be
+    // normalised, and could spell the home directory or the root
     let (at, stem) = parts.iter().enumerate().rev().find_map(|(at, part)| {
         let stem = part.as_encoded_bytes().strip_suffix(b".git")?;
-        (!stem.is_empty()).then_some((at, stem))
+        (!matches!(stem, b"" | b"." | b"..")).then_some((at, stem))
     })?;
     Some(parts[..at].iter().collect::<PathBuf>().join(path_from_bytes(stem)))
 }
