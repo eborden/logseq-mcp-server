@@ -22,7 +22,8 @@ pub const CREATE: &str = "logseq.Editor.createPage";
 pub const APPEND: &str = "logseq.Editor.appendBlockInPage";
 pub const UPDATE: &str = "logseq.Editor.updateBlock";
 pub const INSERT: &str = "logseq.Editor.insertBatchBlock";
-pub const WRITES: [&str; 4] = [CREATE, APPEND, UPDATE, INSERT];
+pub const DELETE: &str = "logseq.Editor.deletePage";
+pub const WRITES: [&str; 5] = [CREATE, APPEND, UPDATE, INSERT, DELETE];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
@@ -68,6 +69,9 @@ pub struct Graph {
     pub next: i64,
     pub format: Option<&'static str>,
     pub comma_keys: Vec<&'static str>,
+    pub favorites: Vec<&'static str>,
+    /// A fault every query after a `deletePage` meets, so the read back fails
+    pub after_delete: Option<Fault>,
     pub fault: Option<(&'static str, Fault)>,
 }
 
@@ -216,7 +220,11 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
     let text = |n: usize| args[n].as_str().unwrap().to_owned();
     Reply::Answer(match method {
         USER => json!({"preferredFormat": graph.format.unwrap_or("markdown")}),
-        CONFIGS => json!({"preferred-format": "markdown", "property/separated-by-commas": graph.comma_keys}),
+        CONFIGS => json!({"preferred-format": "markdown", "property/separated-by-commas": graph.comma_keys, "favorites": graph.favorites}),
+        QUERY if text(0).contains("starts-with?") => {
+            let prefix: String = serde_json::from_str(&text(1)).unwrap();
+            json!(graph.pages.iter().filter(|page| page.name.starts_with(&prefix)).map(|page| json!([page.name])).collect::<Vec<_>>())
+        }
         QUERY if text(0).contains(":file/path") => {
             let pattern: String = serde_json::from_str(&text(1)).unwrap();
             assert_eq!(pattern, r"(?i)(^|/)agent(___|%2F|\.)memories(___|%2F|\.)terse-prs\.(md|markdown|org)$");
@@ -321,6 +329,16 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
                 let put = if sibling { insert_after } else { |blocks: &mut Vec<Block>, target: &str, new: &mut Vec<Block>| insert_under(blocks, target, new) };
                 assert!(graph.pages.iter_mut().any(|page| put(&mut page.blocks, &target, &mut new)), "no block {target}");
             }
+            Value::Null
+        }
+        // LogSeq answers `null` whether or not it deleted anything
+        DELETE => {
+            assert_eq!(args.len(), 1);
+            if !noop {
+                let name = text(0);
+                graph.pages.retain(|page| page.name != name);
+            }
+            graph.fault = graph.after_delete.map(|fault| (QUERY, fault)).or(graph.fault);
             Value::Null
         }
         other => panic!("a memory tool called {other}"),

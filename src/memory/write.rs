@@ -28,6 +28,7 @@ const CREATE_PAGE: &str = "logseq.Editor.createPage";
 const APPEND_BLOCK: &str = "logseq.Editor.appendBlockInPage";
 const INSERT_BLOCKS: &str = "logseq.Editor.insertBatchBlock";
 const UPDATE_BLOCK: &str = "logseq.Editor.updateBlock";
+const DELETE_PAGE: &str = "logseq.Editor.deletePage";
 const PAGE_TREE: &str = "logseq.Editor.getPageBlocksTree";
 
 /// The blanks put in front of every later line of a block sent to `insertBatchBlock`, which takes up to two off each.
@@ -115,6 +116,8 @@ impl Stored {
 
 /// A page that is a memory.
 pub(super) struct MemoryPage {
+    /// The name of the page the read found it under: what a delete of it names
+    name: PageName,
     /// The block that holds the page's properties, and its text. `None` when the page has no such block
     property_block: Option<(PageBlock, String)>,
     /// The other top-level blocks
@@ -250,13 +253,43 @@ pub(super) async fn read<'a>(client: &LogseqClient, target: &'a Target) -> Resul
             _ => None,
         };
         let body = blocks.into_iter().map(|block| block.stored(target)).collect::<Result<_, _>>()?;
-        State::Memory(MemoryPage { property_block, body })
+        State::Memory(MemoryPage { name: target.name.clone(), property_block, body })
     } else if blocks.is_empty() && page.properties.is_none_or(|properties| properties.0.is_empty()) {
         State::Empty(EmptyPage(target))
     } else {
         State::NotMemory
     };
     Ok(Found { state, aliased, org })
+}
+
+/// Proof that a read found no page under the target's: what a delete also needs, since LogSeq keeps a page with pages
+/// under it, emptied (ADR-0046 point 7).
+pub(super) struct Childless(());
+
+fn under_query(name: &PageName) -> Query {
+    let text = "[:find ?name :in $ ?prefix :where [?p :block/name ?name] [(clojure.string/starts-with? ?name ?prefix)]]";
+    let prefix = PageName::new(&format!("{}/", name.as_str()));
+    Query { text: text.to_owned(), inputs: vec![DatalogInput::PageName(prefix)] }
+}
+
+/// Whether no page is under the target's, a memory or not, one only a link made included. `None` when one is. 1 query.
+pub(super) async fn childless(client: &LogseqClient, target: &Target) -> Result<Option<Childless>, ToolError> {
+    let query = under_query(&target.name);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    let under = parse::<Option<Vec<(IgnoredAny,)>>>(DATALOG_METHOD, &answer)?.ok_or_else(unanswered)?;
+    Ok(under.is_empty().then_some(Childless(())))
+}
+
+/// Delete the page of a memory: LogSeq removes its blocks and moves its file to `logseq/.recycle/`, and leaves the text
+/// of what refers to it as it is. LogSeq answers `null` whether or not it did anything: the caller asks [`gone`].
+pub(super) async fn delete_page(client: &LogseqClient, page: MemoryPage, _: Childless) -> Result<(), ToolError> {
+    client.call_api(DELETE_PAGE, &[json!(page.name.as_str())]).await?;
+    Ok(())
+}
+
+/// Whether no page has the target's name. 1 query.
+pub(super) async fn gone(client: &LogseqClient, target: &Target) -> Result<bool, ToolError> {
+    Ok(page_row(client, target).await?.is_none())
 }
 
 /// Proof that no file of the graph holds anything a write could replace under the name LogSeq gives the target's
@@ -405,6 +438,14 @@ mod tests {
     fn the_file_pattern_takes_each_spelling_of_the_namespace_in_any_folder_and_case() {
         let pattern = file_pattern(&PageName::new("agent/memories/projects/a_b-c"));
         assert_eq!(pattern, r"(?i)(^|/)agent(___|%2F|\.)memories(___|%2F|\.)projects(___|%2F|\.)a_b-c\.(md|markdown|org)$");
+    }
+
+    /// With the `/`, so that a longer name that only starts the same is not taken for a page under it.
+    #[test]
+    fn the_pages_under_a_page_are_asked_for_by_its_bound_name_and_a_slash() {
+        let query = under_query(&PageName::new("Agent/Memories/terse-prs"));
+        assert!(!query.text.contains("terse"), "{}", query.text);
+        assert_eq!(query.inputs, [DatalogInput::PageName(PageName::new("agent/memories/terse-prs/"))]);
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub mod get_current;
 pub mod get_graph;
 pub mod get_page;
 pub mod memory_create;
+pub mod memory_delete;
 pub mod memory_insert;
 pub mod memory_str_replace;
 pub mod memory_view;
@@ -72,6 +73,11 @@ const MEMORY_TOOLS: &[MemoryTool] = &[
         name: memory_insert::NAME,
         definition: memory_insert::definition,
         call: |call| Box::pin(memory_insert::call(call.client, call.writes, call.namespace, call.arguments)),
+    },
+    MemoryTool {
+        name: memory_delete::NAME,
+        definition: memory_delete::definition,
+        call: |call| Box::pin(memory_delete::call(call.client, call.writes, call.namespace, call.arguments)),
     },
 ];
 
