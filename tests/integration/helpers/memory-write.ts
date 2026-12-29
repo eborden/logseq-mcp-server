@@ -56,6 +56,9 @@ export async function readGraph(client: LogseqClient, graphDir: string): Promise
   };
 }
 
+/** What `settledGraph` last answered for each graph, as text. A test file is its own module instance, so it starts empty. */
+const lastSettled = new Map<string, string>();
+
 /**
  * The graph once LogSeq has stopped writing: three reads, some seconds from first to last, that agree. It saves a file
  * after its database changes, so two reads close together can agree on the old file.
@@ -67,10 +70,25 @@ export async function settledGraph(client: LogseqClient, graphDir: string): Prom
     await sleep(1500);
     const next = await readGraph(client, graphDir);
     agreed = JSON.stringify(next) === JSON.stringify(last) ? agreed + 1 : 0;
-    if (agreed === 2) return next;
+    if (agreed === 2) {
+      lastSettled.set(graphDir, JSON.stringify(next));
+      return next;
+    }
     last = next;
   }
   throw new Error('the graph never settled');
+}
+
+/**
+ * The graph to compare a command against, taken BEFORE it runs. A graph that still reads as it last settled has had
+ * nothing written to it since, so one read answers. Anything else waits as `settledGraph` does.
+ *
+ * Never for a check AFTER a command: LogSeq can write late, and one read could miss the write the check is there to
+ * catch. A write that lands after this read still shows in the check that follows, as a difference.
+ */
+export async function graphBeforeCommand(client: LogseqClient, graphDir: string): Promise<Graph> {
+  const now = await readGraph(client, graphDir);
+  return lastSettled.get(graphDir) === JSON.stringify(now) ? now : settledGraph(client, graphDir);
 }
 
 /**

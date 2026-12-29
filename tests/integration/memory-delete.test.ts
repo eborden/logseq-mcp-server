@@ -6,7 +6,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { openWriteGate, PROBE_PREFIX, WRITE_ENV, type Writer } from '../../scripts/lib/write-target.js';
 import { connectFixture } from './helpers/fixture-client.js';
-import { blocksOf, callTool, expectOnly, fileOf, readGraph, savedGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
+import { blocksOf, callTool, expectOnly, graphBeforeCommand, fileOf, readGraph, savedGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
 import { connectMcpToApi } from './helpers/server-under-test.js';
 
 /**
@@ -37,6 +37,8 @@ describe('logseq_memory_delete - Integration', () => {
 
   const graph = () => readGraph(client, writer.graphDir);
   const settled = () => settledGraph(client, writer.graphDir);
+  /** For the graph before a command only: see `graphBeforeCommand`. */
+  const atRest = () => graphBeforeCommand(client, writer.graphDir);
   const remove = (path: string) => callTool(server, 'logseq_memory_delete', { path: `/memories/${path}` });
   const create = (path: string, file_text: string) => callTool(server, 'logseq_memory_create', { path: `/memories/${path}`, file_text });
   const append = (page: string, content: string) => writer.call<{ uuid: string }>('logseq.Editor.appendBlockInPage', [page, content]);
@@ -48,7 +50,7 @@ describe('logseq_memory_delete - Integration', () => {
   /** A delete that is made, then the same call again, which finds no memory and changes nothing at all. */
   async function deleted(path: string): Promise<void> {
     const page = `${NS}/${path}`;
-    const before = await settled();
+    const before = await atRest();
     expect(before.pages[page], page).toBeDefined();
     expect(await remove(path)).toEqual({ isError: false, value: { path: `/memories/${path}`, page, changed: true } });
     const after = await savedGraph(client, writer.graphDir, before, page);
@@ -66,7 +68,7 @@ describe('logseq_memory_delete - Integration', () => {
 
   /** A call that is refused, twice over, and changes nothing. */
   async function refused(path: string, why: string): Promise<void> {
-    const before = await settled();
+    const before = await atRest();
     const first: Result = await remove(path);
     expect(first.isError, path).toBe(true);
     expect(first.value.error).toContain(why);
@@ -200,7 +202,7 @@ describe('logseq_memory_delete - Integration', () => {
   });
 
   it('deletes once when a retry is sent while the first call runs', async () => {
-    const before = await settled();
+    const before = await atRest();
     const results = await Promise.all([remove('twice'), remove('twice')]);
     expect(results.map(result => result.isError).sort()).toEqual([false, true]);
     const after = await savedGraph(client, writer.graphDir, before, `${NS}/twice`);

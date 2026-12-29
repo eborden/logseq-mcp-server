@@ -5,7 +5,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { openWriteGate, PROBE_PREFIX, WRITE_ENV, type Writer } from '../../scripts/lib/write-target.js';
 import { connectFixture } from './helpers/fixture-client.js';
-import { blocksOf, callTool, contentsOf, expectOnly, readGraph, savedGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
+import { blocksOf, callTool, contentsOf, expectOnly, graphBeforeCommand, readGraph, savedGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
 import { connectMcpToApi } from './helpers/server-under-test.js';
 
 /**
@@ -36,6 +36,8 @@ describe('logseq_memory_insert - Integration', () => {
 
   const graph = () => readGraph(client, writer.graphDir);
   const settled = () => settledGraph(client, writer.graphDir);
+  /** For the graph before a command only: see `graphBeforeCommand`. */
+  const atRest = () => graphBeforeCommand(client, writer.graphDir);
   const contents = async (page: string) => (await contentsOf(client, page)).map(content => content.trimEnd());
   const viewLines = async (path = 'terse-prs'): Promise<string[]> => {
     const result = (await server.callTool({ name: 'logseq_memory_view', arguments: { path: `/memories/${path}` } })) as { content: Array<{ text: string }> };
@@ -60,7 +62,7 @@ describe('logseq_memory_insert - Integration', () => {
    * at all.
    */
   async function run(line: number, text: string, path = 'terse-prs'): Promise<{ first: Result; second: Result }> {
-    const before = await settled();
+    const before = await atRest();
     const first = await insert(path, line, text);
     const after = first.value.changed === true ? await savedGraph(client, writer.graphDir, before, `${NS}/${path}`) : await settled();
     expectOnly(before, after, first.value.changed === true ? [`${NS}/${path}`] : []);
@@ -169,7 +171,7 @@ describe('logseq_memory_insert - Integration', () => {
   });
 
   it('adds the blocks once when a retry is sent while the first call runs', async () => {
-    const before = await settled();
+    const before = await atRest();
     const line = (await viewLines()).length;
     const [one, two] = await Promise.all([insert('terse-prs', line, '- sent twice'), insert('terse-prs', line, '- sent twice')]);
     expect([one.value.changed, two.value.changed].sort()).toEqual([false, true]);

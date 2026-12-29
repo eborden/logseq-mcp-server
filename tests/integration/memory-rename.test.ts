@@ -6,7 +6,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { openWriteGate, PROBE_PREFIX, WRITE_ENV, type Writer } from '../../scripts/lib/write-target.js';
 import { connectFixture } from './helpers/fixture-client.js';
-import { blocksOf, callTool, contentsOf, expectOnly, fileOf, readGraph, savedGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
+import { blocksOf, callTool, contentsOf, expectOnly, graphBeforeCommand, fileOf, readGraph, savedGraph, settledGraph, sleep, type Graph, type Result } from './helpers/memory-write.js';
 import { connectMcpToApi } from './helpers/server-under-test.js';
 
 /**
@@ -33,6 +33,8 @@ describe('logseq_memory_rename - Integration', () => {
 
   const graph = () => readGraph(client, writer.graphDir);
   const settled = () => settledGraph(client, writer.graphDir);
+  /** For the graph before a command only: see `graphBeforeCommand`. */
+  const atRest = () => graphBeforeCommand(client, writer.graphDir);
   const rename = (from: string, to: string) =>
     callTool(server, 'logseq_memory_rename', { old_path: `/memories/${from}`, new_path: `/memories/${to}` });
   const create = (path: string, file_text: string) => callTool(server, 'logseq_memory_create', { path: `/memories/${path}`, file_text });
@@ -66,7 +68,7 @@ describe('logseq_memory_rename - Integration', () => {
   /** A rename that is made, then the same call again, which finds no memory and changes nothing at all. */
   async function renamed(from: string, to: string, rewritten: string[] = []): Promise<Graph> {
     const [old, next] = [`${NS}/${from}`, `${NS}/${to}`];
-    const before = await settled();
+    const before = await atRest();
     const first = await firstBlockOf(old);
     expect(await rename(from, to)).toEqual({
       isError: false,
@@ -92,7 +94,7 @@ describe('logseq_memory_rename - Integration', () => {
 
   /** A call that is refused, twice over, and changes nothing. */
   async function refused(from: string, to: string, why: string): Promise<void> {
-    const before = await settled();
+    const before = await atRest();
     const first: Result = await rename(from, to);
     expect(first.isError, from).toBe(true);
     expect(first.value.error).toContain(why);
@@ -181,7 +183,7 @@ describe('logseq_memory_rename - Integration', () => {
   it('leaves one empty block, in no file, on a parent page that had none, and none on one that holds text', async () => {
     await memory('moved', '- moved');
     await memory('holder', '- a parent with its own text');
-    const before = await settled();
+    const before = await atRest();
     const first = await firstBlockOf(`${NS}/moved`);
     expect((await rename('moved', 'deep/er/moved')).value.changed).toBe(true);
     const after = await savedGraph(client, writer.graphDir, before, `${NS}/deep/er/moved`);
@@ -300,7 +302,7 @@ describe('logseq_memory_rename - Integration', () => {
 
   it('renames once when a retry is sent while the first call runs', async () => {
     await memory('twice', '- renamed by two calls at once');
-    const before = await settled();
+    const before = await atRest();
     const first = await firstBlockOf(`${NS}/twice`);
     const results = await Promise.all([rename('twice', 'once'), rename('twice', 'once')]);
     expect(results.map(result => result.isError).sort()).toEqual([false, true]);
