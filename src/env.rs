@@ -4,13 +4,14 @@
 //!
 //! The config path (`LOGSEQ_MCP_CONFIG`), the tips switch (`LOGSEQ_MCP_TIPS`) and the extra directories a
 //! tool may read files from (`LOGSEQ_MCP_FILE_DIRS`) follow the rules set out on `config_path`, `tips` and
-//! `file_dirs` below.
+//! `file_dirs` below. The session's project directory (`CLAUDE_PROJECT_DIR`) follows [`ProjectDir::parse`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::config::ConfigError;
 use crate::dates::Clock;
+use crate::project::ProjectDir;
 
 /// Environment variable naming another config file (#118).
 pub const CONFIG_PATH_ENV: &str = "LOGSEQ_MCP_CONFIG";
@@ -32,6 +33,10 @@ pub const NOW_ENV: &str = "LOGSEQ_MCP_NOW";
 /// stops the server from starting.
 pub const FILE_DIRS_ENV: &str = "LOGSEQ_MCP_FILE_DIRS";
 
+/// Environment variable Claude Code sets in its MCP servers: the directory the session was started in (ADR-0050 point
+/// 2). With memory on it names the session's project. A bad value is no project and never stops the server.
+pub const PROJECT_DIR_ENV: &str = "CLAUDE_PROJECT_DIR";
+
 const TIPS_ON_VALUES: [&str; 4] = ["1", "true", "on", "yes"];
 const TIPS_OFF_VALUES: [&str; 4] = ["0", "false", "off", "no"];
 
@@ -42,6 +47,8 @@ pub struct Env {
     pub tips: TipsOverride,
     pub clock: Clock,
     pub file_dirs: FileDirs,
+    /// `None` when [`PROJECT_DIR_ENV`] is unset, empty or not absolute
+    pub project_dir: Option<ProjectDir>,
 }
 
 /// The directories `LOGSEQ_MCP_FILE_DIRS` names, as written and each absolute. They are not checked
@@ -95,7 +102,7 @@ impl Env {
     /// other variables are read lossily.
     pub fn from_process() -> Result<Env, ConfigError> {
         let mut vars = HashMap::new();
-        for key in [CONFIG_PATH_ENV, TIPS_ENV, NOW_ENV, FILE_DIRS_ENV] {
+        for key in [CONFIG_PATH_ENV, TIPS_ENV, NOW_ENV, FILE_DIRS_ENV, PROJECT_DIR_ENV] {
             let Some(value) = std::env::var_os(key) else { continue };
             if key == CONFIG_PATH_ENV && value.to_str().is_none() {
                 // {value:?} shows the bad bytes as escapes
@@ -121,7 +128,8 @@ impl Env {
         for line in dropped {
             eprintln!("{line}");
         }
-        Ok(Env { config_path, tips, clock, file_dirs })
+        let project_dir = ProjectDir::parse(vars.get(PROJECT_DIR_ENV).map(String::as_str), home);
+        Ok(Env { config_path, tips, clock, file_dirs, project_dir })
     }
 }
 
@@ -337,6 +345,18 @@ mod tests {
                 format!("Configuration validation failed: LOGSEQ_MCP_NOW must be a whole number of milliseconds since 1970-01-01 UTC (got \"{bad}\")")
             );
         }
+    }
+
+    #[test]
+    fn the_project_directory_is_kept_only_when_it_is_absolute_and_never_fails_the_start() {
+        for bad in ["", "  ", "relative/project-atlas", "~/project-atlas"] {
+            assert_eq!(env(&[(PROJECT_DIR_ENV, bad)], home()).unwrap().project_dir, None, "{bad:?}");
+        }
+        assert_eq!(env(&[], home()).unwrap().project_dir, None);
+        let env = env(&[(PROJECT_DIR_ENV, "/home/alice/project atlas ")], home()).unwrap();
+        // not trimmed: a directory name may end in a space
+        assert_eq!(env.project_dir, ProjectDir::parse(Some("/home/alice/project atlas "), home()));
+        assert!(env.project_dir.is_some());
     }
 
     #[test]
