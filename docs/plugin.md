@@ -47,14 +47,13 @@ The [memory tools](configuration.md#memory-tools-opt-in) are off until the confi
       "mcp__plugin_logseq_logseq__logseq_memory_view",
       "mcp__plugin_logseq_logseq__logseq_memory_create",
       "mcp__plugin_logseq_logseq__logseq_memory_str_replace",
-      "mcp__plugin_logseq_logseq__logseq_memory_insert",
-      "mcp__plugin_logseq_logseq__logseq_memory_delete",
-      "mcp__plugin_logseq_logseq__logseq_memory_rename"
+      "mcp__plugin_logseq_logseq__logseq_memory_insert"
     ]
   }
 }
 ```
 
 - `autoMemoryEnabled: false` turns off Claude Code's own auto memory, so you don't have two memory systems that each hold part of what you said.
-- The `allow` list saves a permission prompt on every save. Leave out `delete` and `rename`, or any other, to keep its prompt.
+- The `allow` list saves a permission prompt on every look-up and save.
+- `delete` and `rename` are left out so that each keeps its prompt, since a delete has no reliable backup and a rename moves a memory and rewrites links to it: to approve them too, add `mcp__plugin_logseq_logseq__logseq_memory_delete` and `mcp__plugin_logseq_logseq__logseq_memory_rename` to `allow`.
 - With a server you added to your own MCP config, the prefix is `mcp__<server name>__` (such as `mcp__logseq__logseq_memory_create`).
