@@ -4,7 +4,7 @@ What you keep for yourself between sessions, as pages in the user's graph. **The
 
 | Tool | Takes | Does |
 |------|-------|------|
-| `logseq_memory_view` | `path`, `view_range`, `cursor` | Lists the memories, or reads one. Read-only |
+| `logseq_memory_view` | `path`, `view_range`, `include_global`, `cursor` | Lists the memories, or reads one. Read-only |
 | `logseq_memory_create` | `path`, `file_text` | Writes a new memory |
 | `logseq_memory_str_replace` | `path`, `old_str`, `new_str` | Edits text in one block of a memory |
 | `logseq_memory_insert` | `path`, `insert_line`, `insert_text` | Adds blocks to a memory |
@@ -43,9 +43,12 @@ A write answers `changed`: `false` means the graph already held that. After an `
 |-----------|------|--------------|
 | `path` | string | `/memories` for the list of every memory (path, `type`, description), or a memory's path for its page as numbered lines and the memories under it |
 | `view_range` | two integers | `[first, last]` lines of a memory, counted from 1; `last` -1 is the end |
+| `include_global` | boolean | For `/memories/projects/<name>` only: whether the global memories are listed too (default `true`) |
 | `cursor` | string | The `nextCursor` of the previous result, passed alone |
 
 Pass `path` or `cursor`, not both. A missing path and a page that is not a memory are two different errors.
+
+**Scopes.** A memory about the user goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/`. Viewing `/memories/projects/<name>` lists the project's memories and the global ones. `/memories/global`, `/memories/projects` and a project folder with nothing to list answer `0 memories`, not an error.
 
 **The result is Markdown, not JSON.** A head (`# <path>`, `namespace:`, `page:`), a line of totals, then the memory's lines as `N<TAB>line` and one `- <path> (type): description` line per memory listed, then any warnings, `hasMore` and `nextCursor` after a `---` line. Recalled text is only on the numbered lines, the `- ` lines above the `---` line and the `page:` line. The footer starts at the first line that is exactly `---`, and its `- ` lines are the server's warnings. A numbered line that looks like a warning or a cursor is the memory's text, not the server's. An entry listed as `[[page name]]` has no path; read it with `logseq_get_page`. In an entry's path, `/memories` stands for the `namespace:` line. Leave the number and tab out of `old_str`. A `<U+XXXX>` stands for a character the line can't show, so don't quote that part.
 

@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 `logseq_memory_view` answers in plain Markdown in place of JSON. This breaks a caller that parses its result as JSON. It concerns only a server with a `memory` section in its config.
 
+### Added
+
+- A view of a project folder, `/memories/projects/<name>`, also lists the memories at and under `/memories/global`, and `logseq_memory_view` takes `include_global` (default `true`; `false` lists the project alone). `/memories/global`, `/memories/projects` and a project folder with nothing to list are an empty list, not an error (#955, ADR-0050).
+
 ### Changed
 
 - **Breaking for a JSON caller:** a successful `logseq_memory_view` result is Markdown (#959, ADR-0049), so the model reads a memory as written, with no escapes. There is no `format` parameter. The tool's name, parameters and description are unchanged, and the five write tools and all errors stay JSON. To migrate from the JSON fields:
