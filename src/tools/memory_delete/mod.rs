@@ -16,9 +16,10 @@ use crate::tool::{input_schema, success_result};
 
 pub const NAME: &str = "logseq_memory_delete";
 
-const DESCRIPTION: &str = "Delete one memory's page. Links and block references to it are left dangling. Refuses \
-/memories, a path with pages under it, a favorite page and a page that is not a memory. A missing path is an error, \
-so a repeat deletes nothing more. Can't find: the memory's path; use logseq_memory_view.";
+const DESCRIPTION: &str = "Delete one memory's page. Links and block references to it are left dangling. The recycled \
+copy is no backup: it can miss the last write, and a later delete of the path replaces it. Refuses /memories, a path \
+with pages under it, a favorite and a non-memory. A missing path is an error, so a repeat deletes nothing. Can't find: \
+the memory's path; use logseq_memory_view.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {

@@ -184,6 +184,16 @@ describe('logseq_memory_delete - Integration', () => {
     await refused('released', 'does not hold the agent-memory:: true line');
   });
 
+  it('refuses a page LogSeq has not yet saved to a file, and deletes it once it has', async () => {
+    await settled();
+    expect((await create('fresh', '- just made')).value.changed).toBe(true);
+    const early = await remove('fresh');
+    expect(early.isError).toBe(true);
+    expect(early.value.error).toContain('has not saved the page to a file yet');
+    expect(blocksOf(await settled(), `${NS}/fresh`).map(block => block.content)).toContain('just made');
+    await deleted('fresh');
+  });
+
   it('deletes a child, then the parent it left', async () => {
     await deleted('projects/atlas');
     await deleted('projects');

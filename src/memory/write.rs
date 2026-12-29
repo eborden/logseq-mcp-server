@@ -118,6 +118,8 @@ impl Stored {
 pub(super) struct MemoryPage {
     /// The name of the page the read found it under: what a delete of it names
     name: PageName,
+    /// Whether the read saw that the page has a file: `false` when it did not ask
+    saved: bool,
     /// The block that holds the page's properties, and its text. `None` when the page has no such block
     property_block: Option<(PageBlock, String)>,
     /// The other top-level blocks
@@ -132,6 +134,11 @@ impl MemoryPage {
     /// The top-level blocks but the property block
     pub(super) fn body(&self) -> &[Stored] {
         &self.body
+    }
+
+    /// Whether LogSeq has saved the page to a file, as far as a [`Also::File`] read saw.
+    pub(super) fn saved(&self) -> bool {
+        self.saved
     }
 
     pub(super) fn first_block(&self) -> Option<&PageBlock> {
@@ -179,6 +186,16 @@ struct PageRow {
     /// The pages that are aliases of this one: an alias made in the editor is stored on the declaring page alone
     #[serde(rename = "_alias")]
     aliased_by: Option<Vec<IgnoredAny>>,
+    /// Pulled by an [`Also::File`] read alone. LogSeq gives a page one when it first saves it
+    file: Option<IgnoredAny>,
+}
+
+/// What a read of the page asks beyond what every write does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Also {
+    Nothing,
+    /// Whether the page has a file, which a delete asks
+    File,
 }
 
 #[derive(Deserialize)]
@@ -210,10 +227,16 @@ impl TreeBlock {
     }
 }
 
-fn page_query(name: &PageName) -> Query {
-    let text = "[:find (pull ?p [:db/id :block/format :block/properties {:block/alias [:db/id]} {:block/_alias [:db/id]}]) \
-                :in $ ?name :where [?p :block/name ?name]]";
-    Query { text: text.to_owned(), inputs: vec![DatalogInput::PageName(name.clone())] }
+fn page_query(name: &PageName, also: Also) -> Query {
+    let file = match also {
+        Also::Nothing => "",
+        Also::File => " {:block/file [:db/id]}",
+    };
+    let text = format!(
+        "[:find (pull ?p [:db/id :block/format :block/properties {{:block/alias [:db/id]}} {{:block/_alias [:db/id]}}{file}]) \
+         :in $ ?name :where [?p :block/name ?name]]"
+    );
+    Query { text, inputs: vec![DatalogInput::PageName(name.clone())] }
 }
 
 /// LogSeq answered `null` where the page or its blocks were asked for: never "no page" (BR-0011).
@@ -223,8 +246,8 @@ fn unanswered() -> ToolError {
     ))
 }
 
-async fn page_row(client: &LogseqClient, target: &Target) -> Result<Option<PageRow>, ToolError> {
-    let query = page_query(&target.name);
+async fn page_row(client: &LogseqClient, target: &Target, also: Also) -> Result<Option<PageRow>, ToolError> {
+    let query = page_query(&target.name, also);
     let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
     let rows = parse::<Option<Vec<(PageRow,)>>>(DATALOG_METHOD, &answer)?.ok_or_else(unanswered)?;
     Ok(rows.into_iter().next().map(|(row,)| row))
@@ -237,7 +260,12 @@ async fn tree(client: &LogseqClient, target: &Target) -> Result<Vec<TreeBlock>, 
 
 /// The page `target` names: 1 query, and 1 call for its blocks when it exists.
 pub(super) async fn read<'a>(client: &LogseqClient, target: &'a Target) -> Result<Found<'a>, ToolError> {
-    let Some(page) = page_row(client, target).await? else {
+    read_also(client, target, Also::Nothing).await
+}
+
+/// [`read`], asking `also` in the same query.
+pub(super) async fn read_also<'a>(client: &LogseqClient, target: &'a Target, also: Also) -> Result<Found<'a>, ToolError> {
+    let Some(page) = page_row(client, target, also).await? else {
         return Ok(Found { state: State::Absent(AbsentPage(target)), aliased: false, org: false });
     };
     let mut blocks = tree(client, target).await?;
@@ -253,7 +281,7 @@ pub(super) async fn read<'a>(client: &LogseqClient, target: &'a Target) -> Resul
             _ => None,
         };
         let body = blocks.into_iter().map(|block| block.stored(target)).collect::<Result<_, _>>()?;
-        State::Memory(MemoryPage { name: target.name.clone(), property_block, body })
+        State::Memory(MemoryPage { name: target.name.clone(), saved: page.file.is_some(), property_block, body })
     } else if blocks.is_empty() && page.properties.is_none_or(|properties| properties.0.is_empty()) {
         State::Empty(EmptyPage(target))
     } else {
@@ -289,7 +317,7 @@ pub(super) async fn delete_page(client: &LogseqClient, page: MemoryPage, _: Chil
 
 /// Whether no page has the target's name. 1 query.
 pub(super) async fn gone(client: &LogseqClient, target: &Target) -> Result<bool, ToolError> {
-    Ok(page_row(client, target).await?.is_none())
+    Ok(page_row(client, target, Also::Nothing).await?.is_none())
 }
 
 /// Proof that no file of the graph holds anything a write could replace under the name LogSeq gives the target's
@@ -385,7 +413,7 @@ pub(super) async fn append_first_block(client: &LogseqClient, page: &EmptyPage<'
 /// marker, and the page still has no properties of its own. Anything else is `None`: something changed the page.
 pub(super) async fn own_block(client: &LogseqClient, page: &EmptyPage<'_>, appended: Appended) -> Result<Option<OwnBlock>, ToolError> {
     let target = page.0;
-    let Some(row) = page_row(client, target).await? else { return Ok(None) };
+    let Some(row) = page_row(client, target, Also::Nothing).await? else { return Ok(None) };
     let blocks = tree(client, target).await?;
     let [block] = blocks.as_slice() else { return Ok(None) };
     let found = block.found_on(target)?;
@@ -450,9 +478,12 @@ mod tests {
 
     #[test]
     fn the_name_is_bound_and_never_written_into_the_query() {
-        let query = page_query(&PageName::new("Agent/Memories/terse-prs"));
-        assert!(!query.text.contains("terse"), "{}", query.text);
-        assert_eq!(query.inputs, [DatalogInput::PageName(PageName::new("agent/memories/terse-prs"))]);
+        for also in [Also::Nothing, Also::File] {
+            let query = page_query(&PageName::new("Agent/Memories/terse-prs"), also);
+            assert!(!query.text.contains("terse"), "{}", query.text);
+            assert_eq!(query.text.contains(":block/file"), also == Also::File, "{}", query.text);
+            assert_eq!(query.inputs, [DatalogInput::PageName(PageName::new("agent/memories/terse-prs"))]);
+        }
     }
 
     #[test]

@@ -73,6 +73,9 @@ async fn a_memory_is_deleted_by_name_and_what_refers_to_it_keeps_its_text() {
     // under it, the favorites, the page, its blocks, the delete, the read back
     assert_eq!(methods(&logseq), [QUERY, CONFIGS, QUERY, TREE, DELETE, QUERY]);
     assert_eq!(logseq.seen.lock().unwrap()[4]["args"], json!([NAME]));
+    // the one query that asks for the page's file is the read before the delete
+    let asks_file = |at: usize| logseq.seen.lock().unwrap()[at]["args"][0].as_str().unwrap().contains(":block/file");
+    assert!(asks_file(2) && !asks_file(5));
     assert_eq!(pages(&graph), others);
 }
 
@@ -151,6 +154,18 @@ async fn only_a_memory_is_deleted() {
         change(graph.lock().unwrap().pages.iter_mut().find(|page| page.name == NAME).unwrap());
         refused(&graph, 4, why).await;
     }
+}
+
+/// LogSeq gives a page its file a second or two after making it, and a delete before that leaves no copy of it.
+#[tokio::test]
+async fn a_page_with_no_file_yet_is_refused_and_the_same_call_deletes_it_once_it_has_one() {
+    let (graph, _) = memory().await;
+    let saved = |graph: &Shared, unsaved| graph.lock().unwrap().pages.iter_mut().find(|page| page.name == NAME).unwrap().unsaved = unsaved;
+    saved(&graph, true);
+    refused(&graph, 4, "has not saved the page to a file yet").await;
+    saved(&graph, false);
+    let logseq = logseq(&graph).await;
+    assert_eq!(delete(&logseq).await.unwrap(), DONE);
 }
 
 /// LogSeq's page property can outlast the line: a page whose first block no longer says it is a memory is not deleted.

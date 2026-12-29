@@ -5,7 +5,7 @@ use std::future::Future;
 
 use crate::client::LogseqClient;
 use crate::errors::ToolError;
-use crate::memory::write::{self, FreeFile, Found, MemoryPage, State, Target};
+use crate::memory::write::{self, Also, FreeFile, Found, MemoryPage, State, Target};
 
 /// A call refused before any write was sent.
 pub(super) fn refused(target: &Target, why: &str) -> ToolError {
@@ -14,12 +14,16 @@ pub(super) fn refused(target: &Target, why: &str) -> ToolError {
 
 /// The memory a command that edits one reads first, or why its page is not changed: 2 calls.
 pub(super) async fn existing_memory(client: &LogseqClient, target: &Target) -> Result<MemoryPage, ToolError> {
-    memory_or_why(client, target).await?.map_err(|why| refused(target, why))
+    memory_or_why(client, target, Also::Nothing).await?.map_err(|why| refused(target, why))
 }
 
 /// The memory at the target, read now, or why its page is not one a write may change: 2 calls, 1 when no page is there.
-pub(super) async fn memory_or_why(client: &LogseqClient, target: &Target) -> Result<Result<MemoryPage, &'static str>, ToolError> {
-    let found = write::read(client, target).await?;
+pub(super) async fn memory_or_why(
+    client: &LogseqClient,
+    target: &Target,
+    also: Also,
+) -> Result<Result<MemoryPage, &'static str>, ToolError> {
+    let found = write::read_also(client, target, also).await?;
     if found.aliased {
         return Ok(Err("the page is in an alias group, so a write by its name could reach another page"));
     }
