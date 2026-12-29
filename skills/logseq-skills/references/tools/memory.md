@@ -92,7 +92,7 @@ It never overwrites: a repeat changes nothing, and other content at the path is 
 | `old_str` | string | Text that occurs exactly once in the page, within one block, without the view's line numbers, bullets or indent |
 | `new_str` | string | What replaces it; empty removes it |
 
-The block keeps its uuid. An edit a retry would apply again is refused: give a longer `old_str`. Macros, block references and property lines a block already holds stay as they are, and none can be added. Where markup in the block may show a macro or reference as text, only the lines inside its code blocks can change. A block holding other markup that `file_text` would refuse (a task marker, a schedule, HTML) is edited in LogSeq.
+The block keeps its uuid. An edit a retry would apply again is refused: give a longer `old_str`. Macros, block references and property lines a block already holds stay as they are, and none can be added. Where markup in the block may show a macro or reference as text, only the lines inside its code blocks can change (a code block in the same block counts as such markup). A block holding other markup that `file_text` would refuse (a task marker, a schedule, HTML) is edited in LogSeq.
 
 **Can't find:** a memory or its text. View it first.
 

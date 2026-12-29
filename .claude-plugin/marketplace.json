@@ -11,7 +11,7 @@
     {
       "name": "logseq",
       "source": "./",
-      "description": "Query your LogSeq knowledge graph from Claude: context building, graph traversal, journal date ranges, weekly, monthly and yearly summaries, and safe concept linking.",
+      "description": "Query your LogSeq knowledge graph from Claude: context building, graph traversal, journal date ranges, weekly, monthly and yearly summaries, and safe concept linking. Optional memory tools, off by default, keep Claude's notes as LogSeq pages.",
       "version": "2.7.0",
       "category": "productivity",
       "tags": ["logseq", "knowledge-graph", "pkm", "mcp"]

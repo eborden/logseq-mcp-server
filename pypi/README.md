@@ -1,6 +1,6 @@
 # logseq-mcp-server
 
-An [MCP](https://modelcontextprotocol.io) server for [LogSeq](https://logseq.com) graphs. It gives an AI client 10 tools in four kinds: `get` (a page, a block, what is open now, the graph), `find` (blocks and pages by text, link, property or period), `explore` (a page's context, its link network and its timeline) and `check` (a gate on a `[[link]]` pass). It is read-only unless you turn on its memory tools in the config file: without them it never writes to the graph.
+An [MCP](https://modelcontextprotocol.io) server for [LogSeq](https://logseq.com) graphs. It gives an AI client 10 tools in four kinds: `get` (a page, a block, what is open now, the graph), `find` (blocks and pages by text, link, property or period), `explore` (a page's context, its link network and its timeline) and `check` (a gate on a `[[link]]` pass). It is read-only unless you turn on its memory tools with a `memory` section in the config file: without them it never writes to the graph. With them there are six more tools, which keep the model's own notes as LogSeq pages under one namespace (`agent/memories` by default); five of them write. See [the memory tools](https://github.com/eborden/logseq-mcp-server/blob/main/docs/configuration.md#memory-tools-opt-in) before you turn them on.
 
 This package is the server itself: one native Rust binary, with no Python code and no runtime dependencies. It is the same binary, byte for byte, as the one on the project's [GitHub Releases](https://github.com/eborden/logseq-mcp-server/releases). The wheels are built and attested by the release workflow, attached to the release beside the binaries, and uploaded here from there once the release is public.
 
@@ -51,6 +51,6 @@ claude mcp add logseq -- uvx logseq-mcp-server
 
 ## More
 
-The tools, the options (`timeoutMs`, `tips`, `LOGSEQ_MCP_CONFIG`), the Claude Code plugin with skills, and the design notes are in the [project README](https://github.com/eborden/logseq-mcp-server#readme). Report problems on the [issue tracker](https://github.com/eborden/logseq-mcp-server/issues).
+The tools, the options (`timeoutMs`, `tips`, `memory`, `semantic`, `LOGSEQ_MCP_CONFIG`), the Claude Code plugin with skills, and the design notes are in the [project README](https://github.com/eborden/logseq-mcp-server#readme). Report problems on the [issue tracker](https://github.com/eborden/logseq-mcp-server/issues).
 
 Licensed under MIT. The licences of the crates inside the binary are in `THIRD-PARTY-NOTICES.txt`, installed in the package's `.dist-info/licenses` directory.
