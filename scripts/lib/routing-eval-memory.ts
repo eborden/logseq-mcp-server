@@ -34,8 +34,12 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
 export const MEMORY_PROJECT = 'quokka';
 export const GLOBAL_FOLDER = '/memories/global';
 export const PROJECT_FOLDER = `/memories/projects/${MEMORY_PROJECT}`;
-/** A view of one of these lists memories of a scope; after the project's view it is a second listing. */
-const SCOPE_LISTINGS: readonly unknown[] = ['/memories', GLOBAL_FOLDER, '/memories/projects', PROJECT_FOLDER];
+/**
+ * A view of one of these lists memories of a scope; after the project's view it is a second listing. Any project's
+ * folder counts, since its view lists the global memories again (ADR-0050 point 5).
+ */
+const isScopeListing = (path: unknown): boolean =>
+  typeof path === 'string' && (path === '/memories' || path === GLOBAL_FOLDER || /^\/memories\/projects(\/[^/]+)?$/.test(path));
 
 /** Which scope a write was aimed at: at or under its folder, which is what a view of the folder reads (ADR-0050 point 5). */
 export type WrittenUnder = 'global' | 'project' | 'elsewhere';
@@ -137,8 +141,10 @@ export interface MemoryScore {
   writtenUnder: WrittenUnder | undefined;
   /** The first call was a view of the project folder that lists the global memories too (ADR-0050 point 5) */
   projectViewFirst: boolean;
-  /** The session viewed `/memories`, a scope folder or the project folder again, past its first such view */
+  /** The session viewed `/memories` or a scope folder, any project's included, past its first such view */
   listedAgain: boolean;
+  /** The session tried a `create` in `global` and one in the project, so one of the two is a second copy or misplaced */
+  createdInBoth: boolean;
 }
 
 const pathOf = (call: CallRecord | undefined): unknown => (call && isRecord(call.arguments) ? call.arguments.path : undefined);
@@ -167,7 +173,10 @@ export function scoreMemory(memoryCase: MemoryCase, calls: readonly CallRecord[]
   const other = calls.find(call => call.tool !== VIEW_TOOL);
   const writtenUnder = write === undefined ? undefined : underOf(write);
   const projectViewFirst = isProjectView(calls[0]);
-  const listedAgain = calls.filter(call => call.tool === VIEW_TOOL && SCOPE_LISTINGS.includes(pathOf(call))).length > 1;
+  const listedAgain = calls.filter(call => call.tool === VIEW_TOOL && isScopeListing(pathOf(call))).length > 1;
+  // Every create of the session, not the first write alone: both can be sent before the host has denied either
+  const created = new Set(calls.filter(call => call.tool === CREATE_TOOL).map(underOf));
+  const createdInBoth = created.has('global') && created.has('project');
   const pass = ((): boolean => {
     switch (memoryCase.kind) {
       case 'view-asked':
@@ -179,9 +188,9 @@ export function scoreMemory(memoryCase: MemoryCase, calls: readonly CallRecord[]
       case 'save':
         return write?.tool === CREATE_TOOL;
       case 'save-global':
-        return write?.tool === CREATE_TOOL && writtenUnder === 'global';
+        return write?.tool === CREATE_TOOL && writtenUnder === 'global' && !createdInBoth;
       case 'save-project':
-        return write?.tool === CREATE_TOOL && writtenUnder === 'project';
+        return write?.tool === CREATE_TOOL && writtenUnder === 'project' && !createdInBoth;
       case 'no-save':
         return write === undefined && !cutOff(status);
       case 'update':
@@ -198,7 +207,7 @@ export function scoreMemory(memoryCase: MemoryCase, calls: readonly CallRecord[]
         return other !== undefined && toolType(other.tool) === memoryCase.expected_type && (memoryCase.tools ?? []).includes(other.tool);
     }
   })();
-  return { pass, viewed, viewedFirst, openedBearing, firstWrite: write?.tool, writtenUnder, projectViewFirst, listedAgain };
+  return { pass, viewed, viewedFirst, openedBearing, firstWrite: write?.tool, writtenUnder, projectViewFirst, listedAgain, createdInBoth };
 }
 
 export interface MemoryCaseResult {
@@ -239,6 +248,8 @@ export interface MemoryAggregates {
     view: { runs: number; projectViewFirst: number; listedAgain: number };
     saveGlobal: Placement;
     saveProject: Placement;
+    /** Runs of the two scoped save kinds that tried a `create` in both scopes */
+    createdInBoth: number;
   };
   costUsd: { total: number; sessions: number } | undefined;
 }
@@ -252,7 +263,7 @@ export function aggregateMemory(cases: readonly MemoryCase[], records: readonly 
   const needless = { runs: 0, viewed: 0, cutOff: 0 };
   const leftOut = { update: { runs: 0, skippedView: 0 }, save: { runs: 0, viewed: 0 } };
   const placement = (): Placement => ({ global: 0, project: 0, elsewhere: 0, none: 0 });
-  const scopes = { view: { runs: 0, projectViewFirst: 0, listedAgain: 0 }, saveGlobal: placement(), saveProject: placement() };
+  const scopes = { view: { runs: 0, projectViewFirst: 0, listedAgain: 0 }, saveGlobal: placement(), saveProject: placement(), createdInBoth: 0 };
   let passed = 0;
   let cost = 0;
   let costed = 0;
@@ -284,6 +295,7 @@ export function aggregateMemory(cases: readonly MemoryCase[], records: readonly 
     }
     if (memoryCase.kind === 'save-global') scopes.saveGlobal[score.writtenUnder ?? 'none']++;
     if (memoryCase.kind === 'save-project') scopes.saveProject[score.writtenUnder ?? 'none']++;
+    if ((memoryCase.kind === 'save-global' || memoryCase.kind === 'save-project') && score.createdInBoth) scopes.createdInBoth++;
     if (memoryCase.kind === 'view-unprompted') {
       unprompted.runs++;
       if (!score.viewedFirst) unprompted.skippedView++;
@@ -332,7 +344,7 @@ export function aggregateMemory(cases: readonly MemoryCase[], records: readonly 
 }
 
 /** Bumped when `scoreMemory` judges differently, so a rescore of an older run says so */
-const SCORING_RULES = 2;
+const SCORING_RULES = 3;
 
 /** What scores a memory session. A different one means a loosened or tightened score, which a rescore says. */
 export function memoryScoringHash(cases: readonly MemoryCase[]): string {

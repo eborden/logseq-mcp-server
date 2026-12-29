@@ -215,6 +215,7 @@ function printMemory(a: MemoryAggregates, info: { planned: number; runs: number;
   line('listed again', `${a.scopes.view.listedAgain}`);
   line('user facts, first write', tally(a.scopes.saveGlobal));
   line('project facts, first write', tally(a.scopes.saveProject));
+  line('creates in both scopes', `${a.scopes.createdInBoth}`);
 
   console.log('\nUnprompted view (#927)');
   line('runs, a memory bears', `${a.unprompted.runs}`);
