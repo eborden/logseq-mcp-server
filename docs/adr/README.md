@@ -66,7 +66,7 @@ One row per ADR, sorted by number. See [Format rules](#format-rules) for what ea
 | [0047-memory-tool-kind](0047-memory-tool-kind.md) | Add a `memory` tool kind beside get, find, explore and check | accepted |
 | [0048-memory-pages-only-by-name](0048-memory-pages-only-by-name.md) | Don't guess a memory page from a name or a ref | accepted |
 | [0049-memory-view-returns-markdown](0049-memory-view-returns-markdown.md) | Return `logseq_memory_view` results as plain Markdown | accepted |
-| [0050-scoped-memory-folders](0050-scoped-memory-folders.md) | Scope memories into a global folder and one folder per project | proposed |
+| [0050-scoped-memory-folders](0050-scoped-memory-folders.md) | Scope memories into a global folder and one folder per project | accepted |
 
 ## File naming rule
 
