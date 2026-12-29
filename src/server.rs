@@ -16,7 +16,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::env::FileDirs;
-use crate::instructions::SERVER_INSTRUCTIONS;
+use crate::instructions::server_instructions;
 use crate::memory::{MemoryConfig, WriteLock};
 use crate::prompts;
 use crate::resources;
@@ -133,7 +133,7 @@ impl ServerHandler for LogseqServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().enable_resources().build())
             .with_server_info(Implementation::new(SERVER_NAME, SERVER_VERSION))
-            .with_instructions(SERVER_INSTRUCTIONS)
+            .with_instructions(server_instructions(self.memory.is_some()))
     }
 
     async fn list_tools(
@@ -218,6 +218,7 @@ impl ServerHandler for LogseqServer {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::instructions::{MEMORY_SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS};
     use crate::tools::get_page;
     use rmcp::ServiceExt;
     use serde_json::{Value, json};
@@ -236,6 +237,19 @@ mod tests {
 
     /// [`exchange`] with semantic search set, as `main` sets it when the config has a `semantic` section.
     async fn exchange_with(api_url: &str, semantic: Option<Arc<SemanticSearch>>, requests: &[Value]) -> Vec<Value> {
+        let configure = |server: LogseqServer| match semantic {
+            Some(search) => server.with_semantic(search),
+            None => server,
+        };
+        exchange_server(api_url, configure, requests).await
+    }
+
+    /// [`exchange`] with the server `configure` returns.
+    async fn exchange_server(
+        api_url: &str,
+        configure: impl FnOnce(LogseqServer) -> LogseqServer,
+        requests: &[Value],
+    ) -> Vec<Value> {
         let client = LogseqClient::new(&Config {
             api_url: api_url.into(),
             auth_token: "unused".into(),
@@ -246,12 +260,8 @@ mod tests {
         });
         let (server_io, client_io) = tokio::io::duplex(1 << 16);
         let (server_read, server_write) = tokio::io::split(server_io);
+        let server = configure(LogseqServer::new(client, true));
         let running = tokio::spawn(async move {
-            let server = LogseqServer::new(client, true);
-            let server = match semantic {
-                Some(search) => server.with_semantic(search),
-                None => server,
-            };
             let service = server.serve((server_read, server_write)).await.unwrap();
             let _ = service.waiting().await;
         });
@@ -327,6 +337,28 @@ mod tests {
         assert!(result["capabilities"]["tools"].is_object());
         assert!(result["capabilities"]["prompts"].is_object());
         assert!(result["capabilities"]["resources"].is_object());
+    }
+
+    /// ADR-0047 point 2: the instructions, and the guide that quotes them, depend on the `memory` section. `main` sets
+    /// it with `with_memory`; the text and the guide's index of tools follow from that alone, with no LogSeq call.
+    #[tokio::test]
+    async fn with_memory_the_instructions_and_the_guide_are_the_memory_ones() {
+        let requests = [
+            initialize(),
+            serde_json::from_str(INITIALIZED).unwrap(),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "logseq://guide"}}),
+        ];
+        let memory = MemoryConfig { namespace: crate::memory::Namespace::default() };
+        let on = exchange_server(&closed_port_url(), |server| server.with_memory(memory), &requests).await;
+        let off = exchange(&closed_port_url(), &requests).await;
+        for (responses, instructions) in [(&on, MEMORY_SERVER_INSTRUCTIONS), (&off, SERVER_INSTRUCTIONS)] {
+            assert_eq!(responses[0]["result"]["instructions"], instructions);
+            let guide = responses[1]["result"]["contents"][0]["text"].as_str().unwrap();
+            assert!(guide.starts_with(&format!("# LogSeq MCP guide\n\n{instructions}\n\n## Tools\n\n")));
+        }
+        let guide = |responses: &[Value]| responses[1]["result"]["contents"][0]["text"].as_str().unwrap().to_owned();
+        assert_eq!(guide(&on).matches("\n- logseq_memory_").count(), 6);
+        assert_eq!(guide(&off).matches("\n- logseq_memory_").count(), 0);
     }
 
     #[tokio::test]

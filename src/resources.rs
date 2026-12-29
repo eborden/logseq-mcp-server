@@ -4,7 +4,7 @@
 //! (`crate::markdown`, never a second one).
 //!
 //! The reading guide (`logseq://guide`) is the server `instructions` plus a one-line index of the tools and
-//! prompts, for hosts that let a user attach a resource to a conversation or that don't pass `instructions`
+//! prompts (both with the memory tools only when they are on), for hosts that let a user attach a resource to a conversation or that don't pass `instructions`
 //! to the model.
 
 use rmcp::ErrorData;
@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::client::LogseqClient;
 use crate::errors::ToolError;
 use crate::js;
-use crate::instructions::SERVER_INSTRUCTIONS;
+use crate::instructions::server_instructions;
 use crate::markdown::{FooterMeta, PageRenderOptions, render_page, with_footer};
 use crate::mcp_error::{mcp_error, resource_not_found};
 use crate::prompts;
@@ -50,7 +50,8 @@ pub fn list() -> Vec<Resource> {
 }
 
 /// The tools in the order the guide lists them
-/// (`tools/list` has its own order). A test checks it names every tool once.
+/// (`tools/list` has its own order). A test checks it names every tool once. The memory tools, when they are on,
+/// follow in the order `tools/list` has them.
 const GUIDE_TOOL_ORDER: [&str; 10] = [
     "logseq_find_pages",
     "logseq_get_current",
@@ -65,16 +66,19 @@ const GUIDE_TOOL_ORDER: [&str; 10] = [
 ];
 
 /// The reading guide as Markdown: the server instructions, then one line per tool (the first
-/// line of its description, which is what it does), per prompt and per resource.
-pub fn build_guide() -> String {
+/// line of its description, which is what it does), per prompt and per resource. `memory` says whether the memory
+/// tools are on, which picks the instructions and lists those tools.
+pub fn build_guide(memory: bool) -> String {
     let tools = tools::list();
+    let memory_tools = if memory { tools::memory_list() } else { Vec::new() };
     let tool_lines: Vec<String> = GUIDE_TOOL_ORDER
         .iter()
-        .map(|name| {
-            let tool = tools.iter().find(|tool| tool.name == *name).expect("every tool in the guide order is registered");
+        .map(|name| tools.iter().find(|tool| tool.name == *name).expect("every tool in the guide order is registered"))
+        .chain(&memory_tools)
+        .map(|tool| {
             let description = tool.description.as_deref().unwrap_or_default();
             // the first line of the description, trimmed
-            format!("- {name}: {}", js::trim(description.split('\n').next().unwrap_or_default()))
+            format!("- {}: {}", tool.name, js::trim(description.split('\n').next().unwrap_or_default()))
         })
         .collect();
     let prompt_lines: Vec<String> =
@@ -82,7 +86,7 @@ pub fn build_guide() -> String {
     [
         "# LogSeq MCP guide".to_owned(),
         String::new(),
-        SERVER_INSTRUCTIONS.to_owned(),
+        server_instructions(memory).to_owned(),
         String::new(),
         "## Tools".to_owned(),
         String::new(),
@@ -183,7 +187,7 @@ pub async fn read(client: &LogseqClient, uri: &str) -> Result<ReadResourceResult
 /// resolves it (ADR-0048).
 pub async fn read_with(client: &LogseqClient, uri: &str, memory: Option<&Namespace>) -> Result<ReadResourceResult, ErrorData> {
     if uri == GUIDE_URI {
-        return Ok(ReadResourceResult::new(vec![ResourceContents::text(build_guide(), uri).with_mime_type(MARKDOWN)]));
+        return Ok(ReadResourceResult::new(vec![ResourceContents::text(build_guide(memory.is_some()), uri).with_mime_type(MARKDOWN)]));
     }
     if uri.starts_with(PAGE_URI_PREFIX) {
         return read_page(client, uri, memory).await;
@@ -194,6 +198,7 @@ pub async fn read_with(client: &LogseqClient, uri: &str, memory: Option<&Namespa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instructions::SERVER_INSTRUCTIONS;
     use serde_json::json;
 
     fn name_of(uri: &str) -> Result<String, String> {
@@ -286,7 +291,7 @@ mod tests {
 
     #[test]
     fn the_guide_has_the_instructions_and_an_index_of_tools_prompts_and_resources() {
-        let guide = build_guide();
+        let guide = build_guide(false);
         assert!(guide.starts_with(&format!("# LogSeq MCP guide\n\n{SERVER_INSTRUCTIONS}\n\n## Tools\n\n- logseq_find_pages: Find non-journal pages")));
         assert!(guide.contains("\n- logseq_check_links: Check a [[link]] pass."));
         assert!(guide.contains("\n\n## Prompts\n\n- weekly_summary: Summarize a Monday-to-Friday week"));
@@ -295,5 +300,20 @@ mod tests {
         ));
         // each tool is one line: the description's first line only
         assert_eq!(guide.matches("\n- logseq_").count(), 10);
+    }
+
+    #[test]
+    fn the_guide_indexes_the_memory_tools_only_when_they_are_on() {
+        let guide = build_guide(true);
+        let named: Vec<String> = tools::list().iter().chain(&tools::memory_list()).map(|tool| tool.name.to_string()).collect();
+        assert_eq!(guide.matches("\n- logseq_").count(), named.len());
+        for name in named {
+            assert!(guide.contains(&format!("\n- {name}: ")), "the guide doesn't list {name}");
+        }
+        // after the others, and before the prompts
+        assert!(guide.contains("\n- logseq_memory_view: View your memories:"));
+        assert!(guide.find("\n- logseq_check_links:") < guide.find("\n- logseq_memory_view:"));
+        assert!(guide.find("\n- logseq_memory_rename:") < guide.find("\n## Prompts"));
+        assert!(!build_guide(false).contains("logseq_memory_"));
     }
 }
