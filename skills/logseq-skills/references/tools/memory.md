@@ -11,7 +11,7 @@ What you keep for yourself between sessions, as pages in the user's graph. **The
 | `logseq_memory_delete` | `path` | Deletes one memory |
 | `logseq_memory_rename` | `old_path`, `new_path` | Renames one memory |
 
-The five that write change only memory pages, never the user's notes. LogSeq still makes an empty page for each link, tag, property name and namespace parent a memory mentions.
+The five that write change only memory pages, never the user's notes. LogSeq still makes an empty page for each link, tag, property name, date and namespace parent a memory mentions.
 
 ## Memory or another tool
 
