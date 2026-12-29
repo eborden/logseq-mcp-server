@@ -48,7 +48,7 @@ How to tell which pages changed since the last run, in a bounded number of calls
 
 ## Writing (probed in #906, for the memory tools of #905)
 
-What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.0.0 app bundle. With the memory tools off, which is the default, the server calls none of them. With them on, `logseq_memory_create` calls `createPage`, `appendBlockInPage`, `updateBlock` and `insertBatchBlock`, `logseq_memory_str_replace` calls `updateBlock` and `logseq_memory_insert` calls `insertBatchBlock`, from `src/memory/write.rs` alone. Each bullet says how it is known. **Probe** means `PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts` re-runs it: it writes only to this worktree's instance copy of the fixture (`scripts/lib/write-target.ts` refuses any other graph, and any page the run did not make), and removes what it made. **Hand check** means it was tried once on that copy and the probe does not repeat it. Nothing here was tried across a restart or a re-index of LogSeq. "Re-read" means LogSeq parsed the page's file again after an edit from outside.
+What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.0.0 app bundle. With the memory tools off, which is the default, the server calls none of them. With them on, `logseq_memory_create` calls `createPage`, `appendBlockInPage`, `updateBlock` and `insertBatchBlock`, `logseq_memory_str_replace` calls `updateBlock`, `logseq_memory_insert` calls `insertBatchBlock` and `logseq_memory_delete` calls `deletePage`, from `src/memory/write.rs` alone. Each bullet says how it is known. **Probe** means `PROBE_WRITE=1 npx tsx scripts/probe-constraints.ts` re-runs it: it writes only to this worktree's instance copy of the fixture (`scripts/lib/write-target.ts` refuses any other graph, and any page the run did not make), and removes what it made. **Hand check** means it was tried once on that copy and the probe does not repeat it. Nothing here was tried across a restart or a re-index of LogSeq. "Re-read" means LogSeq parsed the page's file again after an edit from outside.
 
 ### What breaks or limits the #905 design
 
@@ -151,6 +151,11 @@ What the block parser (mldoc) did with content written through `insertBatchBlock
 - [ ] A page with namespace children loses its blocks and file but **stays as an entity**; the children are untouched. Deleting it again after they are gone removes it (probe).
 - [ ] Referring blocks keep their `[[name]]` and `((uuid))` text. References to a removed page are dropped, and creating it again does not restore them until the referring file is re-read (probe).
 - [ ] A missing page, or a second call, answers `null` (probe).
+- [ ] It writes `logseq/config.edn` (hand check, #922). With no `:favorites` there, it adds `:favorites []`. A favorite of the deleted page, compared without case, is taken out of the list. A list that does not name it was left as written, and `:default-home` naming the page was left and did not bring the page back.
+- [ ] `logseq/.recycle/pages_<file name>` is one file per name: a second delete of a page with that file name replaces the first copy, with no other copy (hand check, #922).
+- [ ] The recycled copy is the file as it was on disk. A delete within about a second of a write keeps the text of before that write, and a page deleted before its file was first saved leaves no copy at all. No deleted file came back (hand check, #922).
+- [ ] Deleting a page being edited kept the typed block in the recycled copy (hand check, #922).
+- [ ] The page property can outlast its line: after `removeBlockProperty` took `agent-memory` out of the first block, `:block/properties` still held it (hand check, #922).
 
 ### renamePage
 
