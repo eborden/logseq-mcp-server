@@ -1,3 +1,5 @@
+import type { ChildProcess } from 'child_process';
+import { once } from 'events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import type { Socket } from 'net';
 import { existsSync, statSync } from 'fs';
@@ -322,6 +324,22 @@ export class SemanticServer {
       if (Date.now() > deadline) throw new Error(`No stderr line matching ${pattern} within the bound. Lines: ${JSON.stringify(this.stderrLines)}.\n${SETUP_POINTER}`);
       await new Promise(done => setTimeout(done, 100));
     }
+  }
+
+  /**
+   * Closes the server's stdin and waits for it to exit by itself, as a client that shuts down cleanly does, so the server runs
+   * its own shutdown and releases the writer lease. `close` sends SIGTERM at once (the MCP SDK aborts the process), which skips
+   * that. Fails loud if the process is not there or does not exit with code 0 within the bound.
+   */
+  async exitCleanly(timeoutMs = 10_000): Promise<void> {
+    // The SDK keeps the child private and offers no way to close only its stdin
+    const child = (this.transport as unknown as { _process?: ChildProcess })._process;
+    if (!child?.stdin) throw new Error(`The semantic server has no process to close. ${SETUP_POINTER}`);
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(timeoutMs) });
+    child.stdin.end();
+    const [code, signal] = await exited;
+    if (code !== 0) throw new Error(`The semantic server did not exit cleanly (code ${code}, signal ${signal}). ${SETUP_POINTER}`);
+    await this.close();
   }
 
   /** Stops the process. */

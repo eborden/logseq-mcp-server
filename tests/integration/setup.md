@@ -57,15 +57,15 @@ How it works (`helpers/server-under-test.ts` and `helpers/tools.ts`, over `scrip
 
 ### Semantic search suite (#813)
 
-`semantic-query.test.ts` runs `find_blocks` with `query` through the real Rust binary on the fixture instance, with the `semantic` config section on and a **stub embedder** in place of Ollama. It needs no Ollama, no model and no network beyond loopback. To run only it, with the instance started and the binary built as above:
+`semantic-query.test.ts` and `semantic-waits.test.ts` run `find_blocks` with `query` through the real Rust binary on the fixture instance, with the `semantic` config section on and a **stub embedder** in place of Ollama. It needs no Ollama, no model and no network beyond loopback. To run only them, with the instance started and the binary built as above:
 
 ```bash
-npm run test:integration -- tests/integration/semantic-query.test.ts
+npm run test:integration -- tests/integration/semantic-
 ```
 
-It takes about two minutes: one test waits out the 15 seconds the server gives an embedder that never answers, two wait out the 30 seconds of a writer lease (one left by a killed server, since the MCP client's `close` kills the process, and one of a server the test suspends with `SIGSTOP`), and each server builds its index of the fixture (about 2 seconds).
+`semantic-waits.test.ts` holds the two cases that wait on a real timer of the server, and runs them concurrently: one waits out the 15 seconds the server gives an embedder that never answers, the other the 30 seconds of a writer lease (of a server the test suspends with `SIGSTOP`). The other cases are in `semantic-query.test.ts`. Each server builds its index of the fixture (about 2 seconds). A test that restarts a server over one directory uses `exitCleanly`, which lets the server release its lease: `close` kills the process, and the next server would wait the lease out.
 
-`memory-semantic.test.ts` (#918) uses the same helpers with a `memory` section added: it builds an index with the memory tools off, restarts the server over it with them on, and so waits out one 30-second writer lease.
+`memory-semantic.test.ts` (#918) uses the same helpers with a `memory` section added: it builds an index with the memory tools off, restarts the server over it with them on, using `exitCleanly` so the second server does not wait out the writer lease.
 
 How it differs from the other suites (`helpers/semantic-setup.ts`):
 

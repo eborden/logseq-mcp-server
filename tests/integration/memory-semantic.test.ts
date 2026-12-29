@@ -54,7 +54,8 @@ describe('the semantic index with the memory tools on - Integration', () => {
     expect(before.meta.ranking.index).toMatchObject({ pagesIndexed: pagesCounted, pagesCounted, chunks: FIXTURE_CHUNKS });
     expect(before.meta.ranking.keywordChunks).toBe(2);
     expect(pages(before.results).sort()).toEqual(['agent/memories/projects/quokka', 'agent/memories/projects/quokka/survey']);
-    await off.close();
+    // A clean exit releases the writer lease, which the next server would otherwise wait out
+    await off.exitCleanly();
 
     // The same index, now with the memory tools on
     await dir.writeConfig(fixture, stub, { memory: true });

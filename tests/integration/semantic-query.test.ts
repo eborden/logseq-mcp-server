@@ -1,11 +1,10 @@
-import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
+import { existsSync, readdirSync, statSync } from 'fs';
 import { rm } from 'fs/promises';
 import { join } from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectFixture, HOW_TO_RUN, LAST_FIXTURE_JOURNAL_DAY, laterJournalDays } from './helpers/fixture-client.js';
-import type { LogseqClient, LogseqMCPConfig } from '../../scripts/lib/logseq-api.js';
+import { connectFixture, laterJournalDays } from './helpers/fixture-client.js';
+import type { LogseqMCPConfig } from '../../scripts/lib/logseq-api.js';
 import {
   DOCUMENT_PREFIX,
   QUERY_PREFIX,
@@ -13,14 +12,25 @@ import {
   SemanticDir,
   SemanticServer,
   STUB_DIMENSION,
-  STUB_MODEL,
   StubEmbedder,
-  type SectionOptions,
   waitForFallback,
   waitUntilReady,
   warningCodes,
   warningMessage,
 } from './helpers/semantic-setup.js';
+import {
+  expectFallback,
+  FIXTURE_CHUNKS,
+  FIXTURE_FILES,
+  fixtureGraphDir,
+  graphFingerprint,
+  LITERAL_PHRASE,
+  openGraphDir,
+  ROOM_NAMES,
+  ROOM_NAMES_TOP,
+  uuids,
+  semanticHarness,
+} from './helpers/semantic-suite.js';
 
 /**
  * `find_blocks` with `query` (semantic search, plan #781), through the real Rust server on the fixture instance and a stub embedder
@@ -37,47 +47,11 @@ import {
  * and `tests/semantic_boot.rs` pins only that a dead LogSeq or endpoint never delays the handshake or writes to stdout. The unreachable
  * cases here are an embedder that goes away after the index is built, and one that refuses at boot.
  *
+ * The cases that wait out a real timer of the server (an embedder that never answers, a writer lease running out) are in
+ * `semantic-waits.test.ts`.
+ *
  * Read-only: the last test checks that the graph the server reads is as it was, and that the committed fixture is.
  */
-
-const FIXTURE_FILES = 173;
-const FIXTURE_CHUNKS = 318;
-/** A query whose words are in one fixture block, `TODO Review the room names with [[Bob]]`, and in no other. */
-const ROOM_NAMES = 'room names';
-const ROOM_NAMES_TOP = 'TODO Review the room names with [[Bob]]\nDEADLINE: <2025-01-10 Fri>';
-/** The one block that holds the phrase "on the room names", which a literal search finds. */
-const LITERAL_PHRASE = 'on the room names';
-const LITERAL_BLOCK = 'She works with [[Bob]] on the room names.';
-
-const fixtureGraphDir = join(repoRoot, 'tests', 'fixtures', 'graph');
-
-/**
- * One hash of the names and bytes of the files of a graph's `pages/` and `journals/`, without what LogSeq writes by itself: the built-in
- * Contents page and the journals after the fixture's last day (today's, which LogSeq makes when it opens a graph). Everything else is
- * the author's, so a new, changed or removed page or journal file shows up in the hash.
- */
-function graphFingerprint(graphDir: string): string {
-  const hash = createHash('sha256');
-  for (const folder of ['pages', 'journals']) {
-    for (const name of readdirSync(join(graphDir, folder)).sort()) {
-      if (folder === 'pages' && name === 'contents.md') continue;
-      const day = folder === 'journals' ? /^(\d{4})_(\d{2})_(\d{2})\.md$/.exec(name) : null;
-      if (day && Number(day[1] + day[2] + day[3]) > LAST_FIXTURE_JOURNAL_DAY) continue;
-      hash.update(`${folder}/${name}\0`).update(readFileSync(join(graphDir, folder, name)));
-    }
-  }
-  return hash.digest('hex');
-}
-
-/** The folder of the graph LogSeq has open, which is the copy the instance made (or the committed fixture in the setup.md fallback). */
-async function openGraphDir(client: LogseqClient): Promise<string> {
-  const graph: unknown = await client.callAPI('logseq.App.getCurrentGraph');
-  const path = graph && typeof graph === 'object' ? (graph as { path?: unknown }).path : undefined;
-  if (typeof path !== 'string' || !existsSync(join(path, 'pages'))) {
-    throw new Error(`logseq.App.getCurrentGraph did not name a graph folder with pages/ (got ${JSON.stringify(graph)}).\n${HOW_TO_RUN}`);
-  }
-  return path;
-}
 
 describe('find_blocks query (semantic search) against the fixture graph, with a stub embedder', () => {
   let fixture: LogseqMCPConfig;
@@ -85,37 +59,7 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
   let openGraph: string;
   let openGraphBefore: string;
   let committedBefore: string;
-  // Everything this file starts, stopped last-in first-out in afterAll even when a test fails half way
-  const cleanups: Array<() => Promise<void>> = [];
-
-  async function newStub(): Promise<StubEmbedder> {
-    const stub = await StubEmbedder.start();
-    cleanups.push(() => stub.close());
-    return stub;
-  }
-
-  async function newDir(label: string, inside = false): Promise<SemanticDir> {
-    const dir = await SemanticDir.create(label, { inside });
-    cleanups.push(() => dir.remove());
-    return dir;
-  }
-
-  async function startServer(dir: SemanticDir, cwd?: string): Promise<SemanticServer> {
-    const server = await SemanticServer.start(dir, { cwd });
-    cleanups.push(() => server.close());
-    return server;
-  }
-
-  /** A stub, a directory with a config that names it, and a server on it. */
-  async function boot(label: string, section: SectionOptions = {}): Promise<{ stub: StubEmbedder; dir: SemanticDir; server: SemanticServer }> {
-    const stub = await newStub();
-    const dir = await newDir(label);
-    await dir.writeConfig(fixture, stub, section);
-    return { stub, dir, server: await startServer(dir) };
-  }
-
-  /** The uuids of a result's blocks. */
-  const uuids = (results: any[]): string[] => results.map(block => block.uuid);
+  const { newStub, newDir, startServer, boot, cleanUp } = semanticHarness(() => fixture);
 
   beforeAll(async () => {
     const connection = await connectFixture();
@@ -126,9 +70,7 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
     committedBefore = graphFingerprint(fixtureGraphDir);
   });
 
-  afterAll(async () => {
-    for (const cleanup of cleanups.reverse()) await cleanup().catch(() => undefined);
-  });
+  afterAll(cleanUp);
 
   describe('boot with a semantic section', () => {
     it('builds the index, which the result reports, with the fixture\'s known counts', async () => {
@@ -157,7 +99,8 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       await dir.writeConfig(fixture, stub);
       const first = await startServer(dir);
       await waitUntilReady(first, ROOM_NAMES);
-      await first.close();
+      // A clean exit releases the writer lease. `close` alone kills the server, and the second would wait 30 s for it to run out
+      await first.exitCleanly();
       const textsBefore = stub.embeddedTexts.length;
       expect(stub.documentsEmbedded).toBe(FIXTURE_CHUNKS);
 
@@ -251,28 +194,6 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
   });
 
   describe('every cause of a fallback returns the literal results and a named warning', () => {
-    /** What `text` finds for the same phrase: what a fallback must return. */
-    async function literal(server: SemanticServer): Promise<string[]> {
-      const found = await server.findBlocks({ text: LITERAL_PHRASE });
-      expect(found.results.map((block: any) => block.content)).toEqual([LITERAL_BLOCK]);
-      return uuids(found.results);
-    }
-
-    /** The result of `query` is the literal result of the same phrase plus one `semantic_unavailable` warning that says `cause`. */
-    async function expectFallback(server: SemanticServer, cause: string | RegExp): Promise<void> {
-      const expected = await literal(server);
-      const found = await server.findBlocks({ query: LITERAL_PHRASE });
-
-      expect(found.isError).toBe(false);
-      expect(uuids(found.results)).toEqual(expected);
-      expect(found.meta.ranking).toBeUndefined();
-      expect(found.meta.totals).toEqual({ matches: 1 });
-      expect(warningCodes(found.meta)).toEqual(['semantic_unavailable']);
-      const message = warningMessage(found.meta, 'semantic_unavailable');
-      expect(message).toMatch(cause);
-      expect(message).toContain('`query` was searched literally as the exact phrase instead');
-    }
-
     it('no semantic section', async () => {
       const { stub, dir, server } = await boot('none', { omit: true });
 
@@ -298,14 +219,6 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       expect(ranked.meta.ranking.by).toBe('relevance');
       expect(warningCodes(ranked.meta)).not.toContain('semantic_unavailable');
     });
-
-    it('an embedder that never answers is given up on after 15 seconds', async () => {
-      const { stub, server } = await boot('hanging');
-      await waitUntilReady(server, ROOM_NAMES);
-
-      stub.embedMode = 'hang';
-      await expectFallback(server, /^Embedding the query took longer than 15 seconds/);
-    }, 150_000); // up to 90 s for the index to be ready, then the 15 s the server waits for the embedder
 
     it('an endpoint that is not reachable any more', async () => {
       const { stub, server } = await boot('unreachable');
@@ -349,47 +262,6 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       expect(dir.hasIndex).toBe(true);
       await again.waitForStderr(/^semantic index: a new index is built$/);
     });
-
-    it('an index built for another model: a server of the old setup falls back, and the new one rebuilds', async () => {
-      const stub = await newStub();
-      stub.models = [STUB_MODEL, 'stub-embed-b'];
-      const dir = await newDir('another-model');
-      await dir.writeConfig(fixture, stub);
-      const old = await startServer(dir);
-      await waitUntilReady(old, ROOM_NAMES);
-      const otherModel = /^The semantic index was built for another model, model digest, so its vectors can't be compared with this query\./;
-      const leaseHeld = /^semantic index: another server process is keeping the index, so this one reads it/;
-
-      // The old server keeps the writer lease for as long as it runs (#828), so the new one reads and does not rebuild yet
-      await dir.writeConfig(fixture, stub, { model: 'stub-embed-b' });
-      const changed = await startServer(dir);
-      await changed.waitForStderr(leaseHeld);
-      await expectFallback(changed, otherModel);
-      expect(stub.documentsEmbedded).toBe(FIXTURE_CHUNKS);
-
-      // The old server is suspended and not stopped: its lease runs out (30 s), the new one takes it over and rebuilds, and the old one lives to see it
-      const oldPid = old.pid;
-      process.kill(oldPid, 'SIGSTOP');
-      try {
-        await waitUntilReady(changed, ROOM_NAMES);
-        await changed.waitForStderr(/^semantic index: the index was built for another model, model digest, so it is built again$/);
-        expect(stub.documentsEmbedded).toBe(2 * FIXTURE_CHUNKS);
-      } finally {
-        // Also on a failure: a stopped process can't act on the SIGTERM the cleanup sends
-        process.kill(oldPid, 'SIGCONT');
-      }
-
-      // The server that ran all along finds the index is the new one's, and that its lease is gone (#826)
-      await expectFallback(old, otherModel);
-      await old.waitForStderr(/^semantic index: another server process has the index now, so this one stops writing it/);
-
-      // A server started on the old model waits too, and leaves the index alone
-      await dir.writeConfig(fixture, stub);
-      const stale = await startServer(dir);
-      await stale.waitForStderr(leaseHeld);
-      await expectFallback(stale, otherModel);
-      expect(stub.documentsEmbedded).toBe(2 * FIXTURE_CHUNKS);
-    }, 150_000); // up to 90 s for the first index, then up to 45 s for the lease to run out and be taken
 
     it('a config inside a repository gets no index, one line on stderr, and no embedding', async () => {
       const stub = await newStub();
