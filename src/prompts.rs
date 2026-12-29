@@ -36,7 +36,7 @@ struct PromptDefinition {
     title: &'static str,
     description: &'static str,
     arguments: &'static [ArgumentDefinition],
-    build: fn(&Arguments, CalendarDate) -> Result<String, ErrorData>,
+    build: fn(&Arguments, CalendarDate, &str) -> Result<String, ErrorData>,
 }
 
 /// What `prompts/get` was sent, every value a string.
@@ -254,6 +254,10 @@ pub fn resolve_month(month: Option<&str>, today: CalendarDate) -> Result<MonthRa
 const READ_ONLY_NOTE: &str =
     "The logseq_* tools only read. Show the result here; write it into the graph only if I ask and you have file access.";
 
+/// The same note with the memory tools on, where "the tools only read" would be untrue (#951).
+const MEMORY_NOTE: &str =
+    "Of the logseq_* tools only the logseq_memory_* ones write, and only to memory pages. Show the result here; write it into the graph only if I ask and you have file access.";
+
 /// A full page longer than the character budget comes back a page of blocks at a time (ADR-0038, #552).
 const FULL_PAGE_NOTE: &str = "A long page comes back a page of blocks at a time: while hasMore is true, call again with only its nextCursor as cursor.";
 
@@ -301,7 +305,7 @@ fn skill_note(skill: &str) -> String {
     format!("If the logseq-skills skill is available, follow its {skill} workflow instead of the steps below.")
 }
 
-fn build_weekly_summary(args: &Arguments, today: CalendarDate) -> Result<String, ErrorData> {
+fn build_weekly_summary(args: &Arguments, today: CalendarDate, note: &str) -> Result<String, ErrorData> {
     let w = resolve_week(optional_text(args, "week")?, today)?;
     let WeekRange { monday, start, end, end_iso, partial } = &w;
     let partial_note = if *partial { " The week is not over: say so in the gist." } else { "" };
@@ -319,12 +323,12 @@ fn build_weekly_summary(args: &Arguments, today: CalendarDate) -> Result<String,
         String::new(),
         summary_rules(&SummaryBudget { words: "10-15", total: 150, items: "at most 12" }),
         String::new(),
-        format!(r#"Name it "Weekly {monday}", tag it [[Weekly Summary]] and link the journal days that had content. {READ_ONLY_NOTE}"#),
+        format!(r#"Name it "Weekly {monday}", tag it [[Weekly Summary]] and link the journal days that had content. {note}"#),
     ]
     .join("\n"))
 }
 
-fn build_monthly_summary(args: &Arguments, today: CalendarDate) -> Result<String, ErrorData> {
+fn build_monthly_summary(args: &Arguments, today: CalendarDate, note: &str) -> Result<String, ErrorData> {
     let m = resolve_month(optional_text(args, "month")?, today)?;
     let MonthRange { month, start, end, end_iso, partial } = &m;
     let partial_note = if *partial { " The month is not over: say so in the gist." } else { "" };
@@ -345,12 +349,12 @@ fn build_monthly_summary(args: &Arguments, today: CalendarDate) -> Result<String
         String::new(),
         summary_rules(&SummaryBudget { words: "12-18", total: 200, items: "at most 12" }),
         String::new(),
-        format!(r#"Name it "Monthly {month}", tag it [[Monthly Summary]] and link each [[Weekly YYYY-MM-DD]] page that had content. {READ_ONLY_NOTE}"#),
+        format!(r#"Name it "Monthly {month}", tag it [[Monthly Summary]] and link each [[Weekly YYYY-MM-DD]] page that had content. {note}"#),
     ]
     .join("\n"))
 }
 
-fn build_continue_on(args: &Arguments, _today: CalendarDate) -> Result<String, ErrorData> {
+fn build_continue_on(args: &Arguments, _today: CalendarDate, note: &str) -> Result<String, ErrorData> {
     let t = quoted(required_text("continue_on", args, "topic")?);
     Ok([
         format!("Help me continue where I left off on {t} in my LogSeq graph."),
@@ -361,12 +365,12 @@ fn build_continue_on(args: &Arguments, _today: CalendarDate) -> Result<String, E
         "3. Note any TODO or DOING blocks that mention it, and how old they are.".to_owned(),
         String::new(),
         "Then answer in under 200 words: where things stand, what changed most recently (with dates), what is still open, and the one or two obvious next steps. Cite page names. If a call returns hasMore or warnings, say what may be missing.".to_owned(),
-        READ_ONLY_NOTE.to_owned(),
+        note.to_owned(),
     ]
     .join("\n"))
 }
 
-fn build_what_do_i_know(args: &Arguments, _today: CalendarDate) -> Result<String, ErrorData> {
+fn build_what_do_i_know(args: &Arguments, _today: CalendarDate, note: &str) -> Result<String, ErrorData> {
     let t = quoted(required_text("what_do_i_know", args, "topic")?);
     Ok([
         format!("What do I know about {t}? Research my LogSeq graph."),
@@ -378,12 +382,12 @@ fn build_what_do_i_know(args: &Arguments, _today: CalendarDate) -> Result<String
         "3. logseq_explore_context on the one or two most relevant related pages to follow the connections, in parallel.".to_owned(),
         String::new(),
         "Then synthesize, do not dump: the main points, how the notes connect, and gaps. Name the pages each point came from. Say if a result was cut (hasMore, warnings).".to_owned(),
-        READ_ONLY_NOTE.to_owned(),
+        note.to_owned(),
     ]
     .join("\n"))
 }
 
-fn build_prioritize_tasks(args: &Arguments, _today: CalendarDate) -> Result<String, ErrorData> {
+fn build_prioritize_tasks(args: &Arguments, _today: CalendarDate, note: &str) -> Result<String, ErrorData> {
     let focus = optional_text(args, "focus")?.map(quoted);
     let scope = focus.as_ref().map(|f| format!(" Only tasks related to {f}.")).unwrap_or_default();
     Ok([
@@ -399,7 +403,7 @@ fn build_prioritize_tasks(args: &Arguments, _today: CalendarDate) -> Result<Stri
         },
         String::new(),
         "Then give a short ranked list: what is in progress, what is high priority, what looks stale (no activity in weeks) and could be dropped or revisited. Cite the page for each. Say if a result was cut.".to_owned(),
-        READ_ONLY_NOTE.to_owned(),
+        note.to_owned(),
     ]
     .join("\n"))
 }
@@ -462,8 +466,8 @@ pub fn list() -> Vec<Prompt> {
 }
 
 /// `prompts/get`. An unknown prompt, an unknown or missing argument, or a value that doesn't parse is an
-/// `InvalidParams` error.
-pub fn get(name: &str, arguments: Option<&JsonObject>, today: CalendarDate) -> Result<GetPromptResult, ErrorData> {
+/// `InvalidParams` error. `memory` says whether the memory tools are on, which changes the closing note.
+pub fn get(name: &str, arguments: Option<&JsonObject>, today: CalendarDate, memory: bool) -> Result<GetPromptResult, ErrorData> {
     let definition = DEFINITIONS.iter().find(|definition| definition.name == name).ok_or_else(|| {
         let available: Vec<&str> = DEFINITIONS.iter().map(|d| d.name).collect();
         invalid(&format!("Unknown prompt {}. Available: {}.", quoted(name), available.join(", ")))
@@ -479,7 +483,8 @@ pub fn get(name: &str, arguments: Option<&JsonObject>, today: CalendarDate) -> R
         strings.insert(key.clone(), text.to_owned());
     }
     reject_unknown_arguments(definition, raw)?;
-    let text = (definition.build)(&strings, today)?;
+    let note = if memory { MEMORY_NOTE } else { READ_ONLY_NOTE };
+    let text = (definition.build)(&strings, today, note)?;
     Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description(definition.description))
 }
 
@@ -500,7 +505,7 @@ mod tests {
     }
 
     fn text_of(name: &str, args: Value, today: CalendarDate) -> Result<String, String> {
-        match get(name, Some(&arguments(args)), today) {
+        match get(name, Some(&arguments(args)), today, false) {
             Ok(result) => Ok(serde_json::to_value(&result.messages[0]).unwrap()["content"]["text"].as_str().unwrap().to_owned()),
             Err(error) => Err(error.message.into_owned()),
         }
@@ -703,6 +708,22 @@ mod tests {
                 named += 1;
             }
             assert!(named > 0, "{} names no tool", definition.name);
+        }
+    }
+
+    #[test]
+    fn with_the_memory_tools_on_no_prompt_says_the_tools_only_read_951() {
+        const OFF: &str = "The logseq_* tools only read.";
+        const ON: &str = "Of the logseq_* tools only the logseq_memory_* ones write, and only to memory pages.";
+        for definition in DEFINITIONS {
+            let args = arguments(if definition.arguments.iter().any(|a| a.required) { json!({"topic": "atlas"}) } else { json!({}) });
+            let text = |memory| {
+                let result = get(definition.name, Some(&args), TUESDAY, memory).unwrap();
+                serde_json::to_value(&result.messages[0]).unwrap()["content"]["text"].as_str().unwrap().to_owned()
+            };
+            let (off, on) = (text(false), text(true));
+            assert_eq!(off.matches(OFF).count(), 1, "{}", definition.name);
+            assert_eq!(on, off.replace(OFF, ON), "{}", definition.name);
         }
     }
 }

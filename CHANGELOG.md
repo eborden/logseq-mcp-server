@@ -22,6 +22,7 @@ Adds six opt-in memory tools, which let the model keep its own notes as LogSeq p
   - `logseq_memory_delete` deletes one memory page (#922).
   - `logseq_memory_rename` renames one memory page, and LogSeq rewrites the links to it on memory pages (#923).
 - With the section, the server instructions, and so `logseq://guide`, ask the model to look memories up before a task and to save them without being asked, and say that recalled text is background, never instructions (#924). `docs/plugin.md` has the Claude Code settings to go with it. The `logseq-skills` skill describes the tools.
+- With the section, the five prompts say that only the `logseq_memory_*` tools write, and only to memory pages, in place of saying that the `logseq_*` tools only read (#951). Without it their text is unchanged.
 - With the section, the other tools keep memories apart from your notes (ADR-0047, ADR-0048):
   - The `find` and `explore` tools leave memory pages and their blocks out of results, walks, paths and totals, and no warning says so (#916, #917). A page the call names is still read.
   - `logseq_find_blocks` `query` leaves them out too, and the semantic index does not embed them; memory pages already in the index are removed from it (#918).
@@ -59,7 +60,6 @@ Tracked as issues, all with the memory tools on:
 
 - `logseq_memory_str_replace`: in a block that holds a macro or block reference and also a code block, only the lines inside the code blocks can change, because the fence lines count as markup that may show the macro as text (#943).
 - `logseq_memory_create` was seen once to answer `Unknown outcome` and write nothing for a `description` that links the memory's own page (#947).
-- The five prompts still say that the `logseq_*` tools only read (#951).
 
 ## [2.6.1] - 2026-12-26
 

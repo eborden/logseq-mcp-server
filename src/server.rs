@@ -167,7 +167,7 @@ impl ServerHandler for LogseqServer {
         request: GetPromptRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        Ok(prompts::get(&request.name, request.arguments.as_ref(), self.clock.today())?.into())
+        Ok(prompts::get(&request.name, request.arguments.as_ref(), self.clock.today(), self.memory.is_some())?.into())
     }
 
     async fn list_resources(
@@ -347,6 +347,7 @@ mod tests {
             initialize(),
             serde_json::from_str(INITIALIZED).unwrap(),
             json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "logseq://guide"}}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": {"name": "continue_on", "arguments": {"topic": "project atlas"}}}),
         ];
         let memory = MemoryConfig { namespace: crate::memory::Namespace::default() };
         let on = exchange_server(&closed_port_url(), |server| server.with_memory(memory), &requests).await;
@@ -359,6 +360,10 @@ mod tests {
         let guide = |responses: &[Value]| responses[1]["result"]["contents"][0]["text"].as_str().unwrap().to_owned();
         assert_eq!(guide(&on).matches("\n- logseq_memory_").count(), 6);
         assert_eq!(guide(&off).matches("\n- logseq_memory_").count(), 0);
+        // #951: the prompts' closing note follows the section too
+        let prompt = |responses: &[Value]| responses[2]["result"]["messages"][0]["content"]["text"].as_str().unwrap().to_owned();
+        assert!(prompt(&on).contains("only the logseq_memory_* ones write"));
+        assert!(prompt(&off).contains("The logseq_* tools only read."));
     }
 
     #[tokio::test]
