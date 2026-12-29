@@ -100,7 +100,7 @@ The server opens at most one file for this: that `.git`, only when it is a regul
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-29
 
