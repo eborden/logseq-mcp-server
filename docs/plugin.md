@@ -34,3 +34,27 @@ LOGSEQ_MCP_BINARY="$PWD/target/release/logseq-mcp-server" claude --plugin-dir .
 A binary you download by hand through a browser is quarantined by macOS, and Gatekeeper refuses it until you run `xattr -d com.apple.quarantine <file>`. The launcher's `curl` download isn't affected.
 
 Under a plugin, the tools appear as `mcp__plugin_logseq_logseq__logseq_*`. The skills refer to them by bare name, so either form works.
+
+## Memory tools in Claude Code
+
+The [memory tools](configuration.md#memory-tools-opt-in) are off until the config has a `memory` section. With them on, the server's instructions ask the model to look memories up before a task and to save them without being asked. In Claude Code's `settings.json`:
+
+```json
+{
+  "autoMemoryEnabled": false,
+  "permissions": {
+    "allow": [
+      "mcp__plugin_logseq_logseq__logseq_memory_view",
+      "mcp__plugin_logseq_logseq__logseq_memory_create",
+      "mcp__plugin_logseq_logseq__logseq_memory_str_replace",
+      "mcp__plugin_logseq_logseq__logseq_memory_insert",
+      "mcp__plugin_logseq_logseq__logseq_memory_delete",
+      "mcp__plugin_logseq_logseq__logseq_memory_rename"
+    ]
+  }
+}
+```
+
+- `autoMemoryEnabled: false` turns off Claude Code's own auto memory, so you don't have two memory systems that each hold part of what you said.
+- The `allow` list saves a permission prompt on every save. Leave out `delete` and `rename`, or any other, to keep its prompt.
+- With a server you added to your own MCP config, the prefix is `mcp__<server name>__` (such as `mcp__logseq__logseq_memory_create`).

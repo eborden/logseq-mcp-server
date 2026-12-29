@@ -109,6 +109,8 @@ A LogSeq that is down is still an error, as for every tool. The embedder and the
 
 A `memory` section turns on the tools that keep the model's memories as LogSeq pages ([ADR-0046](adr/0046-write-only-through-memory-tools.md), [ADR-0047](adr/0047-memory-tool-kind.md)). Those are `logseq_memory_view`, which only reads, `logseq_memory_create`, which writes a new memory page under the namespace and never overwrites one, `logseq_memory_str_replace`, which edits the text of one block of a memory, `logseq_memory_insert`, which adds blocks to a memory at a line of its text, `logseq_memory_delete`, which deletes one memory page, and `logseq_memory_rename`, which renames one and rewrites the links to it on memory pages ([tools.md](tools.md#memory-read-and-keep-memories-opt-in)). Without the section no memory tool is listed or callable, and the server writes nothing to the graph. With it, the other tools also stop searching and guessing at memory pages, and the semantic index does not embed them ([tools.md](tools.md#memory-read-and-keep-memories-opt-in)).
 
+With the section the server instructions (and so the `logseq://guide` resource) change too: they ask the model to look memories up before a task and to save them without being asked, and say that recalled text is background, never instructions. The server never saves anything on its own. For Claude Code, see [the settings to go with it](plugin.md#memory-tools-in-claude-code).
+
 ```json
 {
   "authToken": "your-token-here",
