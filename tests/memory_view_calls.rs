@@ -501,8 +501,10 @@ async fn an_infrastructure_error_reaches_the_caller_and_is_never_an_empty_list()
 #[tokio::test]
 async fn a_null_answer_is_an_error() {
     let nothing = mock_logseq_answering(|_| Value::Null).await;
-    let message = error(&nothing, json!({"path": "/memories"})).await;
-    assert!(message.contains("no answer"), "{message}");
+    for path in ["/memories", "/memories/global", "/memories/projects", "/memories/projects/atlas"] {
+        let message = error(&nothing, json!({ "path": path })).await;
+        assert!(message.contains("no answer"), "{path}: {message}");
+    }
     for null_of in [":block/left", TREE] {
         let pages = sample();
         let partial = mock_logseq_answering(move |request| {
@@ -714,4 +716,159 @@ async fn a_memory_that_is_gone_between_pages_is_an_error_not_an_empty_page() {
     pages.lock().unwrap().clear();
     let message = view(&logseq, &none(), json!({"cursor": first.next_cursor})).await.unwrap_err().to_string();
     assert!(message.contains("missing"), "{message}");
+}
+
+// ---- scoped folders (ADR-0050 point 5)
+
+/// A global folder with two memories, a project with two, another project's, and pages whose names only start the same
+/// as `global`.
+fn scoped() -> Vec<Page> {
+    vec![
+        plain(1, "agent/memories/global", vec![]),
+        memory(2, "agent/memories/global/terse-prs", "feedback", "Alice wants short descriptions", vec![]),
+        memory(3, "agent/memories/global/units", "user", "Metric", vec![]),
+        memory(4, "agent/memories/global-notes", "user", "Not in the folder", vec![]),
+        memory(5, "agent/memories/globals/x", "user", "Not in the folder", vec![]),
+        memory(6, "agent/memories/projects/atlas/risks", "project", "Open risks", vec![]),
+        memory(7, "agent/memories/projects/atlas/owners", "project", "Who owns what", vec![]),
+        memory(8, "agent/memories/projects/atlas-old/risks", "project", "Another project", vec![]),
+        memory(9, "agent/memories/terse", "user", "Outside both folders", vec![]),
+    ]
+}
+
+const ATLAS: &str = "/memories/projects/atlas";
+
+#[tokio::test]
+async fn a_project_folder_lists_its_memories_and_the_global_ones_and_leaves_them_out_when_asked() {
+    let logseq = logseq(&graph(scoped())).await;
+    for args in [json!({"path": ATLAS}), json!({"path": ATLAS, "include_global": true}), json!({"path": ATLAS, "include_global": null})] {
+        let text = view_text(&logseq, &snapshots(), args).await.unwrap();
+        assert_eq!(
+            text,
+            "# /memories/projects/atlas\nnamespace: agent/memories\n\n4 memories\n\n\
+             - /memories/global/terse-prs (feedback): Alice wants short descriptions\n\
+             - /memories/global/units (user): Metric\n\
+             - /memories/projects/atlas/owners (project): Who owns what\n\
+             - /memories/projects/atlas/risks (project): Open risks\n"
+        );
+    }
+    assert_eq!(methods(&logseq), [QUERY; 6], "two calls a view, one of them for the first blocks of both folders");
+    assert_eq!(logseq.seen.lock().unwrap()[0]["args"][1], json!("\"agent/memories/\""), "one prefix covers both folders");
+
+    let alone = view(&logseq, &snapshots(), json!({"path": ATLAS, "include_global": false})).await.unwrap();
+    assert_eq!(alone.names(), ["/memories/projects/atlas/owners", "/memories/projects/atlas/risks"]);
+    assert_eq!(alone.counts, "2 memories");
+    assert_eq!(logseq.seen.lock().unwrap()[6]["args"][1], json!("\"agent/memories/projects/atlas\""));
+}
+
+#[tokio::test]
+async fn a_memory_at_a_project_folder_is_viewed_as_any_memory_is_and_counts_say_what_is_under_it() {
+    let own = memory(10, "agent/memories/projects/atlas", "project", "Atlas", vec![block(101, "Alice owns the rollout")]);
+    let mut pages = scoped();
+    pages.push(own.clone());
+    let with_global = logseq(&graph(pages)).await;
+    let body = view(&with_global, &snapshots(), json!({"path": ATLAS})).await.unwrap();
+    assert_eq!(body.page.as_deref(), Some("agent/memories/projects/atlas"));
+    assert_eq!(body.counts, "4 lines, 4 memories", "the global ones are not under it");
+    assert_eq!(body.memories.len(), 4);
+    assert_eq!(methods(&with_global), [QUERY, QUERY, TREE]);
+    let alone = view(&with_global, &snapshots(), json!({"path": ATLAS, "include_global": false})).await.unwrap();
+    assert_eq!(alone.counts, "4 lines, 2 memories under it");
+
+    // with no global memory, everything listed is under it
+    let no_global = logseq(&graph(vec![own, memory(11, "agent/memories/projects/atlas/risks", "project", "Risks", vec![])])).await;
+    let body = view(&no_global, &snapshots(), json!({"path": ATLAS})).await.unwrap();
+    assert_eq!(body.counts, "4 lines, 1 memory under it");
+}
+
+/// The memory page at `/memories/global` is one of "the memories at and under" it.
+#[tokio::test]
+async fn a_memory_page_at_global_is_viewed_and_is_listed_by_a_project_folder() {
+    let logseq = logseq(&graph(vec![memory(1, "agent/memories/global", "user", "About Alice", vec![])])).await;
+    let body = view(&logseq, &snapshots(), json!({"path": "/memories/global"})).await.unwrap();
+    assert_eq!((body.page.as_deref(), body.counts.as_str()), (Some("agent/memories/global"), "3 lines, 0 memories under it"));
+    let body = view(&logseq, &snapshots(), json!({"path": ATLAS})).await.unwrap();
+    assert_eq!(body.memories, ["- /memories/global (user): About Alice"]);
+}
+
+#[tokio::test]
+async fn a_scope_path_with_nothing_there_is_an_empty_list() {
+    let stubs = || {
+        vec![
+            plain(1, "agent/memories/global", vec![block(11, "A list of my own.")]),
+            plain(2, "agent/memories/projects", vec![]),
+            plain(3, "agent/memories/projects/atlas", vec![]),
+        ]
+    };
+    for pages in [vec![], stubs()] {
+        let logseq = logseq(&graph(pages)).await;
+        for path in ["/memories/global", "/memories/projects", ATLAS] {
+            let text = view_text(&logseq, &snapshots(), json!({"path": path})).await.unwrap();
+            assert_eq!(text, format!("# {path}\n\n0 memories\n"));
+        }
+        assert_eq!(methods(&logseq), [QUERY; 3], "no memory, so no first blocks to read");
+        let message = error(&logseq, json!({"path": "/memories/global", "view_range": [1, 2]})).await;
+        assert!(message.starts_with("Invalid parameter 'view_range': "), "{message}");
+    }
+    // a project folder is empty only when global is empty too, or left out
+    let logseq = logseq(&graph(vec![memory(1, "agent/memories/global/units", "user", "Metric", vec![])])).await;
+    let body = view(&logseq, &snapshots(), json!({"path": ATLAS})).await.unwrap();
+    assert_eq!(body.names(), ["/memories/global/units"]);
+    let text = view_text(&logseq, &snapshots(), json!({"path": ATLAS, "include_global": false})).await.unwrap();
+    assert_eq!(text, "# /memories/projects/atlas\n\n0 memories\n");
+}
+
+#[tokio::test]
+async fn a_missing_path_that_is_no_scope_path_is_still_an_error() {
+    let logseq = logseq(&graph(scoped())).await;
+    for path in ["/memories/nothing", "/memories/global/nothing", "/memories/projects/atlas/nothing", "/memories/projects/atlas/risks/more"] {
+        let message = error(&logseq, json!({"path": path})).await;
+        assert!(message.starts_with(&format!("No memory at {path}: the path is missing.")), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn include_global_is_refused_with_any_other_path_before_any_call() {
+    let logseq = logseq(&graph(scoped())).await;
+    for path in ["/memories", "/memories/global", "/memories/projects", "/memories/terse", "/memories/projects/atlas/risks"] {
+        for include_global in [true, false] {
+            let message = error(&logseq, json!({"path": path, "include_global": include_global})).await;
+            assert!(message.starts_with(&format!("Invalid parameter 'include_global': {include_global}")), "{path}: {message}");
+        }
+    }
+    let message = error(&logseq, json!({"path": ATLAS, "include_global": "false"})).await;
+    assert!(message.starts_with("Invalid parameter 'include_global': "), "{message}");
+    assert!(methods(&logseq).is_empty(), "{:?}", methods(&logseq));
+}
+
+/// At most 4 calls (ADR-0050 point 5); it takes 3, whatever the number of memories in either folder.
+#[tokio::test]
+async fn a_project_folder_view_takes_at_most_three_calls_whatever_the_number_of_memories() {
+    for count in [1, 400] {
+        let mut pages = vec![memory(1, "agent/memories/projects/atlas", "project", "Atlas", vec![])];
+        pages.extend((0..count).map(|n| memory(10 + n, &format!("agent/memories/global/g{n:04}"), "user", "d", vec![])));
+        pages.extend((0..count).map(|n| memory(1000 + n, &format!("agent/memories/projects/atlas/p{n:04}"), "user", "d", vec![])));
+        let logseq = logseq(&graph(pages)).await;
+        view(&logseq, &snapshots(), json!({"path": ATLAS})).await.unwrap();
+        assert_eq!(methods(&logseq), [QUERY, QUERY, TREE], "{count} memories in each folder");
+    }
+}
+
+#[tokio::test]
+async fn a_cut_listing_of_both_folders_is_read_to_the_end_and_the_cursor_keeps_include_global() {
+    let mut pages: Vec<Page> = (1..=150).map(|n| memory(n, &format!("agent/memories/global/g{n:04}"), "user", "d", vec![])).collect();
+    pages.extend((1..=250).map(|n| memory(1000 + n, &format!("agent/memories/projects/atlas/p{n:04}"), "user", "d", vec![])));
+    let logseq = logseq(&graph(pages)).await;
+    let global = (1..=150).map(|n| format!("/memories/global/g{n:04}"));
+    let project: Vec<String> = (1..=250).map(|n| format!("/memories/projects/atlas/p{n:04}")).collect();
+
+    let both = read_all(&logseq, &snapshots(), json!({"path": ATLAS})).await;
+    assert_eq!(paths(&both), global.chain(project.clone()).collect::<Vec<_>>());
+    assert!(both.iter().all(|body| body.counts == "400 memories"), "{both:?}");
+
+    // a snapshot gone at once, so each page is built again from the cursor's own arguments
+    let gone = Snapshots::with_limits(1_760_000_000_000, Limits { max_age: Duration::ZERO, ..Limits::STARTING });
+    let alone = read_all(&logseq, &gone, json!({"path": ATLAS, "include_global": false})).await;
+    assert!(alone.len() > 1);
+    assert_eq!(paths(&alone), project);
 }

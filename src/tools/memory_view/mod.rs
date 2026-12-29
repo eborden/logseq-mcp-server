@@ -1,13 +1,15 @@
 //! `logseq_memory_view` (ADR-0047): `/memories` lists every memory; a memory's path returns its page as numbered
 //! lines (`crate::memory::lines`), then lists the memories under it; a path with only memories under it lists them.
+//! A project folder's path lists the global memories too unless `include_global` is false, and a scope path with
+//! nothing there is an empty list (ADR-0050 point 5).
 //! It is listed and callable only when the config has a `memory` section. A result is Markdown, not JSON
 //! (ADR-0049, `crate::markdown::render_memory`).
 //!
-//! Calls: at most 3, whatever the number of memories: 1 for the pages at and under the path, 1 for the first block of
-//! the memories listed (none when there are none), and 1 for the tree of the path's own page (only when it is a
-//! memory). `listing` holds the first two.
+//! Calls: at most 3, whatever the number of memories: 1 for the pages at and under the path (with the global folder's,
+//! for a project folder that lists them), 1 for the first block of the memories listed (none when there are none), and
+//! 1 for the tree of the path's own page (only when it is a memory). `listing` holds the first two.
 //!
-//! The result is the page's lines (those `view_range` picks) and then the memories under it, one list, cut into pages
+//! The result is the page's lines (those `view_range` picks) and then the memories listed, one list, cut into pages
 //! (ADR-0038): at most [`PAGE_SIZE`] entries and the character budget. A page that leaves entries behind carries a
 //! `nextCursor` and says so (BR-0006). A call with only that `cursor` reads on, from the snapshot the first call kept,
 //! or, when it is gone, with the calls the first page made, resuming after the last entry sent (`cursor_stale` says
@@ -27,7 +29,7 @@ use crate::cursor::{Anchor, Cursor, Position, SnapshotKey, decode, encode, inval
 use crate::errors::{InvalidParameter, ToolError};
 use crate::markdown::{FooterMeta, MemoryEntry, MemoryView, render_memory, with_footer};
 use crate::memory::lines::{Line, page_lines};
-use crate::memory::{MemoryPath, Namespace};
+use crate::memory::{MemoryPath, Namespace, Scope};
 use crate::meta::{ResultMeta, ResultWarning};
 use crate::paging::{Cut, PagedCut, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::snapshots::Snapshots;
@@ -55,6 +57,8 @@ pub struct Args {
     /// [first, last] lines of a memory to return, counted from 1; last -1 is the end
     #[schemars(length(min = 2, max = 2))]
     pub view_range: Option<Vec<i64>>,
+    /// For /memories/projects/<name> only: list the global memories too (default true)
+    pub include_global: Option<bool>,
     #[schemars(with = "Option<crate::tool::CursorSchema>")]
     pub cursor: Option<String>,
 }
@@ -94,6 +98,8 @@ struct Shown {
     /// How many lines the whole page has
     total_lines: usize,
     memories: Vec<Memory>,
+    /// Some memory listed is not under the path: a global one, in a project folder's view
+    beyond_path: bool,
 }
 
 impl Shown {
@@ -139,13 +145,19 @@ impl Shown {
 }
 
 /// The calls a first page makes. A path that names a memory has its page's lines; one that names no memory and has
-/// none under it is an error that says which, and `/memories` is never either.
-async fn read(client: &LogseqClient, namespace: &Namespace, path: &MemoryPath, range: Option<Range>) -> Result<Shown, ToolError> {
-    let found = listing::read(client, namespace, path).await?;
-    let root = path.page_name(namespace).is_none();
+/// nothing to list is an error that says which, except `/memories` and a scope path, which are then empty lists.
+async fn read(
+    client: &LogseqClient,
+    namespace: &Namespace,
+    path: &MemoryPath,
+    range: Option<Range>,
+    with_global: bool,
+) -> Result<Shown, ToolError> {
+    let found = listing::read(client, namespace, path, with_global).await?;
+    let may_be_empty = path.page_name(namespace).is_none() || path.scope().is_some();
     let memory_page = found.target.as_ref().filter(|target| target.is_memory);
     let Some(target) = memory_page else {
-        if !root && found.memories.is_empty() {
+        if !may_be_empty && found.memories.is_empty() {
             return Err(ToolError::Failed(match &found.target {
                 Some(target) => format!(
                     "{} is not a memory: the page {} has no agent-memory:: true property. Read it with logseq_get_page.",
@@ -158,7 +170,8 @@ async fn read(client: &LogseqClient, namespace: &Namespace, path: &MemoryPath, r
         if range.is_some() {
             return Err(a_list_has_no_lines(path, range).into());
         }
-        return Ok(Shown { page: None, lines: Vec::new(), first_number: 1, total_lines: 0, memories: found.memories });
+        let (memories, beyond_path) = (found.memories, found.beyond_path);
+        return Ok(Shown { page: None, lines: Vec::new(), first_number: 1, total_lines: 0, memories, beyond_path });
     };
     // only a memory's own page needs one: a memory has blocks, and appending a block gives a page a uuid
     let uuid = target.uuid.as_deref().ok_or_else(|| {
@@ -176,7 +189,8 @@ async fn read(client: &LogseqClient, namespace: &Namespace, path: &MemoryPath, r
         lines.drain(..start);
         first_number = first;
     }
-    Ok(Shown { page: Some(target.page.clone()), lines, first_number, total_lines, memories: found.memories })
+    let (memories, beyond_path) = (found.memories, found.beyond_path);
+    Ok(Shown { page: Some(target.page.clone()), lines, first_number, total_lines, memories, beyond_path })
 }
 
 fn a_list_has_no_lines(path: &MemoryPath, range: Option<Range>) -> InvalidParameter {
@@ -242,6 +256,7 @@ impl View<'_> {
             page: shown.page.as_deref(),
             total_lines: shown.total_lines,
             total_memories: shown.memories.len(),
+            beyond_path: shown.beyond_path,
             first_number: shown.first_number + self.start,
             lines,
             entries: &entries,
@@ -302,6 +317,18 @@ pub async fn call(
     if range.is_some() && path.page_name(namespace).is_none() {
         return Err(a_list_has_no_lines(&path, range).into());
     }
+    // Only a project folder's view can take the global memories too, so the argument is refused anywhere else
+    let project = path.scope() == Some(Scope::Project);
+    if let (Some(sent), false) = (args.include_global, project) {
+        return Err(InvalidParameter {
+            param: "include_global".to_owned(),
+            value: sent.to_string(),
+            expected: format!("left out here: it applies only to /memories/projects/<name>, not to {}", path.as_str()),
+            example: Some("path: \"/memories/projects/project-atlas\", include_global: false".to_owned()),
+        }
+        .into());
+    }
+    let with_global = project && args.include_global.unwrap_or(true);
     // The arguments the list was built from: the cursor's own, byte for byte, so the snapshot it names is the one asked for
     let stored = match &resume {
         Some(resume) => resume.cursor.args.clone(),
@@ -311,12 +338,18 @@ pub async fn call(
             if let Some(range) = &args.view_range {
                 stored.insert("view_range".to_owned(), json!(range));
             }
+            if let Some(include_global) = args.include_global {
+                stored.insert("include_global".to_owned(), json!(include_global));
+            }
             stored
         }
     };
 
     let served =
-        serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || read(client, namespace, &path, range)).await?;
+        serve(snapshots, resume.as_ref().map(|resume| &resume.cursor.snapshot), &stored, now, || {
+            read(client, namespace, &path, range, with_global)
+        })
+        .await?;
     let shown = &*served.list;
     // A range past the end of the page is refused on the call that asked for it. A page that shrank between two pages
     // of a result is not: the cursor says it moved
@@ -355,7 +388,7 @@ mod tests {
     use crate::tool::testing::meaning;
 
     #[test]
-    fn the_definition_is_read_only_and_takes_three_optional_arguments() {
+    fn the_definition_is_read_only_and_takes_four_optional_arguments() {
         let tool = serde_json::to_value(definition()).unwrap();
         assert_eq!(tool["name"], NAME);
         assert_eq!(
@@ -364,7 +397,7 @@ mod tests {
         );
         let schema = meaning(&tool["inputSchema"]);
         assert_eq!(schema["required"], json!([]));
-        assert_eq!(schema["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["path", "view_range", "cursor"]);
+        assert_eq!(schema["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["path", "view_range", "include_global", "cursor"]);
         assert_eq!(schema["properties"]["view_range"]["items"]["type"], "integer");
         assert_eq!((&schema["properties"]["view_range"]["minItems"], &schema["properties"]["view_range"]["maxItems"]), (&json!(2.0), &json!(2.0)), "numbers compare by value");
     }

@@ -77,6 +77,9 @@ describe('logseq_memory_view - Integration', () => {
       { path: '/memories/projects/quokka', view_range: [1, 2] },
       { path: '/memories/scratch' },
       { path: '/memories/nowhere' },
+      { path: '/memories/global' },
+      { path: '/memories/projects/atlas' },
+      { path: '/memories/projects/quokka', include_global: false },
       { path: '/memories/Terse-PRs' },
     ]) {
       await view(args);
@@ -129,6 +132,20 @@ describe('logseq_memory_view - Integration', () => {
     const result = await view({ path: '/memories/projects' });
 
     expect(result.text).toBe(markdown(['# /memories/projects', HEAD], ['2 memories'], [QUOKKA, SURVEY]));
+  });
+
+  it('answers a scope path with nothing there with an empty list (ADR-0050)', async () => {
+    // the fixture has no global memory and no `atlas` project, and LogSeq has no page for either path
+    for (const path of ['/memories/global', '/memories/projects/atlas']) {
+      expect(await view({ path })).toEqual({ isError: false, text: markdown([`# ${path}`], ['0 memories']) });
+    }
+  });
+
+  it('refuses include_global with a path that is no project folder', async () => {
+    const result = await view({ path: '/memories/projects', include_global: false });
+
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("Invalid parameter 'include_global'");
   });
 
   it('returns the lines view_range picks, with their own numbers', async () => {

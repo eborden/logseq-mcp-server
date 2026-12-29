@@ -44,7 +44,7 @@ describe('the memory kind (ADR-0047)', () => {
     for (const tool of recorded) expect(tool.name).not.toMatch(/^logseq_memory_/);
   });
 
-  it('has the six commands of the ADR table, each with a verb and its parameters', () => {
+  it('has the six commands of the ADR table, each with a verb and its parameters, as ADR-0050 amends it', () => {
     const commands = ['view', 'create', 'str_replace', 'insert', 'delete', 'rename'];
     expect(Object.keys(MEMORY_VERBS)).toEqual(commands);
     expect(Object.keys(MEMORY_PARAMETERS)).toEqual(commands.map(command => `logseq_memory_${command}`));
@@ -53,6 +53,10 @@ describe('the memory kind (ADR-0047)', () => {
     const table = Object.fromEntries(
       [...adr.matchAll(/^\| `(logseq_memory_[a-z_]+)` \| ([^|]*)\|/gm)].map(row => [row[1], [...row[2].matchAll(/`([a-z_]+)`/g)].map(match => match[1])])
     );
+    // ADR-0047 is accepted and is not edited: ADR-0050 point 5 adds one parameter to its `view` row
+    const amendment = readFileSync(new URL('../../docs/adr/0050-scoped-memory-folders.md', import.meta.url), 'utf-8');
+    expect(amendment).toContain("This adds `include_global` to the `logseq_memory_view` row of ADR-0047's table.");
+    table.logseq_memory_view.splice(table.logseq_memory_view.indexOf('cursor'), 0, 'include_global');
     expect(table).toEqual(MEMORY_PARAMETERS);
   });
 

@@ -41,6 +41,17 @@
             }
           ]
         },
+        "include_global": {
+          "description": "For /memories/projects/<name> only: list the global memories too (default true)",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "cursor": {
           "description": "Read the next page: the nextCursor of the previous result, passed alone (the arguments are in the token)",
           "anyOf": [

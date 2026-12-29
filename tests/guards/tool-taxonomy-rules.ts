@@ -42,9 +42,9 @@ export const MEMORY_VERBS: Readonly<Record<string, string>> = {
 /** `logseq_memory_<command>`, the command one of the six of ADR-0047. */
 export const MEMORY_NAME_PATTERN = new RegExp(`^logseq_memory_(${Object.keys(MEMORY_VERBS).join('|')})$`);
 
-/** The parameters of ADR-0047's table. A new memory tool or parameter takes a new ADR first. */
+/** The parameters of ADR-0047's table, and ADR-0050's `include_global`. A new memory tool or parameter takes a new ADR first. */
 export const MEMORY_PARAMETERS: Readonly<Record<string, readonly string[]>> = {
-  logseq_memory_view: ['path', 'view_range', 'cursor'],
+  logseq_memory_view: ['path', 'view_range', 'include_global', 'cursor'],
   logseq_memory_create: ['path', 'file_text'],
   logseq_memory_str_replace: ['path', 'old_str', 'new_str'],
   logseq_memory_insert: ['path', 'insert_line', 'insert_text'],

@@ -20,6 +20,16 @@ pub const MAX_SEGMENTS: usize = 8;
 /// The path of the root, the first part of every path.
 const ROOT: &str = "/memories";
 
+/// A scope path (ADR-0050 point 1): `/memories/global`, `/memories/projects` or `/memories/projects/<name>`, and no
+/// deeper path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Projects,
+    /// The folder of one project
+    Project,
+}
+
 /// The namespace memories live in: page names separated by `/`, each a segment of the path grammar, so LogSeq
 /// stores it as written. It can only be made by parsing, or as the default.
 #[derive(Clone, PartialEq, Eq)]
@@ -82,6 +92,17 @@ impl MemoryPath {
     /// The path as it was parsed.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Which scope path this is, or `None` for every other path.
+    pub fn scope(&self) -> Option<Scope> {
+        let mut names = self.0.strip_prefix(ROOT)?.strip_prefix('/')?.split('/');
+        match (names.next()?, names.next(), names.next()) {
+            ("global", None, None) => Some(Scope::Global),
+            ("projects", None, None) => Some(Scope::Projects),
+            ("projects", Some(_), None) => Some(Scope::Project),
+            _ => None,
+        }
     }
 
     /// The page this path names under `namespace`: `None` for `/memories` itself, which names no page and so is
@@ -162,6 +183,24 @@ mod tests {
             "/memories/a?b", "/memories/a*", "/memories/a\"b", "/memories/a,b", "/memories/a|b", "/memories/a^b", "/memories/a\u{0}",
         ] {
             assert!(MemoryPath::parse(path, "path").is_err(), "{path:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn the_three_scope_paths_are_told_from_every_other_path() {
+        for (path, scope) in [
+            ("/memories/global", Some(Scope::Global)),
+            ("/memories/projects", Some(Scope::Projects)),
+            ("/memories/projects/atlas", Some(Scope::Project)),
+            ("/memories/projects/global", Some(Scope::Project)),
+            ("/memories", None),
+            ("/memories/global/terse", None),
+            ("/memories/projects/atlas/risks", None),
+            ("/memories/globals", None),
+            ("/memories/project/atlas", None),
+            ("/memories/a/global", None),
+        ] {
+            assert_eq!(MemoryPath::parse(path, "path").unwrap().scope(), scope, "{path}");
         }
     }
 
