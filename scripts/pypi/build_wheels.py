@@ -29,7 +29,7 @@ from pathlib import Path
 NAME = "logseq-mcp-server"
 DIST = "logseq_mcp_server"  # the name as a wheel file and .dist-info directory spell it (PEP 427)
 HOMEPAGE = "https://github.com/eborden/logseq-mcp-server"
-SUMMARY = "Read-only MCP server for LogSeq graphs: batched Datalog queries, bounded results, one native binary."
+SUMMARY = "MCP server for LogSeq graphs: batched Datalog queries, bounded results, one native binary. Read-only unless memory tools are on."
 REQUIRES_PYTHON = ">=3.9"
 LICENSE_FILES = ("LICENSE", "THIRD-PARTY-NOTICES.txt")
 VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
