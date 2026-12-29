@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `totals` are on the counts line, such as `3 lines, 0 memories under it`.
   - `warnings`, `hasMore` and `nextCursor` are in the footer after a `---` line.
 - A character in a memory that a reader may take for a line break, other than the newline, is shown as `<U+XXXX>` in `logseq_memory_view`.
+- The `\r` of a `\r\n` line ending is no longer shown, where the JSON `text` kept it. In a block stored with `\r\n`, an `old_str` of two or more lines copied from `view` is not found by `logseq_memory_str_replace`, and nothing is changed; a one-line `old_str` still matches.
 
 ## [2.7.0] - 2026-12-29
 
