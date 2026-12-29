@@ -34,7 +34,7 @@ The server has 10 tools in four kinds, named in the tool names: `get`, `find`, `
 
 ## Memory: read and keep memories (opt-in)
 
-Six tools, listed only when the config has a `memory` section ([configuration.md](configuration.md#memory-tools-opt-in)): `memory_view` reads, and the other five write. Without the section the server has the 10 tools above and a call by one of these names is refused as an unknown tool. A memory is a page under the memory namespace (`agent/memories` by default) with the property `agent-memory:: true`. Memory paths begin with `/memories`, which stands for the namespace.
+Six tools, listed only when the config has a `memory` section ([configuration.md](configuration.md#memory-tools-opt-in)): `memory_view` reads, and the other five write. Without the section the server has the 10 tools above and a call by one of these names is refused as an unknown tool. A memory is a page under the memory namespace (`agent/memories` by default) with the property `agent-memory:: true`. Memory paths begin with `/memories`, which stands for the namespace. A memory about you goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/`, a folder the server instructions name ([memory scopes](configuration.md#memory-scopes-and-the-sessions-project)). The folders decide what gets read, not what may be written.
 
 | Tool | Purpose |
 |------|---------|

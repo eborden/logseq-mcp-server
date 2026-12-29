@@ -31,7 +31,7 @@ You keep notes in LogSeq and want an AI assistant to use them: "what do I know a
 | `find` | `find_blocks`, `find_pages` | Things that match a filter: text (or, with opt-in semantic search, a `query` in plain words), page, links, property, period |
 | `explore` | `explore_context`, `explore_network`, `explore_timeline` | Walking outward from a page: context, links, time |
 | `check` | `check_links` | A gate on a `[[link]]` pass before you save it |
-| `memory` (off by default) | `memory_view`, `memory_create`, `memory_str_replace`, `memory_insert`, `memory_delete`, `memory_rename` | The model's own notes, kept as LogSeq pages under one namespace; all but `memory_view` write. Turn on with a [`memory` section](docs/configuration.md#memory-tools-opt-in) |
+| `memory` (off by default) | `memory_view`, `memory_create`, `memory_str_replace`, `memory_insert`, `memory_delete`, `memory_rename` | The model's own notes, kept as LogSeq pages under one namespace, in a global folder and one per project; all but `memory_view` write. Turn on with a [`memory` section](docs/configuration.md#memory-tools-opt-in) |
 
 Long results are cut with a warning, never silently. Where a call can read on, the result has a `nextCursor` you pass back as `cursor`. Details, parameters, Markdown output, prompts and resources: [docs/tools.md](docs/tools.md).
 
@@ -98,6 +98,7 @@ The server also offers five prompts and two resources; see [docs/tools.md](docs/
 ## Privacy and read-only
 
 - By default the server only reads: no tool edits, creates or deletes anything in your graph. The exception is opt-in: with a `memory` section in the config, `logseq_memory_create` writes new memory pages under the memory namespace (`agent/memories` by default), `logseq_memory_str_replace` edits text in a memory, `logseq_memory_insert` adds blocks to one, `logseq_memory_delete` deletes one memory page and `logseq_memory_rename` renames one, rewriting the links to it on other memory pages; none changes the text of a page that is not a memory (BR-0002, [memory tools](docs/configuration.md#memory-tools-opt-in)). LogSeq also creates an empty page for each link, tag, property name, date and namespace parent a memory mentions. With the section the server's instructions ask the model to save memories without being asked; for Claude Code, see [the settings to go with it](docs/plugin.md#memory-tools-in-claude-code).
+- With the memory tools on, Claude Code tells the server which directory the session was started in, and the server names that project's memory folder after its path from your home directory. The name is sent to the model and becomes part of page names in your graph ([memory scopes](docs/configuration.md#memory-scopes-and-the-sessions-project)).
 - It talks to LogSeq at `apiUrl` (`http://127.0.0.1:12315` by default) and logs to stderr only, never graph content. It makes no other network calls unless you turn on [semantic search](docs/configuration.md#semantic-search-opt-in-used-by-find_blocks-query), which sends your text to an embedding endpoint on your own machine and keeps an index next to the config file.
 - Your token stays in `~/.logseq-mcp/config.json`. Error messages never echo it.
 - What a client does with the results (for example, sending them to a model) is up to that client.

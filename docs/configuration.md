@@ -128,7 +128,7 @@ A section that is present must be valid, or the server stops at startup with a c
 
 ### Memory scopes and the session's project
 
-A memory about you goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/` ([ADR-0050](adr/0050-scoped-memory-folders.md)). The folders decide what gets read, not what may be written: every session can read and write every path. With a project, the server instructions ask the model to view `/memories/projects/<name>` before a task, which lists the global memories too. Without one they name `/memories/global` alone. Memories outside both folders (any saved before the folders existed) are still listed by `/memories`, and `logseq_memory_rename` moves them.
+A memory about you goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/` ([ADR-0050](adr/0050-scoped-memory-folders.md)). The folders decide what gets read, not what may be written: every session can read and write every path. With a project, the server instructions ask the model to view `/memories/projects/<name>` before a task, which lists the global memories too. Without one they name `/memories/global` alone. Memories outside both folders (any saved before the folders existed) are still listed by `/memories` and read by their path, but the instructions no longer point at them. `logseq_memory_rename` moves them, such as `/memories/terse-prs` to `/memories/global/terse-prs`. It refuses some, among them one that a page other than a memory names: rename that page in LogSeq instead, keeping it under the namespace.
 
 The server works the name out once, when it starts, from `CLAUDE_PROJECT_DIR`, which Claude Code sets to the directory the session was started in. No config setting changes it.
 
@@ -142,6 +142,7 @@ The name is in the server instructions, and so is sent to the model, and it is p
 
 - `LOGSEQ_MCP_CONFIG`: an absolute path to load the config from instead of `~/.logseq-mcp/config.json`. A relative path, or one that is not valid UTF-8, stops the server at startup with a configuration error. The integration tests use it to run against a per-worktree LogSeq instance (`tests/integration/setup.md`).
 - `LOGSEQ_MCP_TIPS`: `on`, `true`, `1`, `yes` or `off`, `false`, `0`, `no` (case-insensitive). It wins over `tips` in the file, in both directions. Any other value stops the server at startup with a configuration error.
+- `LOGSEQ_MCP_FILE_DIRS`: more directories `logseq_check_links` may read `before_path` and `after_path` files from, as a path list (`:` separated on macOS and Linux). It only adds to the temp and graph directories. An empty or relative entry is ignored, with a line on stderr ([ADR-0039](adr/0039-check-links-reads-before-and-after-from-files.md)).
 - `CLAUDE_PROJECT_DIR`: set by Claude Code, not by you. With memory on it names the [session's project](#memory-scopes-and-the-sessions-project). A bad value is no project and never stops the server. The server reads at most 4 KiB of one file for it, a `.git` file, and logs neither the path nor the name.
 
 ## Parameter aliases

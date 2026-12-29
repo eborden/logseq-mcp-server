@@ -81,13 +81,13 @@ It never overwrites: a repeat changes nothing, and other content at the path is 
 **Example 1.** The user corrected how you write.
 
 ```json tool=logseq_memory_create
-{"path": "/memories/terse-prs", "file_text": "description:: Alice wants short pull request descriptions\nmemory-type:: feedback\n- Keep them to a few bullets."}
+{"path": "/memories/global/terse-prs", "file_text": "description:: Alice wants short pull request descriptions\nmemory-type:: feedback\n- Keep them to a few bullets."}
 ```
 
-**Example 2.** A pointer to an outside source, linked to the project's page.
+**Example 2.** A pointer to an outside source, linked to the project's page and saved in the project's folder (use the name the server instructions give).
 
 ```json tool=logseq_memory_create
-{"path": "/memories/atlas-tracker", "file_text": "description:: Where project atlas tracks its bugs\nmemory-type:: reference\n- Bugs for [[project atlas]] are on the team's tracker board."}
+{"path": "/memories/projects/work-project-atlas/tracker", "file_text": "description:: Where project atlas tracks its bugs\nmemory-type:: reference\n- Bugs for [[project atlas]] are on the team's tracker board."}
 ```
 
 ## logseq_memory_str_replace
@@ -105,13 +105,13 @@ The block keeps its uuid. An edit a retry would apply again is refused: give a l
 **Example 1.** A preference got stricter.
 
 ```json tool=logseq_memory_str_replace
-{"path": "/memories/terse-prs", "old_str": "a few bullets", "new_str": "three bullets at most"}
+{"path": "/memories/global/terse-prs", "old_str": "a few bullets", "new_str": "three bullets at most"}
 ```
 
 **Example 2.** The description is part of the first block, and only the value of a property can change there.
 
 ```json tool=logseq_memory_str_replace
-{"path": "/memories/atlas-tracker", "old_str": "tracks its bugs", "new_str": "tracks bugs and requests"}
+{"path": "/memories/projects/work-project-atlas/tracker", "old_str": "tracks its bugs", "new_str": "tracks bugs and requests"}
 ```
 
 ## logseq_memory_insert
@@ -131,13 +131,13 @@ Refused, whatever `insert_line` you give: a memory with any block `str_replace` 
 **Example 1.** Add the reason after the memory's only block (three property lines, then the block on line 4).
 
 ```json tool=logseq_memory_insert
-{"path": "/memories/terse-prs", "insert_line": 4, "insert_text": "- Why: Alice reads them on a phone."}
+{"path": "/memories/global/terse-prs", "insert_line": 4, "insert_text": "- Why: Alice reads them on a phone."}
 ```
 
 **Example 2.** Put nested blocks right after the properties.
 
 ```json tool=logseq_memory_insert
-{"path": "/memories/atlas-tracker", "insert_line": 3, "insert_text": "- Before filing\n  - Search the board for the same report"}
+{"path": "/memories/projects/work-project-atlas/tracker", "insert_line": 3, "insert_text": "- Before filing\n  - Search the board for the same report"}
 ```
 
 ## logseq_memory_delete
@@ -155,13 +155,13 @@ Refused: `/memories`, a path with pages under it, a favorite, a page that is not
 **Example 1.** The user says to forget something.
 
 ```json tool=logseq_memory_delete
-{"path": "/memories/terse-prs"}
+{"path": "/memories/global/terse-prs"}
 ```
 
-**Example 2.** A memory under another path.
+**Example 2.** A memory in a project's folder.
 
 ```json tool=logseq_memory_delete
-{"path": "/memories/atlas/old-deadline"}
+{"path": "/memories/projects/work-project-atlas/old-deadline"}
 ```
 
 ## logseq_memory_rename
@@ -177,14 +177,14 @@ Refused, among other cases: a page at `new_path` (one only a link made counts), 
 
 **Can't find:** the memory's path. View the list.
 
-**Example 1.** A clearer name.
+**Example 1.** A memory saved outside the two folders, moved to the global one.
 
 ```json tool=logseq_memory_rename
-{"old_path": "/memories/terse-prs", "new_path": "/memories/pr-description-length"}
+{"old_path": "/memories/terse-prs", "new_path": "/memories/global/terse-prs"}
 ```
 
-**Example 2.** Group it under the project.
+**Example 2.** One about a project, moved into that project's folder.
 
 ```json tool=logseq_memory_rename
-{"old_path": "/memories/atlas-tracker", "new_path": "/memories/atlas/tracker"}
+{"old_path": "/memories/atlas-tracker", "new_path": "/memories/projects/work-project-atlas/tracker"}
 ```
