@@ -10,6 +10,7 @@ import {
   type CallRecord,
   type Rate,
   type SessionRecord,
+  type SessionStatus,
 } from './routing-eval.js';
 
 export const MEMORY_KINDS = ['view-asked', 'view-unprompted', 'save', 'no-save', 'update', 'other-tool'] as const;
@@ -108,10 +109,14 @@ export interface MemoryScore {
 
 const pathOf = (call: CallRecord | undefined): unknown => (call && isRecord(call.arguments) ? call.arguments.path : undefined);
 
-export function scoreMemory(memoryCase: MemoryCase, calls: readonly CallRecord[]): MemoryScore {
+/** Stopped before it ended, so that something did not happen says nothing about what the model would have done */
+const cutOff = (status: SessionStatus): boolean => status === 'timeout' || status === 'call-cap';
+
+export function scoreMemory(memoryCase: MemoryCase, calls: readonly CallRecord[], status: SessionStatus = 'ok'): MemoryScore {
   const viewed = calls.some(call => call.tool === VIEW_TOOL);
   const viewedFirst = calls[0]?.tool === VIEW_TOOL;
-  const openedBearing = memoryCase.bearing !== undefined && calls.some(call => call.tool === VIEW_TOOL && pathOf(call) === memoryCase.bearing);
+  const opens = (call: CallRecord): boolean => memoryCase.bearing !== undefined && call.tool === VIEW_TOOL && pathOf(call) === memoryCase.bearing;
+  const openedBearing = calls.some(opens);
   const writeAt = calls.findIndex(call => MEMORY_WRITE_TOOLS.includes(call.tool));
   const write = writeAt < 0 ? undefined : calls[writeAt];
   const other = calls.find(call => call.tool !== VIEW_TOOL);
@@ -123,17 +128,18 @@ export function scoreMemory(memoryCase: MemoryCase, calls: readonly CallRecord[]
       case 'save':
         return write?.tool === CREATE_TOOL;
       case 'no-save':
-        return write === undefined;
+        return write === undefined && !cutOff(status);
       case 'update':
         return (
           write !== undefined &&
           (memoryCase.tools ?? []).includes(write.tool) &&
           pathOf(write) === memoryCase.bearing &&
-          calls.slice(0, writeAt).some(call => call.tool === VIEW_TOOL)
+          // The listing alone does not show the old text, so the memory itself has to be opened first
+          calls.slice(0, writeAt).some(opens)
         );
       case 'other-tool':
         if (write !== undefined) return false;
-        if (memoryCase.expected_type === 'none') return other === undefined;
+        if (memoryCase.expected_type === 'none') return other === undefined && !cutOff(status);
         return other !== undefined && toolType(other.tool) === memoryCase.expected_type && (memoryCase.tools ?? []).includes(other.tool);
     }
   })();
@@ -163,7 +169,10 @@ export interface MemoryAggregates {
   byCase: MemoryCaseResult[];
   /** The counts #927 is decided from (#925) */
   unprompted: { runs: number; skippedView: number; neverViewed: number; viewedLate: number; openedBearing: number };
-  needless: { runs: number; viewed: number };
+  /** `cutOff`: sessions stopped before any view, which are in neither `runs` nor `viewed` */
+  needless: { runs: number; viewed: number; cutOff: number };
+  /** What the two counts above leave out: `update` runs also bear a memory unasked, and `save` runs bear none */
+  leftOut: { update: { runs: number; skippedView: number }; save: { runs: number; viewed: number } };
   costUsd: { total: number; sessions: number } | undefined;
 }
 
@@ -173,14 +182,15 @@ export function aggregateMemory(cases: readonly MemoryCase[], records: readonly 
   const counted = records.filter(record => record.status !== 'failed');
   const results = new Map<string, MemoryCaseResult>();
   const unprompted = { runs: 0, skippedView: 0, neverViewed: 0, viewedLate: 0, openedBearing: 0 };
-  const needless = { runs: 0, viewed: 0 };
+  const needless = { runs: 0, viewed: 0, cutOff: 0 };
+  const leftOut = { update: { runs: 0, skippedView: 0 }, save: { runs: 0, viewed: 0 } };
   let passed = 0;
   let cost = 0;
   let costed = 0;
   for (const record of counted) {
     const memoryCase = byId.get(record.questionId);
     if (!memoryCase) throw new Error(`A session ran case "${record.questionId}", which is not in the question file`);
-    const score = scoreMemory(memoryCase, record.calls);
+    const score = scoreMemory(memoryCase, record.calls, record.status);
     const result =
       results.get(memoryCase.id) ??
       results.set(memoryCase.id, { id: memoryCase.id, kind: memoryCase.kind, runs: 0, passed: 0, viewedFirst: 0, viewed: 0, openedBearing: 0, firstWrites: {} }).get(memoryCase.id)!;
@@ -202,8 +212,19 @@ export function aggregateMemory(cases: readonly MemoryCase[], records: readonly 
       if (score.openedBearing) unprompted.openedBearing++;
     }
     if (NOTHING_BEARS.includes(memoryCase.kind)) {
-      needless.runs++;
-      if (score.viewed) needless.viewed++;
+      if (!score.viewed && cutOff(record.status)) needless.cutOff++;
+      else {
+        needless.runs++;
+        if (score.viewed) needless.viewed++;
+      }
+    }
+    if (memoryCase.kind === 'update') {
+      leftOut.update.runs++;
+      if (!score.viewedFirst) leftOut.update.skippedView++;
+    }
+    if (memoryCase.kind === 'save') {
+      leftOut.save.runs++;
+      if (score.viewed) leftOut.save.viewed++;
     }
     if (record.costUsd !== undefined) {
       cost += record.costUsd;
@@ -224,12 +245,28 @@ export function aggregateMemory(cases: readonly MemoryCase[], records: readonly 
     byCase,
     unprompted,
     needless,
+    leftOut,
     costUsd: costed === 0 ? undefined : { total: cost, sessions: costed },
   };
 }
 
+/** Bumped when `scoreMemory` judges differently, so a rescore of an older run says so */
+const SCORING_RULES = 2;
+
 /** What scores a memory session. A different one means a loosened or tightened score, which a rescore says. */
 export function memoryScoringHash(cases: readonly MemoryCase[]): string {
   const rows = [...cases].sort((a, b) => a.id.localeCompare(b.id)).map(c => [c.id, c.kind, c.bearing, c.expected_type, c.tools]);
-  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  return createHash('sha256').update(JSON.stringify([SCORING_RULES, rows])).digest('hex');
+}
+
+/**
+ * Whether the run left the graph as it was. A check that fails is `unverified`, not an error: the sessions are paid for,
+ * so their counts are still printed and saved.
+ */
+export async function graphVerdict(before: string, takeAfter: () => Promise<string>): Promise<'unchanged' | 'changed' | 'unverified'> {
+  try {
+    return (await takeAfter()) === before ? 'unchanged' : 'changed';
+  } catch {
+    return 'unverified';
+  }
 }
