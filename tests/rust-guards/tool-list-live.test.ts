@@ -36,7 +36,7 @@ describe('the live tools/list (ADR-0016)', () => {
 
   it('refuses a memory tool by name as it does any unknown tool, with no LogSeq call (ADR-0046 point 1)', async () => {
     live.stub.load([]);
-    for (const name of ['logseq_memory_view', 'logseq_memory_create', 'logseq_memory_str_replace', 'logseq_memory_insert', 'logseq_memory_delete', 'logseq_no_such_tool']) {
+    for (const name of ['logseq_memory_view', 'logseq_memory_create', 'logseq_memory_str_replace', 'logseq_memory_insert', 'logseq_memory_delete', 'logseq_memory_rename', 'logseq_no_such_tool']) {
       const result = (await live.client.callTool({ name, arguments: { path: '/memories' } })) as { content: Array<{ text: string }>; isError?: boolean };
       expect(result.isError).toBe(true);
       expect(JSON.parse(result.content[0].text)).toEqual({ error: `Unknown tool: ${name}` });
@@ -101,7 +101,7 @@ describe('the live tools/list with a memory section (ADR-0047)', () => {
 
   it('adds the memory tools and leaves every other tool as it was, so their budget is the one above', () => {
     expect(tools.slice(0, without.length)).toEqual(without);
-    expect(tools.slice(without.length).map(tool => tool.name)).toEqual(['logseq_memory_view', 'logseq_memory_create', 'logseq_memory_str_replace', 'logseq_memory_insert', 'logseq_memory_delete']);
+    expect(tools.slice(without.length).map(tool => tool.name)).toEqual(['logseq_memory_view', 'logseq_memory_create', 'logseq_memory_str_replace', 'logseq_memory_insert', 'logseq_memory_delete', 'logseq_memory_rename']);
   });
 
   it('holds the memory tools, as the server sends them, to their budget, cap, "Can\'t find" line and hints', () => {

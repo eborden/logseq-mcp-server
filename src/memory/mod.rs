@@ -1,7 +1,7 @@
 //! What the memory tools are built on (#905, ADR-0046, ADR-0047): the path a memory is named by, the namespace
 //! it maps into, what makes a page a memory, how its text reads as lines, and the writes. `create.rs` decides what a
 //! new memory gets, `str_replace.rs` edits one block by the checks of `edit.rs`, `insert.rs` adds blocks at a line,
-//! `delete.rs` deletes a memory's page, `outcome.rs` and `named.rs` hold what the writing commands share, and only `write.rs` writes to LogSeq.
+//! `delete.rs` deletes a memory's page, `rename.rs` renames one by the text forms of `relink.rs`, `outcome.rs` and `named.rs` hold what the writing commands share, and only `write.rs` writes to LogSeq.
 
 use serde_json::Value;
 
@@ -16,10 +16,12 @@ pub mod delete;
 pub mod file_text;
 pub mod insert;
 pub mod lines;
+pub mod rename;
 pub mod str_replace;
 mod edit;
 mod named;
 mod outcome;
+mod relink;
 // Private: the write functions and the proofs they take are for this module alone, and the lock is the one thing the
 // server holds of it.
 mod write;

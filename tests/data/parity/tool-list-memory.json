@@ -182,5 +182,35 @@
         }
       }
     }
+  },
+  {
+    "name": "logseq_memory_rename",
+    "title": "Rename a memory",
+    "annotations": {
+      "title": "Rename a memory",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "description": "Rename one memory's page, rewriting links to it on memory pages. Refuses a page at new_path, pages under old_path, a favorite, a link it can't rewrite, and a block or title of a non-memory page naming it. A missing old_path is an error saying whether new_path exists, so a repeat renames nothing. Can't find: the memory's path; use logseq_memory_view.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "old_path",
+        "new_path"
+      ],
+      "type": "object",
+      "properties": {
+        "old_path": {
+          "description": "The memory's path, such as /memories/terse-prs",
+          "type": "string"
+        },
+        "new_path": {
+          "description": "Its new path, where no page is yet",
+          "type": "string"
+        }
+      }
+    }
   }
 ]

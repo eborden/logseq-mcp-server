@@ -32,6 +32,7 @@ const WRITES = [
   'logseq.Editor.createPage',
   'logseq.Editor.deletePage',
   'logseq.Editor.insertBatchBlock',
+  'logseq.Editor.renamePage',
   'logseq.Editor.updateBlock',
 ];
 /** Never called, by any file (#919) */
@@ -67,7 +68,7 @@ describe('the LogSeq methods the server names (BR-0002, ADR-0046)', () => {
   it('refuses a write method elsewhere, an unlisted one, a forbidden one and one built from parts', () => {
     expect(violations('tools/find_pages/mod.rs', 'call("logseq.Editor.createPage")')).toEqual(['tools/find_pages/mod.rs: logseq.Editor.createPage']);
     expect(violations('memory/create.rs', 'call("logseq.Editor.updateBlock")')).toHaveLength(1);
-    expect(violations(WRITER, 'call("logseq.Editor.renamePage")')).toEqual(['memory/write.rs: logseq.Editor.renamePage']);
+    expect(violations(WRITER, 'call("logseq.Editor.moveBlock")')).toEqual(['memory/write.rs: logseq.Editor.moveBlock']);
     expect(violations(WRITER, 'call("logseq.Editor.removeBlock")')).not.toEqual([]);
     expect(violations(WRITER, 'upsertBlockProperty removeBlockProperty')).toHaveLength(2);
     expect(violations('client.rs', 'format!("logseq.Editor.{name}")')).toHaveLength(1);

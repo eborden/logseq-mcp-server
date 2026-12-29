@@ -42,7 +42,7 @@ export const DESCRIPTION_ALLOWANCES: Record<string, number> = {};
 /**
  * ADR-0047 point 9: the memory tools together take at most this many characters of the live `tools/list`. Apart from
  * TOOL_LIST_BUDGET_CHARS: the memory tools are not counted against that one, and neither can borrow from the other.
- * The six tools share it, and only `logseq_memory_view` exists so far.
+ * The six tools share it.
  */
 export const MEMORY_TOOL_LIST_BUDGET_CHARS = 6_000;
 

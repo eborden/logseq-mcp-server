@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 
@@ -34,10 +35,30 @@ async fn graph_configs(client: &LogseqClient) -> Result<Value, ToolError> {
 /// The names of the pages in the graph's favorites. A delete of one also takes it out of that list, in
 /// `logseq/config.edn` (`docs/logseq-behaviour.md`, "deletePage").
 pub(super) async fn favorites(client: &LogseqClient) -> Result<Vec<PageName>, ToolError> {
-    match graph_configs(client).await?.get(FAVORITES) {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(names) => Ok(parse::<Vec<String>>(GRAPH_CONFIGS, names)?.iter().map(|name| PageName::new(name.trim())).collect()),
+    Ok(config_pages(client).await?.0)
+}
+
+/// The page the app opens on, which the graph's config can name. A rename of it rewrites the config.
+const DEFAULT_HOME: &str = "default-home";
+
+/// The pages `logseq/config.edn` names, which a rename of one rewrites: the favorites, and the page of `:default-home`.
+/// 1 call.
+pub(super) async fn config_pages(client: &LogseqClient) -> Result<(Vec<PageName>, Option<PageName>), ToolError> {
+    #[derive(Deserialize)]
+    struct Home {
+        page: Option<String>,
     }
+    let configs = graph_configs(client).await?;
+    let favorites = match configs.get(FAVORITES) {
+        None | Some(Value::Null) => Vec::new(),
+        Some(names) => parse::<Vec<String>>(GRAPH_CONFIGS, names)?.iter().map(|name| PageName::new(name.trim())).collect(),
+    };
+    let home = match configs.get(DEFAULT_HOME) {
+        None | Some(Value::Null) => None,
+        // a shape this can't read names no page LogSeq would open or rewrite
+        Some(home) => serde_json::from_value::<Home>(home.clone()).ok().and_then(|home| home.page).map(|name| PageName::new(name.trim())),
+    };
+    Ok((favorites, home))
 }
 
 /// The keys whose values LogSeq splits at commas into page names, as the graph's config lists them.

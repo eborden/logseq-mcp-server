@@ -20,6 +20,8 @@ use crate::edn::{BlockUuid, DatalogInput, PageName, Query};
 use crate::errors::ToolError;
 use crate::memory::edit::Edited;
 use crate::memory::file_text::{Block, FileText, MARKER_KEY};
+use crate::memory::lines::property;
+use crate::memory::relink::{mentions, rewrites_all};
 use crate::memory::{MemoryPath, Namespace, is_memory};
 use crate::resolve::RETRY_ADVICE;
 use crate::wire::{DATALOG_METHOD, Properties, parse};
@@ -29,6 +31,7 @@ const APPEND_BLOCK: &str = "logseq.Editor.appendBlockInPage";
 const INSERT_BLOCKS: &str = "logseq.Editor.insertBatchBlock";
 const UPDATE_BLOCK: &str = "logseq.Editor.updateBlock";
 const DELETE_PAGE: &str = "logseq.Editor.deletePage";
+const RENAME_PAGE: &str = "logseq.Editor.renamePage";
 const PAGE_TREE: &str = "logseq.Editor.getPageBlocksTree";
 
 /// The blanks put in front of every later line of a block sent to `insertBatchBlock`, which takes up to two off each.
@@ -320,6 +323,280 @@ pub(super) async fn gone(client: &LogseqClient, target: &Target) -> Result<bool,
     Ok(page_row(client, target, Also::Nothing).await?.is_none())
 }
 
+/// Whether the page's block of property lines holds the marker. LogSeq's page property can outlast the line, after
+/// another client removes the property through the HTTP API, and a page a person released is not deleted or renamed.
+pub(super) fn says_it_is_a_memory(property_text: Option<&str>) -> bool {
+    property_text.is_some_and(|text| property(text, MARKER_KEY) == Some("true"))
+}
+
+/// The target when no page has its name, one only a link made included: what a page may be renamed to. 1 query.
+pub(super) async fn absent<'a>(client: &LogseqClient, target: &'a Target) -> Result<Option<AbsentPage<'a>>, ToolError> {
+    Ok(page_row(client, target, Also::Nothing).await?.is_none().then_some(AbsentPage(target)))
+}
+
+/// What the names of the graph's pages say about renaming the target's page.
+pub(super) enum Holds {
+    Nothing(Unheld),
+    PagesUnder,
+    /// Another page's name holds this one in a `[[link]]` or behind a `#`
+    Titled,
+}
+
+/// Proof that a read found no page under the target's and no title that holds its name. LogSeq renames both.
+pub(super) struct Unheld {
+    /// The target's page as its title is written
+    title: String,
+}
+
+fn holding_query(name: &PageName) -> Query {
+    let text = "[:find ?name ?title :in $ ?part :where [?p :block/name ?name] [?p :block/original-name ?title] \
+                [(clojure.string/includes? ?name ?part)]]";
+    Query { text: text.to_owned(), inputs: vec![DatalogInput::PageName(name.clone())] }
+}
+
+/// 1 query. A title that holds the name beside `[[` or `#` counts, though LogSeq rewrites only some spellings.
+pub(super) async fn names_holding(client: &LogseqClient, target: &Target) -> Result<Holds, ToolError> {
+    let query = holding_query(&target.name);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    let pages = parse::<Option<Vec<(String, String)>>>(DATALOG_METHOD, &answer)?.ok_or_else(unanswered)?;
+    let under = format!("{}/", target.page());
+    if pages.iter().any(|(name, _)| name.starts_with(&under)) {
+        return Ok(Holds::PagesUnder);
+    }
+    if pages.iter().any(|(name, _)| name != target.page() && (name.contains("[[") || name.contains('#'))) {
+        return Ok(Holds::Titled);
+    }
+    let own = pages.into_iter().find(|(name, _)| name == target.page());
+    // the page was just read: without its row here something else is renaming or deleting it
+    let (_, title) = own.ok_or_else(unanswered)?;
+    Ok(Holds::Nothing(Unheld { title }))
+}
+
+/// A block (or, with no page of its own, a page) that refers to a page.
+#[derive(Deserialize)]
+struct Referrer {
+    uuid: Option<String>,
+    content: Option<String>,
+    name: Option<String>,
+    format: Option<String>,
+    properties: Option<Properties>,
+    page: Option<ReferringPage>,
+}
+
+#[derive(Deserialize)]
+struct ReferringPage {
+    name: String,
+    format: Option<String>,
+    properties: Option<Properties>,
+}
+
+impl Referrer {
+    fn page_name(&self) -> Option<&str> {
+        self.page.as_ref().map(|page| page.name.as_str()).or(self.name.as_deref())
+    }
+
+    fn page_properties(&self) -> Option<&Properties> {
+        self.page.as_ref().map_or(self.properties.as_ref(), |page| page.properties.as_ref())
+    }
+
+    fn is_org(&self) -> bool {
+        self.format.as_deref() == Some("org") || self.page.as_ref().is_some_and(|page| page.format.as_deref() == Some("org"))
+    }
+}
+
+fn referrers_query(name: &PageName) -> Query {
+    let text = "[:find (pull ?b [:block/uuid :block/content :block/name :block/format :block/properties \
+                {:block/page [:block/name :block/format :block/properties]}]) \
+                :in $ ?name :where [?p :block/name ?name] [?b :block/refs ?p]]";
+    Query { text: text.to_owned(), inputs: vec![DatalogInput::PageName(name.clone())] }
+}
+
+/// Every block `renamePage` would rewrite: LogSeq takes them from `:block/refs` too. 1 query.
+async fn referrers(client: &LogseqClient, name: &PageName) -> Result<Vec<Referrer>, ToolError> {
+    let query = referrers_query(name);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    let rows = parse::<Option<Vec<(Referrer,)>>>(DATALOG_METHOD, &answer)?.ok_or_else(unanswered)?;
+    Ok(rows.into_iter().map(|(row,)| row).collect())
+}
+
+fn property_blocks_query(names: &[PageName]) -> Query {
+    let text = "[:find ?name ?content :in $ [?name ...] :where [?p :block/name ?name] [?b :block/page ?p] \
+                [?b :block/pre-block? true] [?b :block/content ?content]]";
+    Query { text: text.to_owned(), inputs: vec![DatalogInput::PageNames(names.to_vec())] }
+}
+
+/// The text of the property block of each of `names` that has one. 1 query.
+async fn property_blocks(client: &LogseqClient, names: &[PageName]) -> Result<Vec<(String, String)>, ToolError> {
+    let query = property_blocks_query(names);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    parse::<Option<Vec<(String, String)>>>(DATALOG_METHOD, &answer)?.ok_or_else(unanswered)
+}
+
+/// Why the pages that refer to the source don't let it be renamed.
+pub(super) enum Kept {
+    /// A block on a page that is not a memory names it
+    NotAMemory,
+    /// A referring memory page a write may not change: the path, when it has one, and why
+    Memory(Option<String>, &'static str),
+}
+
+/// Proof that every block that refers to the source is on a memory page a write may change and names the source only as
+/// LogSeq rewrites it.
+pub(super) struct Relinked {
+    /// The memory pages that refer, the source's own left out
+    others: Vec<PageName>,
+    /// The referring blocks
+    blocks: Vec<String>,
+}
+
+/// The path of the memory page `name`, when it has one.
+fn path_of(name: &str, namespace: &Namespace) -> Option<MemoryPath> {
+    let below = name.strip_prefix(namespace.as_str())?.strip_prefix('/')?;
+    MemoryPath::parse(&format!("/memories/{below}"), "path").ok()
+}
+
+/// 1 query, and 1 for the property blocks when a page other than the source refers to it.
+pub(super) async fn relinked(
+    client: &LogseqClient,
+    namespace: &Namespace,
+    source: &Target,
+    unheld: &Unheld,
+) -> Result<Result<Relinked, Kept>, ToolError> {
+    let found = referrers(client, &source.name).await?;
+    let mut others = Vec::new();
+    for referrer in &found {
+        let name = referrer.page_name().ok_or_else(unanswered)?;
+        if name == source.page() {
+            continue;
+        }
+        let Some(path) = path_of(name, namespace) else {
+            let below = name.strip_prefix(namespace.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+            return Ok(Err(if below && is_memory(referrer.page_properties()) {
+                Kept::Memory(None, "its name is not one a memory path can give")
+            } else {
+                Kept::NotAMemory
+            }));
+        };
+        if !is_memory(referrer.page_properties()) {
+            return Ok(Err(Kept::NotAMemory));
+        }
+        if referrer.is_org() {
+            return Ok(Err(Kept::Memory(Some(path.as_str().to_owned()), "it is an Org page, and only Markdown pages are written")));
+        }
+        others.push(PageName::new(name));
+    }
+    others.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    others.dedup();
+    if !others.is_empty() {
+        let texts = property_blocks(client, &others).await?;
+        for name in &others {
+            let text = texts.iter().find(|(page, _)| page == name.as_str()).map(|(_, text)| text.as_str());
+            if !says_it_is_a_memory(text) {
+                // its property may outlast the line a person removed to release it
+                return Ok(Err(Kept::NotAMemory));
+            }
+        }
+    }
+    let mut blocks = Vec::new();
+    for referrer in found {
+        let content = referrer.content.as_deref().unwrap_or_default();
+        if !rewrites_all(content, source.page(), &unheld.title) {
+            let name = referrer.page_name().unwrap_or_default();
+            let path = path_of(name, namespace).map(|path| path.as_str().to_owned());
+            return Ok(Err(Kept::Memory(path, "a block of it names the page in a form LogSeq would not rewrite")));
+        }
+        blocks.extend(referrer.uuid);
+    }
+    Ok(Ok(Relinked { others, blocks }))
+}
+
+/// The page name LogSeq would read from the file at `path`.
+fn file_name_as_page(path: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    stem.to_lowercase().replace("___", "/").replace("%2f", "/").replace('.', "/")
+}
+
+/// The files LogSeq could write any of `names` to, as [`file_pattern`] has them for one.
+fn files_pattern(names: &[PageName]) -> String {
+    let stems: Vec<String> = names.iter().map(|name| name.as_str().split('/').collect::<Vec<_>>().join(r"(___|%2F|\.)")).collect();
+    format!(r"(?i)(^|/)({})\.(md|markdown|org)$", stems.join("|"))
+}
+
+fn files_query(names: &[PageName]) -> Query {
+    let text = "[:find (pull ?f [:file/path {:block/_file [:block/name]}]) \
+                :in $ ?pattern :where [?f :file/path ?path] [(re-pattern ?pattern) ?re] [(re-find ?re ?path)]]";
+    Query { text: text.to_owned(), inputs: vec![DatalogInput::Str(files_pattern(names))] }
+}
+
+#[derive(Deserialize)]
+struct NamedFile {
+    path: String,
+    #[serde(rename = "_file")]
+    pages: Option<Vec<FilePage>>,
+}
+
+/// [`free_file`] for every file a rename can replace: the source's, each referring memory page's and the new name's.
+/// Each may hold only the page it is named after, and nothing may have the new name. 1 query.
+pub(super) async fn free_files(
+    client: &LogseqClient,
+    source: &Target,
+    to: &AbsentPage<'_>,
+    relinked: &Relinked,
+) -> Result<Option<FreeFile>, ToolError> {
+    let mut names = vec![source.name.clone(), to.0.name.clone()];
+    names.extend(relinked.others.iter().cloned());
+    let query = files_query(&names);
+    let answer = client.execute_datalog_query(&query.text, &query.inputs).await?;
+    let files = parse::<Option<Vec<(NamedFile,)>>>(DATALOG_METHOD, &answer)?.ok_or_else(unanswered)?;
+    let free = files.iter().all(|(file,)| {
+        let name = file_name_as_page(&file.path);
+        name != to.0.page() && matches!(file.pages.as_deref(), Some([page]) if page.name == name)
+    });
+    Ok(free.then_some(FreeFile(())))
+}
+
+/// Rename the page of a memory. LogSeq rewrites the links and tags of every block that refers to it, moves its file and
+/// takes the app to the new name. It merges onto a page that exists, so it takes the proof that none does. It answers
+/// `null` whether or not it did anything: the caller asks [`renamed`].
+pub(super) async fn rename_page(
+    client: &LogseqClient,
+    page: &MemoryPage,
+    to: &AbsentPage<'_>,
+    _: &FreeFile,
+    _: &Unheld,
+    _: &Relinked,
+) -> Result<(), ToolError> {
+    client.call_api(RENAME_PAGE, &[json!(page.name.as_str()), json!(to.0.page())]).await?;
+    Ok(())
+}
+
+/// Whether the rename shows: no page has the old name, the new one is a memory with the same blocks, and each block that
+/// referred to the old name no longer mentions it. 3 calls, and 1 query when a block referred to it.
+pub(super) async fn renamed(
+    client: &LogseqClient,
+    source: &Target,
+    to: &Target,
+    before: MemoryPage,
+    relinked: &Relinked,
+) -> Result<bool, ToolError> {
+    if !gone(client, source).await? {
+        return Ok(false);
+    }
+    let Found { state: State::Memory(after), .. } = read(client, to).await? else { return Ok(false) };
+    let uuids = |page: &MemoryPage| page.blocks().iter().map(|(block, ..)| block.uuid.clone()).collect::<Vec<_>>();
+    if uuids(&before) != uuids(&after) {
+        return Ok(false);
+    }
+    if relinked.blocks.is_empty() {
+        return Ok(true);
+    }
+    let now = referrers(client, &to.name).await?;
+    Ok(relinked.blocks.iter().all(|uuid| {
+        now.iter().any(|block| block.uuid.as_deref() == Some(uuid) && !mentions(block.content.as_deref().unwrap_or_default(), source.page()))
+    }))
+}
+
 /// Proof that no file of the graph holds anything a write could replace under the name LogSeq gives the target's
 /// page. LogSeq writes a page that has no file to one named after it, whatever that file holds: a `title::` line, or
 /// a second file with one title, makes a file's name another than its page's, and the write would replace it with no
@@ -483,6 +760,36 @@ mod tests {
             assert!(!query.text.contains("terse"), "{}", query.text);
             assert_eq!(query.text.contains(":block/file"), also == Also::File, "{}", query.text);
             assert_eq!(query.inputs, [DatalogInput::PageName(PageName::new("agent/memories/terse-prs"))]);
+        }
+    }
+
+    #[test]
+    fn a_rename_binds_every_name_it_asks_about() {
+        let name = PageName::new("agent/memories/terse-prs");
+        let names = [name.clone()];
+        for query in [holding_query(&name), referrers_query(&name), property_blocks_query(&names), files_query(&names)] {
+            assert!(!query.text.contains("terse"), "{}", query.text);
+        }
+    }
+
+    #[test]
+    fn the_pattern_for_many_names_takes_each_spelling_of_each() {
+        let names = [PageName::new("agent/memories/a"), PageName::new("agent/memories/b-c")];
+        assert_eq!(
+            files_pattern(&names),
+            r"(?i)(^|/)(agent(___|%2F|\.)memories(___|%2F|\.)a|agent(___|%2F|\.)memories(___|%2F|\.)b-c)\.(md|markdown|org)$"
+        );
+        for path in ["pages/Agent___Memories___b-c.md", "pages/agent%2Fmemories%2fb-c.org", "agent.memories.b-c.markdown"] {
+            assert_eq!(file_name_as_page(path), "agent/memories/b-c", "{path}");
+        }
+    }
+
+    #[test]
+    fn a_referring_page_has_a_path_only_under_the_namespace() {
+        let namespace = Namespace::default();
+        assert_eq!(path_of("agent/memories/a/b", &namespace).unwrap().as_str(), "/memories/a/b");
+        for name in ["agent/memories", "agent/memories-2/a", "agent/memories/a b", "project atlas", "x/agent/memories/a"] {
+            assert!(path_of(name, &namespace).is_none(), "{name}");
         }
     }
 
