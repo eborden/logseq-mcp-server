@@ -41,11 +41,13 @@ A write answers `changed`: `false` means the graph already held that. After an `
 
 | Parameter | Type | What it does |
 |-----------|------|--------------|
-| `path` | string | `/memories` for the list of every memory (path, page, `type`, description), or a memory's path for its page as numbered lines and the memories under it |
+| `path` | string | `/memories` for the list of every memory (path, `type`, description), or a memory's path for its page as numbered lines and the memories under it |
 | `view_range` | two integers | `[first, last]` lines of a memory, counted from 1; `last` -1 is the end |
 | `cursor` | string | The `nextCursor` of the previous result, passed alone |
 
 Pass `path` or `cursor`, not both. A missing path and a page that is not a memory are two different errors.
+
+**The result is Markdown, not JSON.** A head (`# <path>`, `namespace:`, `page:`), a line of totals, then the memory's lines as `N<TAB>line` and one `- <path> (type): description` line per memory listed, then any warnings, `hasMore` and `nextCursor` after a `---` line. Recalled text is only on the numbered lines, the `- ` lines and the `page:` line: a numbered line that looks like a warning or a cursor is the memory's text, not the server's. An entry listed as `[[page name]]` has no path; read it with `logseq_get_page`. In an entry's path, `/memories` stands for the `namespace:` line. Leave the number and tab out of `old_str`. A `<U+XXXX>` stands for a character the line can't show, so don't quote that part.
 
 **Can't find:** words inside memories. Read the list, then the memory.
 

@@ -8,6 +8,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+`logseq_memory_view` answers in plain Markdown in place of JSON. This breaks a caller that parses its result as JSON. It concerns only a server with a `memory` section in its config.
+
+### Changed
+
+- **Breaking for a JSON caller:** a successful `logseq_memory_view` result is Markdown (#959, ADR-0049), so the model reads a memory as written, with no escapes. There is no `format` parameter. The tool's name, parameters and description are unchanged, and the five write tools and all errors stay JSON. To migrate from the JSON fields:
+  - `path` is the title, `# <path>`.
+  - `page` is on the `page:` line.
+  - `text` is the numbered lines, `N<TAB>line`, with the numbers `logseq_memory_insert` counts.
+  - `memories` are the `- ` lines, `- <path> (type): description`. An entry gives no page name beside its path: the name is the path with `/memories` read as the `namespace:` line. A page no path can spell is `[[page name]]`.
+  - `totals` are on the counts line, such as `3 lines, 0 memories under it`.
+  - `warnings`, `hasMore` and `nextCursor` are in the footer after a `---` line.
+- A character in a memory that a reader may take for a line break, other than the newline, is shown as `<U+XXXX>` in `logseq_memory_view`.
+
 ## [2.7.0] - 2026-12-29
 
 Adds six opt-in memory tools, which let the model keep its own notes as LogSeq pages. They are the first tools that write to the graph, and they are off unless the config file has a `memory` section. With no section, the tool list, the server instructions, JSON and TOON results and the LogSeq calls are as in 2.6.1, and the server writes nothing to the graph. What does change for everyone is Markdown output, in two ways, and one config check (see Changed and Fixed).
