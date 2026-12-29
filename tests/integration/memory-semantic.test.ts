@@ -64,6 +64,8 @@ describe('the semantic index with the memory tools on - Integration', () => {
     await waitUntilReady(on, 'quokka');
     await on.waitForStderr(new RegExp(`^semantic index: pass finished: ${pagesCounted - MEMORY_PAGES} pages listed, ${pagesCounted - MEMORY_PAGES} unchanged \\(0 of them under a new uuid\\), 0 written, ${MEMORY_PAGES} removed, 0 failed; 0 chunks embedded`), 90_000);
     expect(stub.documentsEmbedded).toBe(FIXTURE_CHUNKS);
+    // The server with the tools off released its lease as it exited, so this one never had to wait for it
+    expect(on.stderrLines.some(line => line.includes('another server process is keeping the index'))).toBe(false);
 
     const after = await on.findBlocks({ query: 'quokka', limit: 100 });
     expect(after.meta.ranking.index).toMatchObject({

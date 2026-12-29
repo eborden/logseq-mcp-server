@@ -63,7 +63,7 @@ How it works (`helpers/server-under-test.ts` and `helpers/tools.ts`, over `scrip
 npm run test:integration -- tests/integration/semantic-
 ```
 
-`semantic-waits.test.ts` holds the two cases that wait on a real timer of the server, and runs them concurrently: one waits out the 15 seconds the server gives an embedder that never answers, the other the 30 seconds of a writer lease (of a server the test suspends with `SIGSTOP`). The other cases are in `semantic-query.test.ts`. Each server builds its index of the fixture (about 2 seconds). A test that restarts a server over one directory uses `exitCleanly`, which lets the server release its lease: `close` kills the process, and the next server would wait the lease out.
+`semantic-waits.test.ts` holds the two cases that wait on a real timer of the server, and runs them concurrently: one waits out the 15 seconds the server gives an embedder that never answers, the other the 30 seconds of a writer lease (of a server the test suspends with `SIGSTOP`). The other cases are in `semantic-query.test.ts`. Each server builds its index of the fixture (about 2 seconds). A test whose next server must take over the same index uses `exitCleanly`, which lets the server release its lease: `close` kills the process, and the next server would wait the lease out. Where the index file was deleted first, there is no lease left to wait for and `close` is enough.
 
 `memory-semantic.test.ts` (#918) uses the same helpers with a `memory` section added: it builds an index with the memory tools off, restarts the server over it with them on, using `exitCleanly` so the second server does not wait out the writer lease.
 
