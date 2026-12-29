@@ -45,6 +45,8 @@ pub struct Page {
     pub aliased: bool,
     /// Another page declares this one as its alias, and this one holds no `:block/alias` of its own
     pub declared: bool,
+    /// LogSeq has not yet saved the page to a file
+    pub unsaved: bool,
     pub blocks: Vec<Block>,
 }
 
@@ -87,7 +89,7 @@ impl Graph {
 
     pub fn add(&mut self, name: &str) -> &mut Page {
         let n = self.id();
-        self.pages.push(Page { n, name: name.to_owned(), format: None, properties: Map::new(), aliased: false, declared: false, blocks: vec![] });
+        self.pages.push(Page { n, name: name.to_owned(), format: None, properties: Map::new(), aliased: false, declared: false, unsaved: false, blocks: vec![] });
         self.pages.last_mut().unwrap()
     }
 
@@ -263,6 +265,9 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
                     }
                     if page.declared {
                         pulled["_alias"] = json!([{"id": 998}]);
+                    }
+                    if text(0).contains(":block/file") && !page.unsaved {
+                        pulled["file"] = json!({"id": 997});
                     }
                     json!([pulled])
                 })
