@@ -106,6 +106,7 @@ Date: 2026-12-29
 
 ## Mechanical enforcement
 
-none-yet: #955 (tests a project folder view with and without `include_global`, its call count, the empty scope paths, and the errors elsewhere)
+test: `tests/memory_view_calls.rs` (a project folder view with and without `include_global`, its call count, the empty scope paths, and the errors elsewhere)
+test: `tests/parity.rs` (compares byte for byte the recorded results of those views in `tests/data/parity/memory-view.json`)
 none-yet: #956 (tests the project folder from each kind of directory and `.git` entry, the name rule with a cut name, and the instructions with and without it)
 reviewer: a change to which scopes a `view` lists, to how the project is found or named, or a second file read for it, needs its own ADR
