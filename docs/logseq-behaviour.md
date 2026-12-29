@@ -172,6 +172,7 @@ What the block parser (mldoc) did with content written through `insertBatchBlock
 - [ ] It writes `logseq/config.edn` when the page is a favorite or the page of `:default-home`: the default home takes the new name, and the favorites get it, keeping an entry that spelled the old name in another case. With neither, the file was left as it was (hand check, #923).
 - [ ] When the new name's namespace parent has no block, that page gets **one empty block**, in no file. A parent with text or properties gets nothing, and no other ancestor gets one (hand check, #923).
 - [ ] The file of the old name is removed, with no copy in `.recycle`, and the new file holds what the database did: a write made just before is in it. A page with no file yet was renamed the same way. A `title::` line naming the page takes the new name (hand check, #923).
+- [ ] When the renamed page's first block holds the old name anywhere, in any letter case (a link, a property value, plain text, a longer name), LogSeq **adds `title:: <new name>`** to that block, in the database and the file (hand check, #923).
 - [ ] A new name under the old one (`a` to `a/b`) renames the page and leaves the old name as an empty parent page (hand check, #923).
 
 ### Read after write, and the file

@@ -215,6 +215,12 @@ fn referring(page: &Page, blocks: &[Block], name: &str, rows: &mut Vec<Value>) {
             if let Some(format) = page.format {
                 of["format"] = json!(format);
             }
+            if page.aliased {
+                of["alias"] = json!([{"id": 999}]);
+            }
+            if page.declared {
+                of["_alias"] = json!([{"id": 998}]);
+            }
             rows.push(json!([{"uuid": uuid(block.n), "content": block.content, "format": block.format, "page": of}]));
         }
         referring(page, &block.children, name, rows);
@@ -261,6 +267,8 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
         }
         // the blocks that refer to a page: here, those whose text holds its name
         QUERY if text(0).contains(":block/refs") => {
+            // the referring page's alias group comes with the block, in the one query
+            assert!(text(0).contains("{:block/page [:block/name :block/format :block/properties {:block/alias [:db/id]} {:block/_alias [:db/id]}]}"), "{}", text(0));
             let name: String = serde_json::from_str(&text(1)).unwrap();
             let mut rows = Vec::new();
             for page in &graph.pages {
