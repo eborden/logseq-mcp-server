@@ -427,6 +427,15 @@ pub(super) fn held_form(block: Text<'_>) -> Result<(), Option<Reason>> {
     })
 }
 
+/// The property that makes a block an item of a numbered list.
+const ORDER_LIST_TYPE: &str = "logseq.order-list-type";
+
+/// Whether a block is an item of a numbered list. LogSeq gives its property to the blocks `insertBatchBlock` puts next
+/// to it.
+pub(super) fn is_numbered(content: &str) -> bool {
+    outside_code(content).filter_map(property_line).any(|(key, _)| normalized(key) == ORDER_LIST_TYPE)
+}
+
 /// A property key as LogSeq reads it.
 fn normalized(key: &str) -> String {
     key.to_lowercase().replace('_', "-")
