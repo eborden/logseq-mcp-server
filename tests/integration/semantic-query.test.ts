@@ -115,6 +115,8 @@ describe('find_blocks query (semantic search) against the fixture graph, with a 
       expect(embeddedByTheSecond.every(text => text.startsWith(QUERY_PREFIX))).toBe(true);
       await second.waitForStderr(new RegExp(`^semantic index: pass finished: ${pagesCounted} pages listed, ${pagesCounted} unchanged \\(0 of them under a new uuid\\), 0 written, 0 removed, 0 failed; 0 chunks embedded, 0 reused, 0 refused by the model; sweep: 20 pages read, 0 differed, 0 not read in time$`));
       expect(second.stderrLines.some(line => line.includes('a new index is built'))).toBe(false);
+      // The first server released its lease as it exited, so the second never had to wait for it
+      expect(second.stderrLines.some(line => line.includes('another server process is keeping the index'))).toBe(false);
     });
   });
 

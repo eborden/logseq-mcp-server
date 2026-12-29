@@ -337,7 +337,12 @@ export class SemanticServer {
     if (!child?.stdin) throw new Error(`The semantic server has no process to close. ${SETUP_POINTER}`);
     const exited = once(child, 'exit', { signal: AbortSignal.timeout(timeoutMs) });
     child.stdin.end();
-    const [code, signal] = await exited;
+    const [code, signal] = await exited.catch((error: unknown) => {
+      throw new Error(
+        `The semantic server did not exit within ${timeoutMs} ms of its stdin closing. Last stderr lines: ${this.stderrLines.slice(-5).join(' | ')}. ${SETUP_POINTER}`,
+        { cause: error }
+      );
+    });
     if (code !== 0) throw new Error(`The semantic server did not exit cleanly (code ${code}, signal ${signal}). ${SETUP_POINTER}`);
     await this.close();
   }
