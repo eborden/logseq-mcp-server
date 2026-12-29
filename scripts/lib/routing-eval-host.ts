@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { MCP_TOOL_PREFIX, type Surface } from './routing-eval.js';
+import { MEMORY_PROJECT } from './routing-eval-memory.js';
 
 /** The model of every session unless `--model` says otherwise: a pinned id, so v1 and v2 runs compare on one model (ADR-0024). */
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -234,6 +235,8 @@ export function hostEnv(base: NodeJS.ProcessEnv): Record<string, string> {
   delete env.LOGSEQ_MCP_CONFIG;
   delete env.LOGSEQ_MCP_TIPS;
   delete env.LOGSEQ_MCP_NOW;
+  // The caller's own project folder, which the server would name in its instructions (ADR-0050 point 2)
+  delete env.CLAUDE_PROJECT_DIR;
   env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1';
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   return env;
@@ -243,7 +246,7 @@ export interface Harness {
   dir: string;
   mcpConfigPath: string;
   serverConfigPath: string;
-  /** The host runs here: an empty directory, so no project file reaches the model */
+  /** The host runs here: an empty directory, so no project file reaches the model. With memory on, it is the made-up project */
   cwd: string;
 }
 
@@ -262,7 +265,9 @@ export async function prepareHarness(
 ): Promise<Harness> {
   const dir = await mkdtemp(join(parent, 'logseq-routing-eval-'));
   const home = join(dir, 'server-home');
-  const cwd = join(dir, 'cwd');
+  // The server names a project by its folder's path from home (ADR-0050 point 4), so a memory session starts in one
+  // directly below the server's temp home, and its name is that folder's whatever the temp directory is called
+  const cwd = memory ? join(home, MEMORY_PROJECT) : join(dir, 'cwd');
   await mkdir(home, { recursive: true });
   await mkdir(cwd, { recursive: true });
   const serverConfigPath = join(dir, 'server-config.json');
@@ -275,6 +280,8 @@ export async function prepareHarness(
     XDG_CONFIG_HOME: join(home, '.config'),
   };
   if (platform === 'darwin') serverEnv.CFFIXED_USER_HOME = home;
+  // Claude Code sets this to the directory a session starts in. Set here too, so the project does not depend on that
+  if (memory) serverEnv.CLAUDE_PROJECT_DIR = cwd;
   const mcpConfigPath = join(dir, 'mcp.json');
   await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { logseq: { command: binary, args: [], env: serverEnv } } }), { mode: 0o600 });
   return { dir, mcpConfigPath, serverConfigPath, cwd };
