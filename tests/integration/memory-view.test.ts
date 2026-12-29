@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { connectFixture } from './helpers/fixture-client.js';
 import { connectMcpToApi } from './helpers/server-under-test.js';
+import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
+import { readGraph, settledGraph } from './helpers/memory-write.js';
 
 /**
  * `logseq_memory_view` (#914, ADR-0047) through the real Rust server on the fixture graph. The server is configured with
@@ -52,9 +54,12 @@ const TERSE_LINES = [
 describe('logseq_memory_view - Integration', () => {
   let on: Client;
   let off: Client;
+  let client: LogseqClient;
 
   beforeAll(async () => {
-    const { config } = await connectFixture();
+    const connection = await connectFixture();
+    const { config } = connection;
+    client = connection.client;
     const server = { apiUrl: config.apiUrl, authToken: config.authToken };
     const withMemory = { ...server, memory: {} };
     on = await connectMcpToApi(withMemory, { tips: false });
@@ -75,6 +80,24 @@ describe('logseq_memory_view - Integration', () => {
     const text = result.content[0].text;
     return { isError: result.isError === true, text, value: result.isError ? null : JSON.parse(text) };
   }
+
+  it('writes nothing: the graph and its files are the same after every view, refusals included', async () => {
+    const graphDir = (await client.callAPI<{ path: string }>('logseq.App.getCurrentGraph')).path;
+    const before = await readGraph(client, graphDir);
+    for (const args of [
+      { path: '/memories' },
+      { path: '/memories/terse-prs' },
+      { path: '/memories/projects' },
+      { path: '/memories/projects/quokka', view_range: [1, 2] },
+      { path: '/memories/scratch' },
+      { path: '/memories/nowhere' },
+      { path: '/memories/Terse-PRs' },
+    ]) {
+      await view(args);
+      await view(args);
+    }
+    expect(await settledGraph(client, graphDir)).toEqual(before);
+  });
 
   it('lists every marked page under /memories, in page-name order, with its description', async () => {
     const result = await view({ path: '/memories' });
