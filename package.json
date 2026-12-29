@@ -1,6 +1,6 @@
 {
   "name": "logseq-mcp-server",
-  "version": "2.7.0",
+  "version": "3.0.0",
   "description": "MCP server that lets Claude search and read a LogSeq graph: page context, link traversal and journals by date, in a handful of batched Datalog calls. Read-only unless its memory tools are turned on.",
   "private": true,
   "type": "module",
