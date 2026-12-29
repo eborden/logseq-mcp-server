@@ -35,11 +35,16 @@ pub fn page_lines(blocks: &[Node]) -> Vec<Line> {
     lines
 }
 
+/// The lines of one block's content, as the page's text numbers them: newlines at its end are not lines, and a block
+/// with no text is one line.
+pub fn block_lines(content: &str) -> impl Iterator<Item = &str> {
+    content.trim_end_matches(['\n', '\r']).split('\n')
+}
+
 fn add(lines: &mut Vec<Line>, blocks: &[Node], depth: usize) {
     for block in blocks {
         let indent = "  ".repeat(depth);
-        let content = block.content.trim_end_matches(['\n', '\r']);
-        for (offset, line) in content.split('\n').enumerate() {
+        for (offset, line) in block_lines(&block.content).enumerate() {
             let text = match (block.pre, offset) {
                 (true, _) => format!("{indent}{line}"),
                 (false, 0) if line.is_empty() => format!("{indent}-"),

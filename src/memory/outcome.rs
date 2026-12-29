@@ -12,6 +12,24 @@ pub(super) fn refused(target: &Target, why: &str) -> ToolError {
     ToolError::Failed(format!("{} (page {}) is not written: {why}. Nothing was changed.", target.path(), target.page()))
 }
 
+/// The memory a command that changes one reads first, or why its page is not changed: 2 calls.
+pub(super) async fn existing_memory(client: &LogseqClient, target: &Target) -> Result<MemoryPage, ToolError> {
+    let found = write::read(client, target).await?;
+    if found.aliased {
+        return Err(refused(target, "the page is in an alias group, so a write by its name could reach another page"));
+    }
+    if found.org {
+        return Err(refused(target, "the page is an Org page, and only Markdown pages are written"));
+    }
+    match found.state {
+        State::Memory(page) => Ok(page),
+        State::Absent(_) | State::Empty(_) => {
+            Err(refused(target, "there is no memory at this path; list the memories with logseq_memory_view"))
+        }
+        State::NotMemory => Err(refused(target, "the page is not a memory (it has no agent-memory:: true property)")),
+    }
+}
+
 /// Refuse the write when a file it could replace holds something else (see [`FreeFile`]). `memory` is whether the
 /// page is a memory already, whose own file may hold text.
 pub(super) async fn require_free_file(client: &LogseqClient, target: &Target, memory: bool) -> Result<FreeFile, ToolError> {

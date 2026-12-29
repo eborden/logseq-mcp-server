@@ -14,8 +14,8 @@ use crate::memory::create::not_a_memory_path;
 use crate::memory::edit::{self, Edit, Edited, Plan, PropertyEdit, Text};
 use crate::memory::file_text::PADDING;
 use crate::memory::named;
-use crate::memory::outcome::{refused, require_free_file, sent, unseen, written};
-use crate::memory::write::{self, State, Target, WriteLock};
+use crate::memory::outcome::{existing_memory, refused, require_free_file, sent, unseen, written};
+use crate::memory::write::{self, Target, WriteLock};
 use crate::memory::{MemoryPath, Namespace};
 
 /// What a caller may do after an unknown outcome
@@ -34,20 +34,7 @@ pub async fn str_replace(
 ) -> Result<bool, ToolError> {
     let Some(target) = Target::of(path, namespace) else { return Err(not_a_memory_path(path).into()) };
     let _held = writes.hold().await;
-    let found = write::read(client, &target).await?;
-    if found.aliased {
-        return Err(refused(&target, "the page is in an alias group, so a write by its name could reach another page"));
-    }
-    if found.org {
-        return Err(refused(&target, "the page is an Org page, and only Markdown pages are written"));
-    }
-    let page = match found.state {
-        State::Memory(page) => page,
-        State::Absent(_) | State::Empty(_) => {
-            return Err(refused(&target, "there is no memory at this path; list the memories with logseq_memory_view"));
-        }
-        State::NotMemory => return Err(refused(&target, "the page is not a memory (it has no agent-memory:: true property)")),
-    };
+    let page = existing_memory(client, &target).await?;
     let blocks = page.blocks();
     let texts: Vec<Text> = blocks.iter().map(|&(_, content, holds_properties)| Text { content, holds_properties }).collect();
     let replacement = match edit::plan(&texts, edit).map_err(|why| refused(&target, &why.to_string()))? {
