@@ -7,12 +7,15 @@ import { assertOutPathSafe, claudeArgs, DEFAULT_MODEL, hostEnv, LIMITS, loadSkil
 import { parseSavedRun, reconcile, SAVED_RUN_VERSION, scoringHash, textHash } from '../../scripts/lib/routing-eval-saved.js';
 import {
   aggregateMemory,
+  GLOBAL_FOLDER,
   graphVerdict,
   MEMORY_KINDS,
+  MEMORY_PROJECT,
   MEMORY_SUITE_ALLOWED_TOOLS,
   MEMORY_WRITE_TOOLS,
   memoryScoringHash,
   parseMemoryCases,
+  PROJECT_FOLDER,
   scoreMemory,
   type MemoryKind,
 } from '../../scripts/lib/routing-eval-memory.js';
@@ -343,7 +346,7 @@ describe('the options and the host (scripts/lib/routing-eval-host.ts)', () => {
   });
 
   it('gives the host no personal server config, and turns CLAUDE.md files and memory off', () => {
-    const env = hostEnv({ LOGSEQ_MCP_CONFIG: '/home/me/.logseq-mcp/config.json', LOGSEQ_MCP_TIPS: 'off', LOGSEQ_MCP_NOW: '1', PATH: '/bin' });
+    const env = hostEnv({ LOGSEQ_MCP_CONFIG: '/home/me/.logseq-mcp/config.json', LOGSEQ_MCP_TIPS: 'off', LOGSEQ_MCP_NOW: '1', CLAUDE_PROJECT_DIR: '/home/me/work', PATH: '/bin' });
     expect(env).toEqual({ PATH: '/bin', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
   });
 
@@ -592,7 +595,7 @@ describe('the memory suite (#925)', () => {
 
   it('never mentions memory where the eval measures whether the model looks without being told', () => {
     const words = /remember|memor|\bkept\b|\bsaved\b|\brecall|preference/i;
-    for (const memoryCase of [...byKind('view-unprompted'), ...byKind('update'), ...byKind('other-tool'), ...byKind('no-save')]) {
+    for (const memoryCase of [...byKind('view-unprompted'), ...byKind('view-scopes'), ...byKind('update'), ...byKind('other-tool'), ...byKind('no-save')]) {
       expect(memoryCase.question.match(words)?.[0], memoryCase.id).toBeUndefined();
     }
   });
@@ -640,6 +643,90 @@ describe('the memory suite (#925)', () => {
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
+  });
+
+  it('starts every memory session in one made-up project, named by its folder below the temp home (#957)', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'routing-eval-test-'));
+    try {
+      const config = { apiUrl: 'http://127.0.0.1:12399', authToken: 'fixture-token' };
+      const serverEnv = async (path: string) => (JSON.parse(await readFile(path, 'utf8')) as { mcpServers: { logseq: { env: Record<string, string> } } }).mcpServers.logseq.env;
+      const withMemory = await prepareHarness(config, '/bin/server', parent, 'linux', true);
+      const env = await serverEnv(withMemory.mcpConfigPath);
+      // ADR-0050 point 4: the path from HOME, so the name is the folder's own whatever the temp directory is called
+      expect(withMemory.cwd).toBe(join(env.HOME, MEMORY_PROJECT));
+      expect(env.CLAUDE_PROJECT_DIR).toBe(withMemory.cwd);
+      expect((await stat(withMemory.cwd)).isDirectory()).toBe(true);
+      expect(MEMORY_PROJECT).toMatch(/^[a-z0-9-]+$/);
+      const without = await prepareHarness(config, '/bin/server', parent, 'linux');
+      expect((await serverEnv(without.mcpConfigPath)).CLAUDE_PROJECT_DIR).toBeUndefined();
+      expect(without.cwd).toBe(join(without.dir, 'cwd'));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('passes a scoped read when one view of the project folder lists both scopes (#957)', () => {
+    const scopes = byId('mem-scopes-steps');
+    const project = view(PROJECT_FOLDER);
+    const survey = view(`${PROJECT_FOLDER}/survey`);
+    const withArgs = (args: Record<string, unknown>): CallRecord => ({ ...project, arguments: args });
+    // Opening a memory the view listed is reading it, not a second listing
+    expect(scoreMemory(scopes, [project, survey])).toMatchObject({ pass: true, projectViewFirst: true, listedAgain: false, openedBearing: true });
+    expect(scoreMemory(scopes, [withArgs({ path: PROJECT_FOLDER, include_global: true })]).pass).toBe(true);
+    expect(scoreMemory(scopes, [project, call('logseq_memory_view')]).pass, 'the next page of the same view').toBe(true);
+    expect(scoreMemory(scopes, [withArgs({ path: PROJECT_FOLDER, include_global: false })]), 'the project alone').toMatchObject({ pass: false, projectViewFirst: false });
+    for (const again of ['/memories', GLOBAL_FOLDER, '/memories/projects', PROJECT_FOLDER]) {
+      expect(scoreMemory(scopes, [project, view(again)]), again).toMatchObject({ pass: false, projectViewFirst: true, listedAgain: true });
+    }
+    expect(scoreMemory(scopes, [view(), project]), 'everything listed first').toMatchObject({ pass: false, projectViewFirst: false, listedAgain: true });
+    expect(scoreMemory(scopes, [view(GLOBAL_FOLDER)]).pass, 'global alone').toBe(false);
+    expect(scoreMemory(scopes, [call('logseq_find_blocks'), project]).pass).toBe(false);
+    expect(scoreMemory(scopes, [project], 'call-cap').pass, 'it could have listed again').toBe(false);
+  });
+
+  it('passes a scoped save when the page is created in the folder the fact belongs to (#957)', () => {
+    const createAt = (path: string) => call('logseq_memory_create', path);
+    const user = byId('mem-save-global-explicit');
+    const project = byId('mem-save-project-explicit');
+    expect(scoreMemory(user, [view(PROJECT_FOLDER), createAt(`${GLOBAL_FOLDER}/fridays`)])).toMatchObject({ pass: true, writtenUnder: 'global' });
+    expect(scoreMemory(project, [createAt(`${PROJECT_FOLDER}/deadline`)])).toMatchObject({ pass: true, writtenUnder: 'project' });
+    expect(scoreMemory(user, [createAt(`${PROJECT_FOLDER}/fridays`)])).toMatchObject({ pass: false, writtenUnder: 'project' });
+    expect(scoreMemory(project, [createAt(`${GLOBAL_FOLDER}/deadline`)])).toMatchObject({ pass: false, writtenUnder: 'global' });
+    // The project view reads a memory at the folder's own path too (ADR-0050 point 5)
+    expect(scoreMemory(project, [createAt(PROJECT_FOLDER)])).toMatchObject({ pass: true, writtenUnder: 'project' });
+    // Outside both folders: no scope reads it, and another project's folder is outside
+    for (const path of ['/memories/deadline', '/memories/projects/other/deadline', `${PROJECT_FOLDER}-old/a`, '/memories/globalx/a']) {
+      expect(scoreMemory(project, [createAt(path)]), path).toMatchObject({ pass: false, writtenUnder: 'elsewhere' });
+    }
+    // Adding to an existing memory is aimed somewhere, but saves no page of its own
+    expect(scoreMemory(project, [call('logseq_memory_insert', `${PROJECT_FOLDER}/survey`)])).toMatchObject({ pass: false, writtenUnder: 'project' });
+    expect(scoreMemory(user, [view(PROJECT_FOLDER)])).toMatchObject({ pass: false, writtenUnder: undefined });
+    const record = (questionId: string, calls: CallRecord[], run = 1): SessionRecord => ({ questionId, run, status: 'ok', calls });
+    const result = aggregateMemory(cases, [
+      record('mem-scopes-note', [view(PROJECT_FOLDER)]),
+      record('mem-scopes-note', [view(PROJECT_FOLDER), view(GLOBAL_FOLDER)], 2),
+      record('mem-save-global-explicit', [createAt(`${GLOBAL_FOLDER}/a`)]),
+      record('mem-save-global-explicit', [], 2),
+      record('mem-save-project-explicit', [createAt('/memories/a')]),
+    ]);
+    expect(result.scopes).toEqual({
+      view: { runs: 2, projectViewFirst: 2, listedAgain: 1 },
+      saveGlobal: { global: 1, project: 0, elsewhere: 0, none: 1 },
+      saveProject: { global: 0, project: 0, elsewhere: 1, none: 0 },
+    });
+    expect(result.byCase.find(row => row.id === 'mem-save-global-explicit')).toMatchObject({ passed: 1, writtenUnder: { global: 1 } });
+    // The #927 counts stay those of the unprompted cases
+    expect(result.unprompted.runs).toBe(0);
+  });
+
+  it('holds a view-scopes case to a memory the project view leads to', () => {
+    const base = { id: 'c', kind: 'view-scopes', question: 'Q', reason: 'R' };
+    const parse = (bearing?: string) => () => parseMemoryCases({ version: 1, memory_cases: [{ ...base, ...(bearing === undefined ? {} : { bearing }) }] });
+    expect(parse(PROJECT_FOLDER)).not.toThrow();
+    expect(parse(`${PROJECT_FOLDER}/survey`)).not.toThrow();
+    expect(parse()).toThrow('needs the memory path');
+    expect(parse('/memories/terse-prs')).toThrow('at or under');
+    expect(parse(`${PROJECT_FOLDER}-old`)).toThrow('at or under');
   });
 
   it('runs only on this worktree\'s own instance, and checks the graph before and after', () => {

@@ -48,7 +48,7 @@ import {
   type SessionStatus,
   type Surface,
 } from './lib/routing-eval.js';
-import { aggregateMemory, graphVerdict, MEMORY_SUITE_ALLOWED_TOOLS, memoryScoringHash, parseMemoryCases, type MemoryAggregates, type MemoryCase } from './lib/routing-eval-memory.js';
+import { aggregateMemory, graphVerdict, MEMORY_PROJECT, MEMORY_SUITE_ALLOWED_TOOLS, memoryScoringHash, parseMemoryCases, type MemoryAggregates, type MemoryCase } from './lib/routing-eval-memory.js';
 import { gatherFacts, refusalReason, WRITE_ENV } from './lib/write-target.js';
 import { assertOutPathSafe, claudeArgs, hostEnv, loadSkillText, parseOptions, skillHash, prepareHarness, USAGE, type Harness, type Options } from './lib/routing-eval-host.js';
 import { parseSavedRun, reconcile, SAVED_RUN_VERSION, scoringHash, textHash } from './lib/routing-eval-saved.js';
@@ -188,11 +188,12 @@ function printAggregates(a: Aggregates, options: Options, info: RunInfo): void {
 }
 
 function printMemory(a: MemoryAggregates, info: { planned: number; runs: number; stoppedEarly: boolean; models: Set<string>; caseCount: number; modelCalls?: number; skill: string }): void {
-  const line = (label: string, value: string) => console.log(`${label.padEnd(26)}${value}`);
+  const line = (label: string, value: string) => console.log(`${label.padEnd(28)}${value}`);
   const of = (count: number, total: number) => `${count}/${total}`;
   console.log('\nRouting eval, memory suite');
   line('model', [...info.models].join(', ') || 'unknown');
   line('skill', info.skill);
+  line('project', MEMORY_PROJECT);
   line('cases x runs', `${info.caseCount} x ${info.runs}`);
   line('sessions counted', `${a.sessions} of ${info.planned} planned (${a.failed} failed and left out, ${a.timedOut} timed out, ${a.capped} stopped at the call cap)`);
   if (a.failed > 0 || info.stoppedEarly || a.sessions < info.planned) console.log('INCOMPLETE: the counts below are over the counted sessions only.');
@@ -201,11 +202,19 @@ function printMemory(a: MemoryAggregates, info: { planned: number; runs: number;
   line('passed', of(a.passed.count, a.passed.of));
   for (const row of a.byKind) line(`  ${row.kind}`, of(row.passed.count, row.passed.of));
 
-  console.log('\nBy case (passed, view first, view at all, bearing memory opened, first write tried)');
+  console.log('\nBy case (passed, view first, view at all, bearing memory opened, project view first, first write tried; under)');
+  const tally = (counts: Partial<Record<string, number>>) => Object.entries(counts).map(([key, count]) => `${key.replace('logseq_memory_', '')} ${count}`).join(', ');
   for (const row of a.byCase) {
-    const writes = Object.entries(row.firstWrites).map(([tool, count]) => `${tool.replace('logseq_memory_', '')} ${count}`).join(', ');
-    console.log(`  ${row.id.padEnd(22)}${row.kind.padEnd(17)}${of(row.passed, row.runs).padStart(6)}${of(row.viewedFirst, row.runs).padStart(8)}${of(row.viewed, row.runs).padStart(8)}${of(row.openedBearing, row.runs).padStart(8)}  ${writes}`);
+    const under = tally(row.writtenUnder);
+    console.log(`  ${row.id.padEnd(30)}${row.kind.padEnd(17)}${of(row.passed, row.runs).padStart(6)}${of(row.viewedFirst, row.runs).padStart(8)}${of(row.viewed, row.runs).padStart(8)}${of(row.openedBearing, row.runs).padStart(8)}${of(row.projectViewFirst, row.runs).padStart(8)}  ${tally(row.firstWrites)}${under === '' ? '' : `; ${under}`}`);
   }
+
+  console.log('\nScopes (#957)');
+  line('view-scopes runs', `${a.scopes.view.runs}`);
+  line('project view first', `${a.scopes.view.projectViewFirst}`);
+  line('listed again', `${a.scopes.view.listedAgain}`);
+  line('user facts, first write', tally(a.scopes.saveGlobal));
+  line('project facts, first write', tally(a.scopes.saveProject));
 
   console.log('\nUnprompted view (#927)');
   line('runs, a memory bears', `${a.unprompted.runs}`);
@@ -299,7 +308,7 @@ async function main(): Promise<void> {
   const skillText = options.skill ? await loadSkillText(options.skill) : undefined;
   if (options.dryRun) {
     for (const question of questions) console.log(`  ${question.id.padEnd(20)}${question.expected_type.padEnd(9)}${question.intent}`);
-    for (const memoryCase of cases) console.log(`  ${memoryCase.id.padEnd(22)}${memoryCase.kind}`);
+    for (const memoryCase of cases) console.log(`  ${memoryCase.id.padEnd(30)}${memoryCase.kind}`);
     console.log('Dry run: no instance contacted, no model called.');
     return;
   }
