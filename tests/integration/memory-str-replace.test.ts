@@ -206,10 +206,12 @@ describe('logseq_memory_str_replace - Integration', () => {
     expect(created.value.changed).toBe(true);
     const why = (await block('Why')).uuid;
     const running = `Run {{query [[project atlas]]}} daily, see ((${why}))`;
-    const shown = 'write _{{video shown}}_ as it is';
-    await writer.call('logseq.Editor.appendBlockInPage', [page, `${running}\n${shown}\nend`]);
+    // the mark opens on one line and closes on a later one, so LogSeq shows the macro between them as text
+    const shown = 'k1\nwrite **b\n{{video shown}}\nc** d';
+    await writer.call('logseq.Editor.appendBlockInPage', [page, `${running}\nend`]);
+    await writer.call('logseq.Editor.appendBlockInPage', [page, shown]);
     await settled();
-    /** How many macros LogSeq has read in the block. */
+    /** How many macros LogSeq has read in each block that has one. */
     const macros = async () => {
       const rows = await client.executeDatalogQuery<Array<[{ 'block/macros'?: unknown[]; macros?: unknown[] }]>>(
         '[:find (pull ?b [{:block/macros [:db/id]}]) :in $ ?n :where [?p :block/name ?n] [?b :block/page ?p] [?b :block/macros]]', page);
@@ -221,11 +223,12 @@ describe('logseq_memory_str_replace - Integration', () => {
       const { first } = await run(old_str, new_str, 'macros');
       expect(first.value.changed, old_str).toBe(true);
     }
-    // the underscore stays and would no longer open: LogSeq would run what it showed
-    await refused('write _', 'write _ ', 'may be shown as text', 'macros');
+    // only the opening line would change, and LogSeq would run what it showed
+    await refused('write **b', 'write b', 'may show it as text', 'macros');
+    await refused('write **b\n', 'write **b\n\n', 'may show it as text', 'macros');
     await refused('the end', '{{query (todo now)}}', 'macro', 'macros');
     expect(await macros()).toEqual([1]);
-    expect((await contents(page)).at(-1)).toBe(`0 ${running.replace('daily', 'weekly')}\n${shown}\nthe end`);
+    expect((await contents(page)).slice(-2)).toEqual([`0 ${running.replace('daily', 'weekly')}\nthe end`, `0 ${shown}`]);
   });
 
   it('never edits a page that is not a memory, or a path with no page', async () => {

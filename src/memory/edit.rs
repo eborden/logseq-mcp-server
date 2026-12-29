@@ -10,7 +10,8 @@ use crate::memory::file_text::{
     property_line, unusual,
 };
 
-/// The characters that can make LogSeq show a macro or block reference on their line as text (probed).
+/// The characters that can make LogSeq show a macro or block reference of their block as text (probed): a pair of them
+/// can open on one line and close on a later one.
 const QUOTES: [char; 15] = ['\\', '`', '[', ']', '(', ')', '$', '<', '>', '@', '=', '~', '*', '_', '^'];
 
 /// The `old_str` and `new_str` of a call. It can only be made by parsing.
@@ -92,7 +93,7 @@ pub(super) enum Refused {
     Held(Reason),
     /// The result would not be in that form
     Adds(Reason),
-    /// A macro or block reference that LogSeq may show as text would not stay so
+    /// The block may show a macro or block reference as text, and the change is not all in its code blocks
     Shown,
     /// A code fence line would be added, removed or changed
     Fences,
@@ -137,9 +138,9 @@ impl fmt::Display for Refused {
             ),
             Refused::Adds(reason) => write!(f, "the result would hold what a memory is not written with: {}", Refusal { line: None, reason: *reason }),
             Refused::Shown => f.write_str(
-                "a macro or block reference on a line with other markup (any of \\ ` [ ] ( ) $ < > @ = ~ * _ ^ besides [[links]] \
-                 and block references), or right after a letter or mark, may be shown as text, and a change there could make \
-                 it run; leave that line exactly as it is (old_str and new_str may carry it over whole)",
+                "the block holds a macro or block reference, and markup (any of \\ ` [ ] ( ) $ < > @ = ~ * _ ^ besides \
+                 [[links]]) or a letter or mark right before one, so LogSeq may show it as text and a change could make it run; \
+                 only the lines inside the block's code blocks can be changed, so edit the rest in LogSeq",
             ),
             Refused::Fences => f.write_str(
                 "a code fence line (``` or ~~~) would be added, removed or changed; edit the lines around and between the fences \
@@ -296,40 +297,35 @@ fn masked(line: &str) -> String {
     line
 }
 
-/// Whether `text` holds a character that could pair with one elsewhere on its line to show a macro as text.
-/// Block references, `[[links]]` and macros that hold none are read whole, and are not counted.
-fn quotes(text: &str) -> bool {
-    let holds = |inner: &str| inner.contains(|c| QUOTES.contains(&c) && !matches!(c, '(' | ')'));
+/// Whether a line outside code could make LogSeq show a macro or block reference as text, its own or one on another
+/// line: it holds a character that could pair with another, or has one right after a letter or mark. Block references,
+/// `[[links]]` and macros that hold no such character are read whole, and are not counted.
+fn may_show_as_text(line: &str) -> bool {
+    let pairs = |text: &str| text.contains(|c| QUOTES.contains(&c) && !matches!(c, '(' | ')'));
+    let after_text = constructs(line).iter().any(|at| !matches!(line[..at.start].chars().next_back(), None | Some(' ' | '\t')));
     // references first: a macro may hold one
-    let mut text = text.to_owned();
-    for at in constructs(&text).into_iter().rev() {
-        if text[at.clone()].starts_with("((") {
-            text.replace_range(at, "x");
+    let mut rest = line.to_owned();
+    for at in constructs(&rest).into_iter().rev() {
+        if rest[at.clone()].starts_with("((") {
+            rest.replace_range(at, "x");
         }
     }
     let mut from = 0;
-    while let Some(start) = text[from..].find("[[").map(|start| from + start) {
-        let Some(end) = text[start + 2..].find("]]").map(|end| start + 2 + end) else { break };
-        let name = &text[start + 2..end];
-        if holds(name) || name.contains(['{', '}', '(', ')']) {
+    while let Some(start) = rest[from..].find("[[").map(|start| from + start) {
+        let Some(end) = rest[start + 2..].find("]]").map(|end| start + 2 + end) else { break };
+        let name = &rest[start + 2..end];
+        if pairs(name) || name.contains(['{', '}', '(', ')']) {
             from = start + 1;
         } else {
-            text.replace_range(start..end + 2, "x");
+            rest.replace_range(start..end + 2, "x");
         }
     }
-    for at in constructs(&text).into_iter().rev() {
-        if !holds(&text[at.clone()]) {
-            text.replace_range(at, "x");
+    for at in constructs(&rest).into_iter().rev() {
+        if !pairs(&rest[at.clone()]) {
+            rest.replace_range(at, "x");
         }
     }
-    text.contains(QUOTES)
-}
-
-/// Whether nothing on its line could make LogSeq show the macro or block reference at `at` as text, so that it has run.
-/// What makes one text stays within its line (probed).
-fn runs(line: &str, at: &Range<usize>) -> bool {
-    let (before, after) = (&line[..at.start], &line[at.end..]);
-    (before.is_empty() || before.ends_with([' ', '\t'])) && !quotes(before) && !quotes(after)
+    after_text || rest.contains(QUOTES)
 }
 
 /// The lines of `content` outside its code blocks.
@@ -337,30 +333,29 @@ fn outside_code(content: &str) -> impl Iterator<Item = &str> {
     lines(content).filter(|&(_, code)| !code).map(|(line, _)| line)
 }
 
-/// A macro or block reference goes back with its line, or else it is one of those the block held that ran: none is
-/// added, and none that LogSeq showed as text is made to run.
-fn judge_constructs<'a>(held: impl Iterator<Item = &'a str>, result: impl Iterator<Item = &'a str>) -> Result<(), Refused> {
-    let holding = |line: &&str| !constructs(line).is_empty();
-    let held: Vec<&str> = held.filter(holding).collect();
-    let result: Vec<&str> = result.filter(holding).collect();
-    let (mut gone, mut changed) = (held.clone(), result.clone());
-    changed.retain(|line| match gone.iter().position(|held| held == line) {
-        Some(same) => {
-            gone.swap_remove(same);
-            false
-        }
-        None => true,
-    });
-    let texts = |lines: &[&str], only_running: bool| -> Vec<String> {
-        let of = |line: &str| {
-            constructs(line).into_iter().filter(|at| !only_running || runs(line, at)).map(|at| line[at].to_owned()).collect::<Vec<_>>()
-        };
-        lines.iter().flat_map(|line| of(line)).collect()
-    };
-    let Some(unbacked) = more(texts(&gone, true), texts(&changed, false)).into_iter().next() else { return Ok(()) };
-    let count = |lines: &[&str]| texts(lines, false).into_iter().filter(|text| *text == unbacked).count();
-    let reason = if unbacked.starts_with("{{") { Reason::Macro } else { Reason::BlockReference };
-    Err(if count(&result) > count(&held) { Refused::Adds(reason) } else { Refused::Shown })
+/// `content` without the lines inside its code blocks: its fence lines stay, so that each block stays where it is.
+fn without_code(content: &str) -> Vec<&str> {
+    lines(content)
+        .filter(|&(line, code)| !code || fence_run(line.trim_start_matches([' ', '\t'])).is_some())
+        .map(|(line, _)| line)
+        .collect()
+}
+
+/// None of the macros and block references outside code is added, and where LogSeq may show one as text nothing outside
+/// code changes, so that none it shows is made to run. The whole block is judged: what shows one as text can be lines
+/// away (probed).
+fn judge_constructs(held: &[&str], result: &[&str]) -> Result<(), Refused> {
+    let texts = |line: &&str| constructs(line).into_iter().map(|at| line[at].to_owned()).collect::<Vec<_>>();
+    let before: Vec<String> = held.iter().flat_map(texts).collect();
+    let shown = !before.is_empty() && held.iter().any(|line| may_show_as_text(line));
+    if let Some(added) = more(before, result.iter().flat_map(texts)).first() {
+        let reason = if added.starts_with("{{") { Reason::Macro } else { Reason::BlockReference };
+        return Err(Refused::Adds(reason));
+    }
+    if shown && held != result {
+        return Err(Refused::Shown);
+    }
+    Ok(())
 }
 
 /// Why a content block is not in the form an edit is made in. The form, judged on the block as held and as it would be
@@ -414,7 +409,7 @@ fn judge_content(held: &str, result: &str, matched: Range<usize>) -> Result<(), 
     if fences(held) != fences(result) {
         return Err(Refused::Fences);
     }
-    judge_constructs(outside_code(held), outside_code(result))?;
+    judge_constructs(&without_code(held), &without_code(result))?;
     unsafe_content(result).map_or(Ok(()), |reason| Err(Refused::Adds(reason)))
 }
 
@@ -456,7 +451,8 @@ fn judge_properties(held: &str, result: &str) -> Result<PropertyEdit, Refused> {
         return Err(Refused::Blank);
     }
     // every line of this block is a property line, so none is code, whatever it starts with
-    judge_constructs(held.split('\n'), result.split('\n'))?;
+    let all = |content| str::split(content, '\n').collect::<Vec<_>>();
+    judge_constructs(&all(held), &all(result))?;
     if !more(result.split('\n'), held.split('\n').filter(|line| is_kept(line))).is_empty() {
         return Err(Refused::KeptProperty);
     }
@@ -641,7 +637,7 @@ mod tests {
     #[test]
     fn the_macros_references_and_property_lines_a_block_holds_are_sent_back() {
         let block = format!(
-            "Run {{{{query (and [[a]] [[b]])}}}} daily\nsee (({UUID})) here\n{{{{embed (({UUID}))}}}}\nshown `{{{{q}}}}`\nsource:: Bob\nlast"
+            "Run {{{{query (and [[a]] [[b]])}}}} daily\nsee (({UUID})) here\n{{{{embed (({UUID}))}}}}\nsource:: Bob\nlast"
         );
         for (old, new) in [
             ("daily", "weekly"),
@@ -653,8 +649,6 @@ mod tests {
             (" {{query (and [[a]] [[b]])}} daily", " daily {{query (and [[a]] [[b]])}}"),
             // one that ran is dropped
             ("Run {{query (and [[a]] [[b]])}} ", "Run "),
-            // a line that may show one as text is removed whole
-            ("\nshown `{{q}}`", ""),
         ] {
             assert_eq!(on(&block, old, new), Ok(block.replacen(old, new, 1)), "{old:?} -> {new:?}");
         }
@@ -687,7 +681,7 @@ mod tests {
         assert_eq!(on_properties(odd, ":: a", ":: {{q}}"), Err(Refused::Adds(Reason::Macro)));
     }
 
-    /// What LogSeq may show as text is not made to run: its line goes back as it is.
+    /// Where LogSeq may show a macro as text, nothing outside code blocks changes, however far from it.
     #[test]
     fn a_macro_that_may_be_shown_as_text_is_not_made_to_run() {
         for (held, old, new) in [
@@ -703,22 +697,36 @@ mod tests {
             ("`{{q}}`", "`{", "{"),
             ("say `{{q}}` now", "now", "later"),
             ("a `x` and {{q}}", "`x` ", ""),
-            // inside a link, or beside one whose name, or a macro whose text, could pair
             ("[see [[a]] {{q}}](u)", "](u)", "] (u)"),
             ("[[a`]] {{q}} [[`b]]", "[[a`]] ", ""),
             ("say \\{{a `}} {{q}} `", "\\{{a `}} ", ""),
+            // the marks open on one line and close on a later one, and only the opening line changes
+            ("k1\na **b\n{{video x}}\nc** d", "a **b", "a b"),
+            ("k2\n``\n{{video x}}\n``", "k2\n``", "k2"),
+            ("k3\n~~b\n{{video x}}\nc~~", "k3\n~~b", "k3\nb"),
+            ("k4\n==b\n{{video x}}\nc==", "k4\n==b", "k4\nb"),
+            ("k3\n_b\n{{video x}}\nc_", "k3\n_b", "k3\nb"),
+            // a blank line added or removed between them
+            ("k1\na **b\n{{video x}}\nc** d", "**b\n", "**b\n\n"),
+            ("k1\na **b\n\n{{video x}}\n\nc** d", "**b\n\n", "**b\n"),
+            // and a text that holds no mark at all, beside a block that does
+            ("k1\na **b\n{{video x}}\nc** d", "k1", "k0"),
         ] {
-            let content = format!("{held}\nend");
+            let content = format!("{held}\nend\n```\ncode\n```");
             assert_eq!(on(&content, old, new), Err(Refused::Shown), "{held:?}: {old:?} -> {new:?}");
-            // the rest of the block is edited, and the line is carried over whole
-            assert_eq!(on(&content, "end", "done").unwrap(), format!("{held}\ndone"), "{held:?}");
+            assert_eq!(on(&content, "end", "done"), Err(Refused::Shown), "{held:?}");
+            // the lines of a code block still change
+            assert_eq!(on(&content, "code", "text"), Ok(content.replace("code", "text")), "{held:?}");
         }
         // moved off its line beside a copy that LogSeq showed
         assert_eq!(on("`{{q}}`\nend", "end", "{{q}}"), Err(Refused::Adds(Reason::Macro)));
-        assert_eq!(on("`{{q}}`\nend", "`{{q}}`\nend", "{{q}}\nend"), Err(Refused::Shown));
+        // a code block stays where it is between the lines
+        let fenced = "a **b\n```\nx\n```\n{{q}}";
+        assert_eq!(on(fenced, "a **b\n```\nx\n```", "```\nx\n```\na **b"), Err(Refused::Shown));
         let property = "agent-memory:: true\ndescription:: `{{q}}` now\nmemory-type:: feedback";
-        assert_eq!(on_properties(property, "now", "later"), Err(Refused::Shown));
-        assert!(on_properties(property, "feedback", "user").is_ok());
+        for (old, new) in [("now", "later"), ("feedback", "user")] {
+            assert_eq!(on_properties(property, old, new), Err(Refused::Shown), "{old:?}");
+        }
     }
 
     /// Anything else in the block stops every edit of it, however far from the change.
