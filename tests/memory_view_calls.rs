@@ -693,6 +693,21 @@ async fn a_list_that_moved_between_pages_says_so() {
     assert!(next.warnings[0].starts_with("cursor_stale: "), "{:?}", next.warnings);
 }
 
+/// A scope path is never missing, so one emptied between two pages is an empty list that says it moved.
+#[tokio::test]
+async fn a_cursor_on_an_emptied_scope_folder_is_an_empty_list_that_says_the_list_moved() {
+    let pages = graph((1..=250).map(|n| memory(n, &format!("agent/memories/global/g{n:04}"), "user", "d", vec![])).collect());
+    let logseq = logseq(&pages).await;
+    let none = || Snapshots::with_limits(1_760_000_000_000, Limits { max_age: Duration::ZERO, ..Limits::STARTING });
+    let first = view(&logseq, &none(), json!({"path": "/memories/global"})).await.unwrap();
+    assert!(first.next_cursor.is_some());
+    pages.lock().unwrap().clear();
+    let next = view(&logseq, &none(), json!({"cursor": first.next_cursor})).await.unwrap();
+    assert_eq!((next.counts.as_str(), next.memories.len()), ("0 memories", 0));
+    assert!(!next.has_more && next.next_cursor.is_none(), "{next:?}");
+    assert!(next.warnings.len() == 1 && next.warnings[0].starts_with("cursor_stale: "), "{:?}", next.warnings);
+}
+
 #[tokio::test]
 async fn a_lost_line_anchor_is_said() {
     let blocks: Vec<Block> = (1..=300).map(|n| block(100 + n, &format!("Row {n}"))).collect();
