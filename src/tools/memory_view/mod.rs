@@ -1,6 +1,7 @@
 //! `logseq_memory_view` (ADR-0047): `/memories` lists every memory; a memory's path returns its page as numbered
 //! lines (`crate::memory::lines`), then lists the memories under it; a path with only memories under it lists them.
-//! It is listed and callable only when the config has a `memory` section.
+//! It is listed and callable only when the config has a `memory` section. A result is Markdown, not JSON
+//! (ADR-0049, `crate::markdown::render_memory`).
 //!
 //! Calls: at most 3, whatever the number of memories: 1 for the pages at and under the path, 1 for the first block of
 //! the memories listed (none when there are none), and 1 for the tree of the path's own page (only when it is a
@@ -16,7 +17,7 @@ use std::time::Instant;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::args::parse_args;
@@ -24,12 +25,13 @@ use crate::budget::size;
 use crate::client::LogseqClient;
 use crate::cursor::{Anchor, Cursor, Position, SnapshotKey, decode, encode, invalid};
 use crate::errors::{InvalidParameter, ToolError};
+use crate::markdown::{FooterMeta, MemoryEntry, MemoryView, render_memory, with_footer};
 use crate::memory::lines::{Line, page_lines};
 use crate::memory::{MemoryPath, Namespace};
 use crate::meta::{ResultMeta, ResultWarning};
 use crate::paging::{Cut, PagedCut, Stale, page_of, paged_warning, refuse_with_cursor, resume_at, serve, stale_warning};
 use crate::snapshots::Snapshots;
-use crate::tool::{input_schema, read_only_annotations, success_result};
+use crate::tool::{input_schema, read_only_annotations, result_value, success_result};
 
 pub mod listing;
 mod queries;
@@ -182,23 +184,10 @@ fn a_list_has_no_lines(path: &MemoryPath, range: Option<Range>) -> InvalidParame
     refused_range(sent.to_string(), format!("left out here: view_range picks lines of a memory, and {} is a list", path.as_str()))
 }
 
-/// The result, in the order of its keys (BR-0013).
-#[derive(Serialize)]
-struct Output<'a> {
-    path: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    page: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    memories: Option<&'a [Memory]>,
-    #[serde(flatten)]
-    meta: ResultMeta,
-}
-
 /// One page of what was read, rendered for a number of entries `kept`.
 struct View<'a> {
     path: &'a MemoryPath,
+    namespace: &'a Namespace,
     shown: &'a Shown,
     start: usize,
     stale: Option<Stale>,
@@ -208,7 +197,7 @@ struct View<'a> {
 }
 
 impl View<'_> {
-    fn render(&self, kept: usize, cut: Option<Cut>) -> Result<String, ToolError> {
+    fn render(&self, kept: usize, cut: Option<Cut>) -> String {
         let shown = self.shown;
         let end = self.start + kept;
         let split = shown.lines.len();
@@ -238,24 +227,28 @@ impl View<'_> {
                 has_next: next.is_some(),
             }));
         }
-        let mut totals = Vec::new();
-        if shown.page.is_some() {
-            totals.push(("lines", shown.total_lines));
-        }
-        totals.push(("memories", shown.memories.len()));
-
-        let text = (shown.page.is_some() && (!lines.is_empty() || self.start == 0)).then(|| {
-            let number = shown.first_number + self.start;
-            lines.iter().enumerate().map(|(at, line)| format!("{}\t{}", number + at, line.text)).collect::<Vec<_>>().join("\n")
-        });
-        let output = Output {
+        let entries: Vec<MemoryEntry> = memories
+            .iter()
+            .map(|memory| MemoryEntry {
+                path: memory.path.as_deref(),
+                page: &memory.page,
+                kind: memory.kind.as_deref(),
+                description: memory.description.as_deref(),
+            })
+            .collect();
+        let body = render_memory(&MemoryView {
             path: self.path.as_str(),
+            namespace: self.namespace.as_str(),
             page: shown.page.as_deref(),
-            text,
-            memories: (shown.page.is_none() || !memories.is_empty()).then_some(memories),
-            meta: ResultMeta::paged(warnings, &totals, next),
-        };
-        Ok(serde_json::to_string(&output).expect("a tool's output serializes: its keys are strings and its numbers finite"))
+            total_lines: shown.total_lines,
+            total_memories: shown.memories.len(),
+            first_number: shown.first_number + self.start,
+            lines,
+            entries: &entries,
+        });
+        // the totals are the body's own line
+        let meta = ResultMeta::paged(warnings, &[], next);
+        with_footer(body, &FooterMeta::of_result(&result_value(&meta), &[]))
     }
 }
 
@@ -341,18 +334,18 @@ pub async fn call(
             (resumed.start, resumed.stale)
         }
     };
-    let view = View { path: &path, shown, start, stale, args: &stored, key: served.key };
+    let view = View { path: &path, namespace, shown, start, stale, args: &stored, key: served.key };
     // the cut a page of `kept` entries would have, which its warning is sized with
     let cut_of = |kept: usize| {
         (start + kept < total).then_some(if kept == PAGE_SIZE { Cut::Count } else { Cut::Size { oversize: false } })
     };
-    let sized = |kept: usize| view.render(kept, cut_of(kept)).map_or(usize::MAX, |text| size(&text));
+    let sized = |kept: usize| size(&view.render(kept, cut_of(kept)));
     let page = page_of(total, start, PAGE_SIZE, sized);
     // A result that fits one page needs no snapshot, and a hit is kept already
     if page.next().is_some() {
         served.keep(snapshots, &stored, shown.weight(), now);
     }
-    let text = view.render(page.kept, page.cut)?;
+    let text = view.render(page.kept, page.cut);
     Ok(success_result(vec![ContentBlock::text(text)]))
 }
 

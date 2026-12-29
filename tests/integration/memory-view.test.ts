@@ -14,33 +14,14 @@ import { readGraph, settledGraph } from './helpers/memory-write.js';
 interface ViewResult {
   isError: boolean;
   text: string;
-  value: any;
 }
 
-const TERSE = {
-  path: '/memories/terse-prs',
-  page: 'agent/memories/terse-prs',
-  type: 'feedback',
-  description: 'Alice wants short pull request descriptions',
-};
-const QUOKKA = {
-  path: '/memories/projects/quokka',
-  page: 'agent/memories/projects/quokka',
-  type: 'project',
-  description: 'Where the quokka survey stands',
-};
-const SURVEY = {
-  path: '/memories/projects/quokka/survey',
-  page: 'agent/memories/projects/quokka/survey',
-  type: 'reference',
-  description: 'How to run the quokka survey',
-};
+const HEAD = 'namespace: agent/memories';
+const TERSE = '- /memories/terse-prs (feedback): Alice wants short pull request descriptions';
+const QUOKKA = '- /memories/projects/quokka (project): Where the quokka survey stands';
+const SURVEY = '- /memories/projects/quokka/survey (reference): How to run the quokka survey';
 // Adopted by hand under a name no path can spell: listed by page name alone
-const FIELD_NOTES = {
-  page: 'agent/memories/field notes',
-  type: 'user',
-  description: 'A page adopted by hand, with a blank in its name',
-};
+const FIELD_NOTES = '- [[agent/memories/field notes]] (user): A page adopted by hand, with a blank in its name';
 
 const TERSE_LINES = [
   '1\tagent-memory:: true',
@@ -50,6 +31,12 @@ const TERSE_LINES = [
   '5\t  - Why: a long summary stalls a scan.',
   '6\t- Link up with [[schedule cases]] on big work.',
 ];
+
+/** A result: its sections, a blank line apart, with a final newline (ADR-0049). */
+const markdown = (...sections: string[][]): string => `${sections.map(section => section.join('\n')).join('\n\n')}\n`;
+
+const terse = (lines: string[]): string =>
+  markdown(['# /memories/terse-prs', 'page: agent/memories/terse-prs'], ['6 lines, 0 memories under it'], lines);
 
 describe('logseq_memory_view - Integration', () => {
   let on: Client;
@@ -77,8 +64,7 @@ describe('logseq_memory_view - Integration', () => {
       isError?: boolean;
     };
     expect(result.content).toHaveLength(1);
-    const text = result.content[0].text;
-    return { isError: result.isError === true, text, value: result.isError ? null : JSON.parse(text) };
+    return { isError: result.isError === true, text: result.content[0].text };
   }
 
   it('writes nothing: the graph and its files are the same after every view, refusals included', async () => {
@@ -103,26 +89,13 @@ describe('logseq_memory_view - Integration', () => {
     const result = await view({ path: '/memories' });
 
     // `agent/memories/scratch` has no marker and is left out
-    expect(result.value).toEqual({
-      path: '/memories',
-      memories: [FIELD_NOTES, QUOKKA, SURVEY, TERSE],
-      hasMore: false,
-      warnings: [],
-      totals: { memories: 4 },
-    });
+    expect(result.text).toBe(markdown(['# /memories', HEAD], ['4 memories'], [FIELD_NOTES, QUOKKA, SURVEY, TERSE]));
   });
 
   it("returns a memory's page as numbered lines", async () => {
     const result = await view({ path: '/memories/terse-prs' });
 
-    expect(result.value).toEqual({
-      path: '/memories/terse-prs',
-      page: 'agent/memories/terse-prs',
-      text: TERSE_LINES.join('\n'),
-      hasMore: false,
-      warnings: [],
-      totals: { lines: 6, memories: 0 },
-    });
+    expect(result.text).toBe(terse(TERSE_LINES));
   });
 
   it('refuses a path spelled in capitals, which is not a memory path (ADR-0046)', async () => {
@@ -135,48 +108,39 @@ describe('logseq_memory_view - Integration', () => {
   it('returns a nested memory and then the memories under it', async () => {
     const result = await view({ path: '/memories/projects/quokka' });
 
-    expect(result.value).toEqual({
-      path: '/memories/projects/quokka',
-      page: 'agent/memories/projects/quokka',
-      text: [
-        '1\tagent-memory:: true',
-        '2\tmemory-type:: project',
-        '3\tdescription:: Where the quokka survey stands',
-        '4\t- Quokka tally is paid for. Plan sits on [[schedule cases]].',
-        '5\t- Run a quokka count monthly.',
-      ].join('\n'),
-      memories: [SURVEY],
-      hasMore: false,
-      warnings: [],
-      totals: { lines: 5, memories: 1 },
-    });
+    expect(result.text).toBe(
+      markdown(
+        ['# /memories/projects/quokka', HEAD, 'page: agent/memories/projects/quokka'],
+        ['5 lines, 1 memory under it'],
+        [
+          '1\tagent-memory:: true',
+          '2\tmemory-type:: project',
+          '3\tdescription:: Where the quokka survey stands',
+          '4\t- Quokka tally is paid for. Plan sits on [[schedule cases]].',
+          '5\t- Run a quokka count monthly.',
+        ],
+        [SURVEY],
+      ),
+    );
   });
 
   it('lists the memories under a path that only has memories under it', async () => {
     // `agent/memories/projects` is the stub LogSeq makes for the namespace
     const result = await view({ path: '/memories/projects' });
 
-    expect(result.value).toEqual({
-      path: '/memories/projects',
-      memories: [QUOKKA, SURVEY],
-      hasMore: false,
-      warnings: [],
-      totals: { memories: 2 },
-    });
+    expect(result.text).toBe(markdown(['# /memories/projects', HEAD], ['2 memories'], [QUOKKA, SURVEY]));
   });
 
   it('returns the lines view_range picks, with their own numbers', async () => {
     const result = await view({ path: '/memories/terse-prs', view_range: [4, 5] });
 
-    expect(result.value.text).toBe(TERSE_LINES.slice(3, 5).join('\n'));
-    expect(result.value.totals).toEqual({ lines: 6, memories: 0 });
-    expect(result.value.hasMore).toBe(false);
+    expect(result.text).toBe(terse(TERSE_LINES.slice(3, 5)));
   });
 
   it('reads a view_range to the end with -1', async () => {
     const result = await view({ path: '/memories/terse-prs', view_range: [5, -1] });
 
-    expect(result.value.text).toBe(TERSE_LINES.slice(4).join('\n'));
+    expect(result.text).toBe(terse(TERSE_LINES.slice(4)));
   });
 
   it('refuses a view_range that starts past the last line', async () => {

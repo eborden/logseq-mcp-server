@@ -39,8 +39,8 @@ describe('logseq_memory_insert - Integration', () => {
   const contents = async (page: string) => (await contentsOf(client, page)).map(content => content.trimEnd());
   const viewLines = async (path = 'terse-prs'): Promise<string[]> => {
     const result = (await server.callTool({ name: 'logseq_memory_view', arguments: { path: `/memories/${path}` } })) as { content: Array<{ text: string }> };
-    const { text } = JSON.parse(result.content[0].text) as { text: string };
-    return text.split('\n').map((line, at) => {
+    // the numbered lines of the Markdown result (ADR-0049): the lines that start with a number and a tab
+    return result.content[0].text.split('\n').filter(line => /^\d+\t/.test(line)).map((line, at) => {
       expect(line.startsWith(`${at + 1}\t`), line).toBe(true);
       return line.slice(line.indexOf('\t') + 1);
     });
