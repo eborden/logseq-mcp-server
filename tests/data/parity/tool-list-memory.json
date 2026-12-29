@@ -157,5 +157,30 @@
         }
       }
     }
+  },
+  {
+    "name": "logseq_memory_delete",
+    "title": "Delete a memory",
+    "annotations": {
+      "title": "Delete a memory",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "description": "Delete one memory's page. Links and block references to it are left dangling. Refuses /memories, a path with pages under it, a favorite page and a page that is not a memory. A missing path is an error, so a repeat deletes nothing more. Can't find: the memory's path; use logseq_memory_view.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "path"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The memory's path, such as /memories/terse-prs",
+          "type": "string"
+        }
+      }
+    }
   }
 ]

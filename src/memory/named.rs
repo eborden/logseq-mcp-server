@@ -1,6 +1,6 @@
-//! The pages that property lines name (ADR-0046 point 7): LogSeq makes a missing one without a uuid when a first
-//! block is updated, so a command that updates one asks first whether they all exist. It errs towards naming more,
-//! since a name too many only refuses.
+//! The pages a memory write asks the graph about. The pages that property lines name (ADR-0046 point 7): LogSeq makes a
+//! missing one without a uuid when a first block is updated, so a command that updates one asks first whether they all
+//! exist. It errs towards naming more, since a name too many only refuses. And the pages the user marked as favorites.
 
 use std::collections::BTreeMap;
 
@@ -18,14 +18,31 @@ const GRAPH_CONFIGS: &str = "logseq.App.getCurrentGraphConfigs";
 /// The config key, as `getCurrentGraphConfigs` spells it, whose properties' values are lists of page names.
 const SEPARATED_BY_COMMAS: &str = "property/separated-by-commas";
 
-/// The keys whose values LogSeq splits at commas into page names, as the graph's config lists them.
-pub(super) async fn comma_keys(client: &LogseqClient) -> Result<Vec<String>, ToolError> {
+/// The config key of the pages the user marked as favorites.
+const FAVORITES: &str = "favorites";
+
+/// The graph's config, as LogSeq answers it: never `null`.
+async fn graph_configs(client: &LogseqClient) -> Result<Value, ToolError> {
     let answer = client.call_api(GRAPH_CONFIGS, &[]).await?;
     let configs = parse::<Option<BTreeMap<String, IgnoredAny>>>(GRAPH_CONFIGS, &answer)?;
     if configs.is_none() {
         return Err(ToolError::Failed(format!("LogSeq returned no answer when asked for the graph's config. {RETRY_ADVICE}")));
     }
-    match answer.get(SEPARATED_BY_COMMAS) {
+    Ok(answer)
+}
+
+/// The names of the pages in the graph's favorites. A delete of one also takes it out of that list, in
+/// `logseq/config.edn` (`docs/logseq-behaviour.md`, "deletePage").
+pub(super) async fn favorites(client: &LogseqClient) -> Result<Vec<PageName>, ToolError> {
+    match graph_configs(client).await?.get(FAVORITES) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(names) => Ok(parse::<Vec<String>>(GRAPH_CONFIGS, names)?.iter().map(|name| PageName::new(name.trim())).collect()),
+    }
+}
+
+/// The keys whose values LogSeq splits at commas into page names, as the graph's config lists them.
+pub(super) async fn comma_keys(client: &LogseqClient) -> Result<Vec<String>, ToolError> {
+    match graph_configs(client).await?.get(SEPARATED_BY_COMMAS) {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(keys) => Ok(parse::<Vec<String>>(GRAPH_CONFIGS, keys)?.into_iter().map(|key| key.trim_start_matches(':').to_owned()).collect()),
     }
