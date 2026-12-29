@@ -12,22 +12,25 @@ pub(super) fn refused(target: &Target, why: &str) -> ToolError {
     ToolError::Failed(format!("{} (page {}) is not written: {why}. Nothing was changed.", target.path(), target.page()))
 }
 
-/// The memory a command that changes one reads first, or why its page is not changed: 2 calls.
+/// The memory a command that edits one reads first, or why its page is not changed: 2 calls.
 pub(super) async fn existing_memory(client: &LogseqClient, target: &Target) -> Result<MemoryPage, ToolError> {
+    memory_or_why(client, target).await?.map_err(|why| refused(target, why))
+}
+
+/// The memory at the target, read now, or why its page is not one a write may change: 2 calls, 1 when no page is there.
+pub(super) async fn memory_or_why(client: &LogseqClient, target: &Target) -> Result<Result<MemoryPage, &'static str>, ToolError> {
     let found = write::read(client, target).await?;
     if found.aliased {
-        return Err(refused(target, "the page is in an alias group, so a write by its name could reach another page"));
+        return Ok(Err("the page is in an alias group, so a write by its name could reach another page"));
     }
     if found.org {
-        return Err(refused(target, "the page is an Org page, and only Markdown pages are written"));
+        return Ok(Err("the page is an Org page, and only Markdown pages are written"));
     }
-    match found.state {
+    Ok(match found.state {
         State::Memory(page) => Ok(page),
-        State::Absent(_) | State::Empty(_) => {
-            Err(refused(target, "there is no memory at this path; list the memories with logseq_memory_view"))
-        }
-        State::NotMemory => Err(refused(target, "the page is not a memory (it has no agent-memory:: true property)")),
-    }
+        State::Absent(_) | State::Empty(_) => Err("there is no memory at this path; list the memories with logseq_memory_view"),
+        State::NotMemory => Err("the page is not a memory (it has no agent-memory:: true property)"),
+    })
 }
 
 /// Refuse the write when a file it could replace holds something else (see [`FreeFile`]). `memory` is whether the
