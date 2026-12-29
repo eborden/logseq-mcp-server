@@ -196,6 +196,29 @@ describe('logseq_memory_insert - Integration', () => {
     }
   });
 
+  it('adds nothing next to a numbered list item, where LogSeq would number the new blocks, and adds elsewhere', async () => {
+    const text = '- steps\n  - first step\n  - second step\n- after';
+    expect((await callTool(server, 'logseq_memory_create', { path: '/memories/numbered', file_text: text })).value.changed).toBe(true);
+    const page = `${NS}/numbered`;
+    for (const content of ['first step', 'second step']) {
+      const block = blocksOf(await graph(), page).find(each => each.content === content)!;
+      await writer.call('logseq.Editor.upsertBlockProperty', [block.uuid, 'logseq.order-list-type', 'number']);
+    }
+    await settled();
+    // after a numbered sibling, before a numbered first child, and at the end of the list
+    for (const line of [(await lineOf('  - first step', 'numbered')) + 1, await lineOf('- steps', 'numbered'), (await lineOf('- after', 'numbered')) - 1]) {
+      await refused(line, '- new step', 'item of a numbered list', 'numbered');
+    }
+    // the next sibling of this place is not numbered, and the parent of the list gives no numbering
+    const lines = await viewLines('numbered');
+    const { first } = await run(lines.length, '- new step', 'numbered');
+    expect(first.value.changed).toBe(true);
+    const before = lines.indexOf('- steps');
+    expect((await run(before, '- before the steps', 'numbered')).first.value.changed).toBe(true);
+    expect((await viewLines('numbered')).filter(line => line.endsWith('new step') || line.endsWith('before the steps'))).toHaveLength(2);
+    expect((await contents(page)).filter(content => content.includes('logseq.order-list-type'))).toHaveLength(2);
+  });
+
   it('adds nothing to a memory with a block that could take the new ones into itself', async () => {
     const created = await callTool(server, 'logseq_memory_create', { path: '/memories/open-fence', file_text: '- A first note' });
     expect(created.value.changed).toBe(true);

@@ -6,7 +6,9 @@
 //! `view` shows them right after the line.
 //!
 //! No insert is idempotent, so a repeat is found by reading: when the same blocks, nested the same way, already sit at
-//! that place, nothing is written. They are added only to a page whose every block is in the form an edit is made in
+//! that place, nothing is written. LogSeq copies the numbered-list property of the block next to the place (the block
+//! before it, or the first child it goes before) onto every block it inserts, which no repeat would then find, so such a
+//! place is refused. They are added only to a page whose every block is in the form an edit is made in
 //! (see `edit.rs`), since markup outside it can take the lines that follow into its own block.
 //!
 //! Calls are bounded whatever the text and the graph hold: 2 when nothing is written, 6 for an insert.
@@ -16,7 +18,7 @@ use std::fmt;
 use crate::client::LogseqClient;
 use crate::errors::ToolError;
 use crate::memory::create::{holds_blocks, not_a_memory_path};
-use crate::memory::edit::{Text, held_form};
+use crate::memory::edit::{Text, held_form, is_numbered};
 use crate::memory::file_text::{Block, Reason, Refusal};
 use crate::memory::lines::block_lines;
 use crate::memory::outcome::{existing_memory, refused, require_free_file, sent, unseen, written};
@@ -25,6 +27,10 @@ use crate::memory::{MemoryPath, Namespace};
 
 /// What a caller may do after an unknown outcome
 const REPEAT: &str = "Repeating the call does not add the blocks twice.";
+
+const NUMBERED: &str = "the block next to that place is an item of a numbered list (logseq.order-list-type), and LogSeq \
+    would number the new blocks too, so a retry could not tell them from other blocks. Add them in LogSeq, or give an \
+    insert_line whose place is not next to a numbered item";
 
 /// Add `blocks` to the memory `path` names after line `line` of its text, counted from 1. `true` when this call changed
 /// the graph, `false` when the blocks were already there.
@@ -42,6 +48,9 @@ pub async fn insert(
     let spot = spot(&page, line).map_err(|why| refused(&target, &why.to_string()))?;
     if spot.holds(blocks) {
         return Ok(false);
+    }
+    if is_numbered(spot.copies_from) {
+        return Err(refused(&target, NUMBERED));
     }
     require_form(&target, &page)?;
     let free = require_free_file(client, &target, true).await?;
@@ -63,6 +72,9 @@ struct Spot<'a> {
     place: Place<'a>,
     /// The blocks that already follow the place, under the same parent
     there: &'a [Stored],
+    /// The text of the block whose list numbering LogSeq copies: the one inserted after, or the first child inserted
+    /// before. No other neighbour's is (probed)
+    copies_from: &'a str,
 }
 
 impl Spot<'_> {
@@ -107,7 +119,7 @@ fn spot(page: &MemoryPage, line: usize) -> Result<Spot<'_>, NoPlace> {
         return Err(NoPlace::BeforeBody(end));
     }
     if line == end {
-        return Ok(Spot { place: Place::After(first), there: page.body() });
+        return Ok(Spot { place: Place::After(first), there: page.body(), copies_from: properties });
     }
     find(page.body(), line, &mut end).unwrap_or(Err(NoPlace::PastEnd(end)))
 }
@@ -121,10 +133,9 @@ fn find<'a>(siblings: &'a [Stored], line: usize, end: &mut usize) -> Option<Resu
             return Some(Err(NoPlace::MidBlock(*end)));
         }
         if line == *end {
-            return Some(Ok(if stored.children.is_empty() {
-                Spot { place: Place::After(stored.block()), there: &siblings[at + 1..] }
-            } else {
-                Spot { place: Place::Under(stored.block()), there: &stored.children }
+            return Some(Ok(match stored.children.first() {
+                None => Spot { place: Place::After(stored.block()), there: &siblings[at + 1..], copies_from: &stored.content },
+                Some(child) => Spot { place: Place::Under(stored.block()), there: &stored.children, copies_from: &child.content },
             }));
         }
         if let Some(found) = find(&stored.children, line, end) {

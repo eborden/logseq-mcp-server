@@ -168,6 +168,24 @@ pub fn insert_under(blocks: &mut [Block], target: &str, new: &mut Vec<Block>) ->
     true
 }
 
+/// The line LogSeq copies onto every block it inserts next to an item of a numbered list.
+pub const NUMBERED: &str = "logseq.order-list-type:: number";
+
+/// Whether the block `insertBatchBlock` copies numbering from is numbered: the target for siblings, its first child
+/// otherwise.
+pub fn copies_numbering(blocks: &mut [Block], target: &str, sibling: bool) -> bool {
+    let Some(block) = find(blocks, target) else { return false };
+    let from = if sibling { Some(&*block) } else { block.children.first() };
+    from.is_some_and(|block| block.content.lines().any(|line| line == NUMBERED))
+}
+
+fn number(blocks: &mut [Block]) {
+    for block in blocks {
+        block.content = format!("{}\n{NUMBERED}", block.content);
+        number(&mut block.children);
+    }
+}
+
 pub fn batch(graph: &mut Graph, sent: &Value) -> Vec<Block> {
     sent.as_array()
         .unwrap()
@@ -297,6 +315,9 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
             let target = text(0);
             if !noop {
                 let mut new = batch(graph, &args[1]);
+                if graph.pages.iter_mut().any(|page| copies_numbering(&mut page.blocks, &target, sibling)) {
+                    number(&mut new);
+                }
                 let put = if sibling { insert_after } else { |blocks: &mut Vec<Block>, target: &str, new: &mut Vec<Block>| insert_under(blocks, target, new) };
                 assert!(graph.pages.iter_mut().any(|page| put(&mut page.blocks, &target, &mut new)), "no block {target}");
             }

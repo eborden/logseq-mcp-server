@@ -181,6 +181,84 @@ async fn a_page_that_holds_macros_references_and_id_lines_is_added_to() {
     assert_eq!(insert(&logseq, 8, "- more").await.unwrap(), DONE);
 }
 
+/// Give the block whose text starts with `start` the line of a numbered list item.
+fn make_numbered(graph: &mut Graph, start: &str) {
+    fn visit(blocks: &mut [Block], start: &str) {
+        for block in blocks {
+            if block.content.starts_with(start) {
+                block.content = format!("{}\n{NUMBERED}", block.content);
+            }
+            visit(&mut block.children, start);
+        }
+    }
+    visit(&mut graph.pages.iter_mut().find(|page| page.name == NAME).unwrap().blocks, start);
+}
+
+/// LogSeq numbers what it inserts next to a numbered item, so no repeat would find it: the place is refused.
+#[tokio::test]
+async fn a_place_next_to_a_numbered_item_is_refused_and_a_repeat_too() {
+    for (numbered, line) in [
+        // after the item, with its numbering line now one of its lines
+        ("Ask Bob", 8),
+        // under `Keep`, before its numbered first child
+        ("Why", 4),
+        // after a nested item
+        ("Why", 7),
+        // the property block as the block inserted after
+        ("agent-memory", 4),
+    ] {
+        let (graph, _) = memory().await;
+        make_numbered(&mut graph.lock().unwrap(), numbered);
+        refused(&graph, line, "- new", "item of a numbered list").await;
+        refused(&graph, line, "- new", "item of a numbered list").await;
+    }
+}
+
+/// Only the block before the place, or the first child, gives its numbering: a numbered parent or next sibling does not.
+#[tokio::test]
+async fn a_numbered_item_elsewhere_is_no_bar() {
+    for (numbered, line) in [("Keep", 5), ("Keep", 3), ("Ask Bob", 6)] {
+        let (graph, logseq) = memory().await;
+        make_numbered(&mut graph.lock().unwrap(), numbered);
+        assert_eq!(insert(&logseq, line, "- new").await.unwrap(), DONE, "{numbered} {line}");
+        assert_eq!(insert(&logseq, line, "- new").await.unwrap(), SAME, "{numbered} {line}");
+    }
+}
+
+/// What is already there is found before the place is judged, numbered since or not.
+#[tokio::test]
+async fn blocks_already_there_beside_an_item_numbered_since_are_not_added_again() {
+    let (graph, logseq) = memory().await;
+    assert_eq!(insert(&logseq, 7, "- new").await.unwrap(), DONE);
+    make_numbered(&mut graph.lock().unwrap(), "Ask Bob");
+    assert_eq!(insert(&logseq, 8, "- new").await.unwrap(), SAME);
+}
+
+/// The block is numbered between the read and the write: the outcome is unknown, and the repeat adds nothing.
+#[tokio::test]
+async fn an_item_numbered_while_the_call_runs_is_not_added_twice() {
+    for (numbered, line) in [("Ask Bob", 7), ("Why", 4)] {
+        let (graph, _) = memory().await;
+        let changing = std::sync::Arc::clone(&graph);
+        let logseq = common::mock_logseq_replying(move |request| {
+            let mut graph = changing.lock().unwrap();
+            if request["method"] == INSERT {
+                make_numbered(&mut graph, numbered);
+            }
+            answer(&mut graph, request)
+        })
+        .await;
+        let message = insert(&logseq, line, "- new").await.unwrap_err().to_string();
+        assert!(message.starts_with("Unknown outcome: "), "{message}");
+        let blocks = outline(&graph).len();
+        // the numbered item is a line longer only when it is before the place
+        let message = insert(&logseq, if numbered == "Ask Bob" { 8 } else { line }, "- new").await.unwrap_err().to_string();
+        assert!(message.contains("item of a numbered list"), "{message}");
+        assert_eq!(writes_of(&logseq), [INSERT], "{numbered}");
+        assert_eq!(outline(&graph).len(), blocks);
+    }
+}
+
 #[tokio::test]
 async fn only_a_memory_is_added_to() {
     let absent = graph();

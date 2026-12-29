@@ -92,6 +92,7 @@ What the write methods of the HTTP API do, on the fixture, with the Logseq-OG 1.
 ### insertBatchBlock
 
 - [ ] Nesting and order are kept, and it answers `null`, so read the page back for the uuids (probe). The same call again adds a second copy.
+- [ ] A numbered list is copied (hand check, #921). When the target of `sibling: true`, or the first child of the target of `sibling: false`, has `logseq.order-list-type`, **every** inserted block, nested ones included, gets a `logseq.order-list-type:: number` line. A numbered parent or next sibling gives nothing. No other property tried (`heading`, `collapsed`, `id`, colours, `public`, `template`, a custom key) was copied, no existing block changed, a blank target was not replaced, and `:feature/enable-block-timestamps?` added no line. `tests/integration/memory-insert.test.ts` holds the numbered case.
 - [ ] Position (probe): `sibling: true` puts the blocks after the target and its children, with `before: true` before it; `sibling: false` makes them the target's **first** children. With no `sibling` at all it depends on the target: first children if it has any, else after it. So always pass `sibling`.
 - [ ] The target is a block uuid, or the uuid of a page made by `createPage`. On a page only a `[[link]]` made, the block is stored with a literal `* ` in front (probe). The empty block `createPage` adds by default stays when blocks go after it.
 - [ ] A uuid no block has answers `null` and writes nothing; a string that is no uuid is an error (probe).
