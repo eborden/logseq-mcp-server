@@ -264,7 +264,7 @@ describe('the write probes', () => {
 
   const writes = Object.keys(GATED_METHODS).map(method => method.replaceAll('.', '\\.'));
   const named = new RegExp(`['"\`](${writes.join('|')})['"\`]`);
-  const writeSuites = ['tests/integration/memory-create.test.ts', 'tests/integration/memory-str-replace.test.ts'];
+  const writeSuites = ['tests/integration/memory-create.test.ts', 'tests/integration/memory-str-replace.test.ts', 'tests/integration/memory-insert.test.ts'];
 
   it('are the only code in the repo’s tooling that names a LogSeq write method, the gated write suites aside', () => {
     const theProbe = ['scripts/lib/probe-write.ts', 'scripts/lib/write-target.ts'];

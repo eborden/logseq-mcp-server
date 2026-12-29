@@ -18,7 +18,7 @@ if (!process.env[CONFIG_PATH_ENV]?.trim() && existsSync(instanceConfig)) {
 
 // The suites that write to the graph, through the memory tools. Other suites count the graph's pages, and each of these
 // compares the whole graph around a command, so they run after all the others and one at a time.
-const WRITE_SUITES = ['tests/integration/memory-create.test.ts', 'tests/integration/memory-str-replace.test.ts'];
+const WRITE_SUITES = ['tests/integration/memory-create.test.ts', 'tests/integration/memory-str-replace.test.ts', 'tests/integration/memory-insert.test.ts'];
 // Never a copy under the instance's scratch folder (profile, graph copy)
 const excluded = [...configDefaults.exclude, '**/.logseq-instance/**'];
 
