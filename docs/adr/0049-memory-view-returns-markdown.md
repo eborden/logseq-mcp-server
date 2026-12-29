@@ -92,5 +92,6 @@ Date: 2026-12-29
 
 ## Mechanical enforcement
 
-- none-yet: #959 (records the Markdown results of `view`, a page, a list, a cut and a warned one, with a memory that imitates the footer, in `tests/data/parity/memory-view.json`)
+- test: `tests/parity.rs` (compares byte for byte the recorded Markdown results of `view` in `tests/data/parity/memory-view.json`: a page, a list, a cut and a warned one, with a memory that imitates the footer)
+- test: `tests/memory_view_calls.rs` (graph text that imitates a numbered line, an entry, a warning or the footer, with every line-break character, stays on its own line, and the line numbers are those `insert` counts)
 - reviewer: text from the graph in a `view` result sits only on a numbered line, a `- ` entry line or the `page:` line, and stays one line
