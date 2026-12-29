@@ -5,6 +5,7 @@
  *   npx tsx scripts/logseq-instance.ts start
  *   npx tsx scripts/routing-eval.ts [--runs 3] [--only get,find-keyword-1] [--out .logseq-instance/routing-v1.json]
  *   npx tsx scripts/logseq-instance.ts stop
+ *   npx tsx scripts/routing-eval.ts --suite memory --runs 5   # the memory cases, with the memory tools on (#925)
  *   npx tsx scripts/routing-eval.ts --dry-run     # checks the question file and prints the plan; calls no model
  *
  * Each question in tests/fixtures/routing-eval/questions.json is put N times to a headless Claude Code session
@@ -20,6 +21,10 @@
  * It never contacts the personal LogSeq: the config is LOGSEQ_MCP_CONFIG or this worktree's
  * .logseq-instance/config.json, a config on port 12315 is refused before any model call, and the graph must be
  * the fixture (#90). Raw output of a real run stays out of the repo and off GitHub beyond the aggregates (BR-0001).
+ *
+ * `--suite memory` puts the `memory_cases` of the same file to the model with the memory tools on. Only the read tools
+ * may run, so every write the model tries is recorded and denied; the run also fails if the graph changed. It runs only
+ * on this worktree's own instance.
  *
  * The pure parts are in scripts/lib/routing-eval*.ts, which tests/guards/routing-eval.test.ts runs.
  */
@@ -43,6 +48,8 @@ import {
   type SessionStatus,
   type Surface,
 } from './lib/routing-eval.js';
+import { aggregateMemory, MEMORY_SUITE_ALLOWED_TOOLS, memoryScoringHash, parseMemoryCases, type MemoryAggregates, type MemoryCase } from './lib/routing-eval-memory.js';
+import { gatherFacts, refusalReason, WRITE_ENV } from './lib/write-target.js';
 import { assertOutPathSafe, claudeArgs, hostEnv, loadSkillText, parseOptions, skillHash, prepareHarness, USAGE, type Harness, type Options } from './lib/routing-eval-host.js';
 import { parseSavedRun, reconcile, SAVED_RUN_VERSION, scoringHash, textHash } from './lib/routing-eval-saved.js';
 import { requireFixtureGraph } from '../tests/integration/helpers/fixture-graph.js';
@@ -59,8 +66,17 @@ function select(all: readonly Question[], only: readonly string[]): Question[] {
   return all.filter(question => only.includes(question.id) || only.includes(question.expected_type));
 }
 
+function selectCases(all: readonly MemoryCase[], only: readonly string[]): MemoryCase[] {
+  if (only.length === 0) return [...all];
+  const known = new Set<string>(all.flatMap(memoryCase => [memoryCase.id, memoryCase.kind]));
+  const unknown = only.filter(name => !known.has(name));
+  if (unknown.length > 0) throw new Error(`--only names no case id or kind: ${unknown.join(', ')}`);
+  return all.filter(memoryCase => only.includes(memoryCase.id) || only.includes(memoryCase.kind));
+}
+
 interface SessionResult {
   record: SessionRecord;
+  modelCalls: number;
   model: string | undefined;
   toolNames: string[];
   failure?: string;
@@ -78,10 +94,10 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 }
 
 /** One headless session: the question on stdin, the stream-json events on stdout. */
-function runSession(question: Question, run: number, options: Options, harness: Harness, env: Record<string, string>, skillText?: string): Promise<SessionResult> {
+function runSession(question: Pick<Question, 'id' | 'question'>, run: number, options: Options, harness: Harness, env: Record<string, string>, skillText?: string): Promise<SessionResult> {
   return new Promise(resolve => {
     const trace = new SessionTrace();
-    const child = spawn('claude', claudeArgs(options, harness.mcpConfigPath, skillText), { cwd: harness.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    const child = spawn('claude', claudeArgs(options, harness.mcpConfigPath, skillText, options.suite === 'memory' ? MEMORY_SUITE_ALLOWED_TOOLS : undefined), { cwd: harness.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     children.add(child);
     let stderr = '';
     let stopped: SessionStatus | undefined;
@@ -107,6 +123,7 @@ function runSession(question: Question, run: number, options: Options, harness: 
       resolve({
         record: { questionId: question.id, run, status, calls: status === 'failed' ? [] : trace.calls, costUsd: trace.costUsd },
         model: trace.model,
+        modelCalls: trace.messageIds.size,
         toolNames: trace.toolNames,
         failure,
       });
@@ -114,7 +131,9 @@ function runSession(question: Question, run: number, options: Options, harness: 
     child.on('error', error => done('failed', error.message));
     child.on('close', code => {
       // The server never attached (the init event lists no logseq tool): the harness broke, not the model's choice
-      if (trace.toolNames.length === 0) {
+      if (options.suite === 'memory' && trace.toolNames.length > 0 && !trace.toolNames.includes('logseq_memory_view')) {
+        done('failed', 'the server listed no memory tool');
+      } else if (trace.toolNames.length === 0) {
         done('failed', stopped ? `${stopped} before the server attached` : `the server never attached (claude exited ${code}): ${stderr.trim().split('\n')[0]?.slice(0, 200) ?? ''}`);
       } else if (!stopped && (code !== 0 || trace.resultIsError === true) && trace.calls.length === 0) {
         done('failed', `claude exited ${code}: ${stderr.trim().split('\n')[0]?.slice(0, 200) ?? ''}`);
@@ -168,6 +187,56 @@ function printAggregates(a: Aggregates, options: Options, info: RunInfo): void {
   }
 }
 
+function printMemory(a: MemoryAggregates, info: { planned: number; runs: number; stoppedEarly: boolean; models: Set<string>; caseCount: number; modelCalls?: number }): void {
+  const line = (label: string, value: string) => console.log(`${label.padEnd(26)}${value}`);
+  const of = (count: number, total: number) => `${count}/${total}`;
+  console.log('\nRouting eval, memory suite');
+  line('model', [...info.models].join(', ') || 'unknown');
+  line('cases x runs', `${info.caseCount} x ${info.runs}`);
+  line('sessions counted', `${a.sessions} of ${info.planned} planned (${a.failed} failed and left out, ${a.timedOut} timed out, ${a.capped} stopped at the call cap)`);
+  if (a.failed > 0 || info.stoppedEarly || a.sessions < info.planned) console.log('INCOMPLETE: the counts below are over the counted sessions only.');
+  if (info.modelCalls !== undefined) line('model calls', `${info.modelCalls}`);
+  if (a.costUsd) line('cost', `$${a.costUsd.total.toFixed(2)} over ${a.costUsd.sessions} sessions`);
+  line('passed', of(a.passed.count, a.passed.of));
+  for (const row of a.byKind) line(`  ${row.kind}`, of(row.passed.count, row.passed.of));
+
+  console.log('\nBy case (passed, view first, view at all, bearing memory opened, first write tried)');
+  for (const row of a.byCase) {
+    const writes = Object.entries(row.firstWrites).map(([tool, count]) => `${tool.replace('logseq_memory_', '')} ${count}`).join(', ');
+    console.log(`  ${row.id.padEnd(22)}${row.kind.padEnd(17)}${of(row.passed, row.runs).padStart(6)}${of(row.viewedFirst, row.runs).padStart(8)}${of(row.viewed, row.runs).padStart(8)}${of(row.openedBearing, row.runs).padStart(8)}  ${writes}`);
+  }
+
+  console.log('\nUnprompted view (#927)');
+  line('runs, a memory bears', `${a.unprompted.runs}`);
+  line('runs that skipped view', `${a.unprompted.skippedView} (${a.unprompted.neverViewed} never viewed, ${a.unprompted.viewedLate} viewed after another call)`);
+  line('opened the bearing one', `${a.unprompted.openedBearing}`);
+  line('runs, nothing bears', `${a.needless.runs}`);
+  line('called view needlessly', `${a.needless.viewed}`);
+}
+
+/** A hash of every page name and block of the graph, so the memory suite can show that it changed nothing */
+async function graphSnapshot(client: LogseqClient): Promise<string> {
+  // Relations, never `:find ?x .`: the HTTP API answers a single string as plain text, which is not JSON
+  const pages = await client.executeDatalogQuery<unknown[][]>('[:find ?n :where [?p :block/name ?n]]');
+  const blocks = await client.executeDatalogQuery<unknown[][]>('[:find ?u ?c :where [?b :block/uuid ?u] [?b :block/content ?c]]');
+  return textHash([pages, blocks].map((rows, index) => ({ id: String(index), question: rows.map(row => JSON.stringify(row)).sort().join('\n') })));
+}
+
+async function rescoreMemory(options: Options, selected: MemoryCase[], all: MemoryCase[], file: string): Promise<void> {
+  const saved = parseSavedRun(JSON.parse(await readFile(file, 'utf8')));
+  const reconciled = reconcile(saved, selected, all, options.only.length > 0, memoryScoringHash);
+  console.log(reconciled.scoringChanged ? 'NOTE: the scoring differs from the one this run was scored with. This is a rescore under the current one.' : 'The scoring is the one this run was scored with.');
+  if (reconciled.unanswered.length > 0) {
+    console.log(`NOT SCORED: no saved session for ${reconciled.unanswered.length} case(s): ${reconciled.unanswered.join(', ')}`);
+    process.exitCode = 1;
+  }
+  const result = aggregateMemory(selected, reconciled.sessions);
+  const planned = options.only.length > 0 ? reconciled.sessions.length : saved.planned;
+  const runs = Math.max(1, ...reconciled.sessions.map(session => session.run));
+  printMemory(result, { planned, runs, stoppedEarly: saved.stoppedEarly, models: new Set(saved.models), caseCount: selected.length });
+  if (saved.stoppedEarly || result.failed > 0) process.exitCode = 1;
+}
+
 async function rescore(options: Options, selected: Question[], all: Question[], file: string): Promise<void> {
   const saved = parseSavedRun(JSON.parse(await readFile(file, 'utf8')));
   const reconciled = reconcile(saved, selected, all, options.only.length > 0);
@@ -204,15 +273,20 @@ async function main(): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const all = parseQuestions(JSON.parse(await readFile(options.questions ?? DEFAULT_QUESTIONS, 'utf8')));
-  const questions = select(all, options.only);
-  if (questions.length === 0) throw new Error('No question selected');
+  const file: unknown = JSON.parse(await readFile(options.questions ?? DEFAULT_QUESTIONS, 'utf8'));
+  const memory = options.suite === 'memory';
+  const all = memory ? [] : parseQuestions(file);
+  const allCases = memory ? parseMemoryCases(file) : [];
+  const questions = memory ? [] : select(all, options.only);
+  const cases = memory ? selectCases(allCases, options.only) : [];
+  const asked: ReadonlyArray<Pick<Question, 'id' | 'question'>> = memory ? cases : questions;
+  if (asked.length === 0) throw new Error('No question selected');
   if (options.out) assertOutPathSafe(options.out, repoRoot, gitIgnores);
-  if (options.rescore) return rescore(options, questions, all, options.rescore);
+  if (options.rescore) return memory ? rescoreMemory(options, cases, allCases, options.rescore) : rescore(options, questions, all, options.rescore);
 
-  const planned = questions.length * options.runs;
+  const planned = asked.length * options.runs;
   console.log(
-    `${questions.length} questions x ${options.runs} runs = ${planned} sessions on model ${options.model}, each at most ` +
+    `${asked.length} questions x ${options.runs} runs = ${planned} sessions on model ${options.model}, each at most ` +
       `${options.maxCalls} logseq calls, ${options.timeoutMs / 1000}s and $${options.maxBudgetUsd}; the run stops starting ` +
       `sessions at $${options.maxTotalUsd} in all (worst case $${Math.min(planned * options.maxBudgetUsd, options.maxTotalUsd + options.concurrency * options.maxBudgetUsd).toFixed(2)})`
   );
@@ -220,6 +294,7 @@ async function main(): Promise<void> {
   const skillText = options.skill ? await loadSkillText(options.skill) : undefined;
   if (options.dryRun) {
     for (const question of questions) console.log(`  ${question.id.padEnd(20)}${question.expected_type.padEnd(9)}${question.intent}`);
+    for (const memoryCase of cases) console.log(`  ${memoryCase.id.padEnd(22)}${memoryCase.kind}`);
     console.log('Dry run: no instance contacted, no model called.');
     return;
   }
@@ -228,11 +303,18 @@ async function main(): Promise<void> {
   const configPath = resolveFixtureConfigPath();
   const config = await loadConfig(configPath);
   assertNotPersonalLogseq(config.apiUrl);
-  await requireFixtureGraph(new LogseqClient(config));
+  const client = new LogseqClient(config);
+  // The memory tools can write, so the memory suite takes only this checkout's own instance copy, as the write probes do
+  if (memory) {
+    const refused = refusalReason(await gatherFacts(client, config.apiUrl, repoRoot, { [WRITE_ENV]: '1' }));
+    if (refused !== undefined) throw new Error(`The memory suite runs only on this worktree's own fixture instance: ${refused}`);
+  }
+  await requireFixtureGraph(client);
+  const before = memory ? await graphSnapshot(client) : undefined;
   if (options.binary) process.env[RUST_BINARY_ENV] = options.binary;
   requireRustBinary();
 
-  const harness = await prepareHarness(config, rustBinaryPath());
+  const harness = await prepareHarness(config, rustBinaryPath(), undefined, undefined, memory);
   const env = hostEnv(process.env);
   const onSignal = () => {
     for (const child of children) killGroup(child, 'SIGTERM');
@@ -246,10 +328,11 @@ async function main(): Promise<void> {
   const surfaces = new Set<Surface>();
   const failures: string[] = [];
   let spent = 0;
+  let modelCalls = 0;
   let stoppedEarly = false;
   try {
-    const queue: Array<{ question: Question; run: number }> = [];
-    for (let run = 1; run <= options.runs; run++) for (const question of questions) queue.push({ question, run });
+    const queue: Array<{ question: Pick<Question, 'id' | 'question'>; run: number }> = [];
+    for (let run = 1; run <= options.runs; run++) for (const question of asked) queue.push({ question, run });
     let next = 0;
     let done = 0;
     const worker = async (): Promise<void> => {
@@ -257,6 +340,7 @@ async function main(): Promise<void> {
         const { question, run } = queue[next++];
         const result = await runSession(question, run, options, harness, env, skillText);
         records.push(result.record);
+        modelCalls += result.modelCalls;
         if (result.model) models.add(result.model);
         if (result.toolNames.length > 0 && !options.surface) {
           try {
@@ -282,6 +366,20 @@ async function main(): Promise<void> {
   stoppedEarly = stoppedEarly && records.length < planned;
 
   for (const failure of new Set(failures)) console.error(`failed: ${failure}`);
+  if (memory) {
+    const unchanged = (await graphSnapshot(client)) === before;
+    const aggregates = aggregateMemory(cases, records);
+    printMemory(aggregates, { planned, runs: options.runs, stoppedEarly, models, caseCount: cases.length, modelCalls });
+    console.log(unchanged ? 'graph unchanged by the run' : 'THE GRAPH CHANGED DURING THE RUN: a write got through. Restart the instance and do not post these counts.');
+    if (stoppedEarly) console.log(`STOPPED EARLY: ${records.length} of ${planned} sessions ran (spent $${spent.toFixed(2)}).`);
+    if (options.out) {
+      const saved = { version: SAVED_RUN_VERSION, surface: 'v2', models: [...models], textHash: textHash(allCases), scoringHash: memoryScoringHash(allCases), planned, stoppedEarly, aggregates, sessions: records };
+      await writeFile(options.out, JSON.stringify(saved, null, 2), { mode: 0o600 });
+      console.log(`\nWrote ${options.out}. It holds the arguments the model sent: keep it local, never commit or post it.`);
+    }
+    if (aggregates.failed > 0 || stoppedEarly || !unchanged) process.exitCode = 1;
+    return;
+  }
   const surface = options.surface ?? [...surfaces][0];
   if (!surface) throw new Error('No session reported the tool list, so the surface is unknown. Pass --surface v1 or --surface v2.');
   if (surfaces.size > 1) throw new Error('The sessions saw both a v1 and a v2 tool list. Pass --surface to score one.');

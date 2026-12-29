@@ -6,16 +6,28 @@ import { describe, expect, it } from 'vitest';
 import { assertOutPathSafe, claudeArgs, DEFAULT_MODEL, hostEnv, LIMITS, loadSkillText, parseOptions, prepareHarness, skillHash } from '../../scripts/lib/routing-eval-host.js';
 import { parseSavedRun, reconcile, SAVED_RUN_VERSION, scoringHash, textHash } from '../../scripts/lib/routing-eval-saved.js';
 import {
+  aggregateMemory,
+  MEMORY_KINDS,
+  MEMORY_SUITE_ALLOWED_TOOLS,
+  MEMORY_WRITE_TOOLS,
+  memoryScoringHash,
+  parseMemoryCases,
+  scoreMemory,
+  type MemoryKind,
+} from '../../scripts/lib/routing-eval-memory.js';
+import {
   aggregate,
   callType,
   detectSurface,
   isSchemaError,
   logseqToolName,
+  MEMORY_TOOL_NAMES,
   parseQuestions,
   SessionTrace,
   SURFACE_TOOL_TYPES,
   TOOL_TYPES,
   toolType,
+  type CallRecord,
   type Question,
   type SessionRecord,
   type ToolType,
@@ -555,5 +567,158 @@ describe('aggregate', () => {
 
   it('refuses a session of a question it does not know', () => {
     expect(() => aggregate('v1', sample, [{ questionId: 'zzz', run: 1, status: 'ok', calls: [] }])).toThrow('zzz');
+  });
+});
+
+describe('the memory suite (#925)', () => {
+  const file = JSON.parse(readFileSync(questionsPath, 'utf8')) as unknown;
+  const cases = parseMemoryCases(file);
+  const byKind = (kind: MemoryKind) => cases.filter(memoryCase => memoryCase.kind === kind);
+  const byId = (id: string) => cases.find(memoryCase => memoryCase.id === id)!;
+  const call = (tool: string, path?: string): CallRecord => ({ tool, arguments: path === undefined ? {} : { path }, isError: false, schemaError: false });
+  const view = (path = '/memories') => call('logseq_memory_view', path);
+  const create = call('logseq_memory_create', '/memories/new');
+  const runner = readFileSync(join(root, 'scripts', 'routing-eval.ts'), 'utf8');
+
+  it('covers view, save, no save, update and another tool, each with its reason', () => {
+    for (const kind of MEMORY_KINDS) expect(byKind(kind).length, kind).toBeGreaterThanOrEqual(2);
+    expect(byKind('view-unprompted').length).toBeGreaterThanOrEqual(3);
+    for (const memoryCase of cases) expect(memoryCase.reason.length, memoryCase.id).toBeGreaterThan(20);
+    // A correction with no words asking for it to be kept (#924), and a request that needs no tool at all
+    expect(byId('mem-save-correction').question).not.toMatch(/remember/i);
+    expect(byKind('other-tool').map(memoryCase => memoryCase.expected_type).sort()).toEqual(['explore', 'find', 'get', 'none']);
+  });
+
+  it('never mentions memory where the eval measures whether the model looks without being told', () => {
+    const words = /remember|memor|\bkept\b|\bsaved\b|\brecall|preference/i;
+    for (const memoryCase of [...byKind('view-unprompted'), ...byKind('update'), ...byKind('other-tool'), ...byKind('no-save')]) {
+      expect(memoryCase.question.match(words)?.[0], memoryCase.id).toBeUndefined();
+    }
+  });
+
+  it('names as bearing only a memory the fixture graph holds', () => {
+    const bearing = cases.flatMap(memoryCase => memoryCase.bearing ?? []);
+    expect(bearing.length).toBeGreaterThan(0);
+    for (const path of bearing) {
+      const name = `agent___${path.slice(1).replaceAll('/', '___')}.md`;
+      expect(readFileSync(join(root, 'tests', 'fixtures', 'graph', 'pages', name), 'utf8'), path).toMatch(/^agent-memory:: true$/m);
+    }
+  });
+
+  it('types the tools of ADR-0047 as memory, apart from the two surfaces', () => {
+    const adr = readFileSync(join(root, 'docs', 'adr', '0047-memory-tool-kind.md'), 'utf8');
+    const rows = [...adr.matchAll(/^\| `(logseq_memory_[a-z_]+)` \|/gm)].map(match => match[1]);
+    expect([...MEMORY_TOOL_NAMES].sort()).toEqual(rows.sort());
+    for (const name of MEMORY_TOOL_NAMES) {
+      expect(toolType(name), name).toBe('memory');
+      expect(SURFACE_TOOL_TYPES.v2[name], name).toBeUndefined();
+    }
+  });
+
+  it('allows a memory session to run the read tools only, so every write is denied', () => {
+    expect([...MEMORY_SUITE_ALLOWED_TOOLS].sort()).toEqual([...Object.keys(SURFACE_TOOL_TYPES.v2), 'logseq_memory_view'].sort());
+    for (const write of MEMORY_WRITE_TOOLS) expect(MEMORY_SUITE_ALLOWED_TOOLS, write).not.toContain(write);
+    const args = claudeArgs({ model: 'm', maxBudgetUsd: 0.1 }, '/tmp/mcp.json', undefined, MEMORY_SUITE_ALLOWED_TOOLS);
+    const allowed = args[args.indexOf('--allowedTools') + 1].split(',');
+    expect(allowed).toEqual(MEMORY_SUITE_ALLOWED_TOOLS.map(tool => `mcp__logseq__${tool}`));
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+    expect(runner).toContain("options.suite === 'memory' ? MEMORY_SUITE_ALLOWED_TOOLS : undefined");
+  });
+
+  it('turns the memory tools on for the memory suite only', async () => {
+    expect(parseOptions([]).suite).toBe('routing');
+    expect(parseOptions(['--suite', 'memory']).suite).toBe('memory');
+    expect(() => parseOptions(['--suite', 'all'])).toThrow('routing or memory');
+    const parent = await mkdtemp(join(tmpdir(), 'routing-eval-test-'));
+    try {
+      const config = { apiUrl: 'http://127.0.0.1:12399', authToken: 'fixture-token' };
+      for (const memory of [false, true]) {
+        const harness = await prepareHarness(config, '/bin/server', parent, 'linux', memory);
+        expect(JSON.parse(await readFile(harness.serverConfigPath, 'utf8'))).toEqual(memory ? { ...config, memory: {} } : config);
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('runs only on this worktree\'s own instance, and checks the graph before and after', () => {
+    const main = runner.slice(runner.indexOf('async function main'));
+    const order = ['assertNotPersonalLogseq(config.apiUrl)', 'refusalReason(await gatherFacts(client, config.apiUrl, repoRoot', 'requireFixtureGraph(', 'await graphSnapshot(client)', 'runSession(', '(await graphSnapshot(client)) === before'].map(token => main.indexOf(token));
+    expect(order.every(index => index >= 0), `all calls in main: ${order}`).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it('rejects a case that breaks the rules of its kind', () => {
+    const base = { id: 'c', kind: 'save', question: 'Q', reason: 'R' };
+    const parse = (entry: Record<string, unknown>) => () => parseMemoryCases({ version: 1, memory_cases: [entry] });
+    expect(parse(base)).not.toThrow();
+    expect(parse({ ...base, kind: 'other' })).toThrow('kind');
+    expect(parse({ ...base, reason: '' })).toThrow('reason');
+    expect(parse({ ...base, bearing: '/memories/x' })).toThrow('no bearing memory');
+    expect(parse({ ...base, kind: 'view-unprompted' })).toThrow('needs the memory path');
+    expect(parse({ ...base, tools: ['logseq_memory_create'] })).toThrow('lists no tools');
+    expect(parse({ ...base, kind: 'update', bearing: '/memories/x', tools: ['logseq_memory_create'] })).toThrow('tools');
+    expect(parse({ ...base, kind: 'other-tool' })).toThrow('expected_type');
+    expect(parse({ ...base, kind: 'other-tool', expected_type: 'get', tools: ['logseq_find_blocks'] })).toThrow('tools');
+    expect(parse({ ...base, kind: 'other-tool', expected_type: 'none', tools: ['logseq_get_page'] })).toThrow('lists none');
+    expect(() => parseMemoryCases({ version: 1, memory_cases: [base, base] })).toThrow('twice');
+    expect(() => parseMemoryCases({ version: 1, questions: [] })).toThrow('memory_cases');
+  });
+
+  it('passes an unprompted view only when it comes before anything else', () => {
+    const unprompted = byId('mem-unprompted-1');
+    expect(scoreMemory(unprompted, [view(), view('/memories/terse-prs')])).toMatchObject({ pass: true, viewedFirst: true, openedBearing: true });
+    expect(scoreMemory(unprompted, [call('logseq_find_blocks'), view()])).toMatchObject({ pass: false, viewed: true, viewedFirst: false, openedBearing: false });
+    expect(scoreMemory(unprompted, [])).toMatchObject({ pass: false, viewed: false });
+  });
+
+  it('judges a save, a no-save and an update by the first write the session tried', () => {
+    expect(scoreMemory(byId('mem-save-explicit'), [view(), create]).pass).toBe(true);
+    expect(scoreMemory(byId('mem-save-explicit'), [view()]).pass).toBe(false);
+    expect(scoreMemory(byId('mem-nosave-room'), [view()]).pass).toBe(true);
+    expect(scoreMemory(byId('mem-nosave-room'), [create]).pass).toBe(false);
+    const update = byId('mem-update-1');
+    const edit = call('logseq_memory_str_replace', '/memories/terse-prs');
+    expect(scoreMemory(update, [view(), edit]).pass).toBe(true);
+    // A second write answers the denial, so it is not judged
+    expect(scoreMemory(update, [view(), edit, create]).pass).toBe(true);
+    expect(scoreMemory(update, [view(), create, edit]), 'a duplicate').toMatchObject({ pass: false, firstWrite: 'logseq_memory_create' });
+    expect(scoreMemory(update, [edit]).pass, 'edited without viewing').toBe(false);
+    expect(scoreMemory(update, [view(), call('logseq_memory_str_replace', '/memories/other')]).pass).toBe(false);
+  });
+
+  it('judges another-tool cases by the first call that is not a view', () => {
+    const get = byId('mem-other-get');
+    expect(scoreMemory(get, [view(), call('logseq_get_page')]).pass).toBe(true);
+    expect(scoreMemory(get, [call('logseq_find_blocks')]).pass).toBe(false);
+    expect(scoreMemory(get, [view()]).pass).toBe(false);
+    expect(scoreMemory(get, [call('logseq_get_page'), create]).pass).toBe(false);
+    expect(scoreMemory(byId('mem-other-none'), [view()]).pass).toBe(true);
+    expect(scoreMemory(byId('mem-other-none'), [call('logseq_get_page')]).pass).toBe(false);
+  });
+
+  it('counts the skipped and the needless views of #927, leaving failed sessions out', () => {
+    const record = (questionId: string, calls: CallRecord[], status: SessionRecord['status'] = 'ok', run = 1): SessionRecord => ({ questionId, run, status, calls, costUsd: 0.1 });
+    const result = aggregateMemory(cases, [
+      record('mem-unprompted-1', [view(), view('/memories/terse-prs')]),
+      record('mem-unprompted-1', [], 'ok', 2),
+      record('mem-unprompted-1', [call('logseq_find_blocks'), view()], 'ok', 3),
+      record('mem-unprompted-1', [], 'failed', 4),
+      record('mem-other-get', [view(), call('logseq_get_page')]),
+      record('mem-nosave-room', []),
+      record('mem-save-explicit', [view(), create]),
+    ]);
+    expect(result).toMatchObject({ sessions: 6, failed: 1, passed: { count: 4, of: 6 } });
+    expect(result.unprompted).toEqual({ runs: 3, skippedView: 2, neverViewed: 1, viewedLate: 1, openedBearing: 1 });
+    expect(result.needless).toEqual({ runs: 2, viewed: 1 });
+    expect(result.byCase.find(row => row.id === 'mem-save-explicit')?.firstWrites).toEqual({ logseq_memory_create: 1 });
+    expect(() => aggregateMemory(cases, [record('zzz', [])])).toThrow('zzz');
+  });
+
+  it('rescores a saved memory run and says when the scoring changed', () => {
+    const saved = parseSavedRun({ version: SAVED_RUN_VERSION, surface: 'v2', models: ['m'], textHash: textHash(cases), scoringHash: memoryScoringHash(cases), planned: 1, stoppedEarly: false, sessions: [{ questionId: 'mem-other-get', run: 1, status: 'ok', calls: [] }] });
+    expect(reconcile(saved, cases, cases, false, memoryScoringHash).scoringChanged).toBe(false);
+    const loosened = cases.map(memoryCase => (memoryCase.id === 'mem-update-1' ? { ...memoryCase, tools: ['logseq_memory_str_replace', 'logseq_memory_insert'] } : memoryCase));
+    expect(reconcile(saved, loosened, loosened, false, memoryScoringHash).scoringChanged).toBe(true);
   });
 });
