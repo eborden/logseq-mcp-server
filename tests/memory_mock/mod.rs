@@ -23,7 +23,8 @@ pub const APPEND: &str = "logseq.Editor.appendBlockInPage";
 pub const UPDATE: &str = "logseq.Editor.updateBlock";
 pub const INSERT: &str = "logseq.Editor.insertBatchBlock";
 pub const DELETE: &str = "logseq.Editor.deletePage";
-pub const WRITES: [&str; 5] = [CREATE, APPEND, UPDATE, INSERT, DELETE];
+pub const RENAME: &str = "logseq.Editor.renamePage";
+pub const WRITES: [&str; 6] = [CREATE, APPEND, UPDATE, INSERT, DELETE, RENAME];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
@@ -72,7 +73,9 @@ pub struct Graph {
     pub format: Option<&'static str>,
     pub comma_keys: Vec<&'static str>,
     pub favorites: Vec<&'static str>,
-    /// A fault every query after a `deletePage` meets, so the read back fails
+    /// The page of `:default-home`
+    pub home: Option<&'static str>,
+    /// A fault every query after a `deletePage` or a `renamePage` meets, so the read back fails
     pub after_delete: Option<Fault>,
     pub fault: Option<(&'static str, Fault)>,
 }
@@ -204,6 +207,28 @@ pub fn batch(graph: &mut Graph, sent: &Value) -> Vec<Block> {
         .collect()
 }
 
+/// The blocks under `blocks` whose text holds `name`, as the referrers query pulls them.
+fn referring(page: &Page, blocks: &[Block], name: &str, rows: &mut Vec<Value>) {
+    for block in blocks {
+        if block.content.to_lowercase().contains(name) {
+            let mut of = json!({"name": page.name, "properties": page.properties});
+            if let Some(format) = page.format {
+                of["format"] = json!(format);
+            }
+            rows.push(json!([{"uuid": uuid(block.n), "content": block.content, "format": block.format, "page": of}]));
+        }
+        referring(page, &block.children, name, rows);
+    }
+}
+
+/// The links and tags `renamePage` rewrites, as far as the tests write them.
+fn rewrite(blocks: &mut [Block], from: &str, to: &str) {
+    for block in blocks {
+        block.content = block.content.replace(&format!("[[{from}]]"), &format!("[[{to}]]")).replace(&format!("#{from}"), &format!("#{to}"));
+        rewrite(&mut block.children, from, to);
+    }
+}
+
 pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
     let method = request["method"].as_str().unwrap();
     let args = request["args"].as_array().unwrap();
@@ -222,12 +247,52 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
     let text = |n: usize| args[n].as_str().unwrap().to_owned();
     Reply::Answer(match method {
         USER => json!({"preferredFormat": graph.format.unwrap_or("markdown")}),
-        CONFIGS => json!({"preferred-format": "markdown", "property/separated-by-commas": graph.comma_keys, "favorites": graph.favorites}),
+        CONFIGS => {
+            let mut configs = json!({"preferred-format": "markdown", "property/separated-by-commas": graph.comma_keys, "favorites": graph.favorites});
+            if let Some(home) = graph.home {
+                configs["default-home"] = json!({"page": home});
+            }
+            configs
+        }
+        // the pages whose names hold one (every title here is the name)
+        QUERY if text(0).contains("includes?") => {
+            let part: String = serde_json::from_str(&text(1)).unwrap();
+            json!(graph.pages.iter().filter(|page| page.name.contains(&part)).map(|page| json!([page.name, page.name])).collect::<Vec<_>>())
+        }
+        // the blocks that refer to a page: here, those whose text holds its name
+        QUERY if text(0).contains(":block/refs") => {
+            let name: String = serde_json::from_str(&text(1)).unwrap();
+            let mut rows = Vec::new();
+            for page in &graph.pages {
+                referring(page, &page.blocks, &name, &mut rows);
+            }
+            json!(rows)
+        }
+        QUERY if text(0).contains(":block/pre-block?") => {
+            let asked: Vec<String> = serde_json::from_str(&text(1)).unwrap();
+            json!(asked
+                .iter()
+                .filter_map(|name| graph.page(name))
+                .flat_map(|page| page.blocks.iter().filter(|block| block.pre).map(|block| json!([page.name, block.content])))
+                .collect::<Vec<_>>())
+        }
+        // the files of the names a rename writes
+        QUERY if text(0).contains(":file/path {") => json!(graph
+            .files
+            .iter()
+            .map(|(path, _, pages)| {
+                let mut file = json!({"path": path});
+                if !pages.is_empty() {
+                    file["_file"] = json!(pages.iter().map(|page| json!({"name": page})).collect::<Vec<_>>());
+                }
+                json!([file])
+            })
+            .collect::<Vec<_>>()),
         QUERY if text(0).contains("starts-with?") => {
             let prefix: String = serde_json::from_str(&text(1)).unwrap();
             json!(graph.pages.iter().filter(|page| page.name.starts_with(&prefix)).map(|page| json!([page.name])).collect::<Vec<_>>())
         }
-        QUERY if text(0).contains(":file/path") => {
+        QUERY if text(0).contains(":file/content") => {
             let pattern: String = serde_json::from_str(&text(1)).unwrap();
             assert_eq!(pattern, r"(?i)(^|/)agent(___|%2F|\.)memories(___|%2F|\.)terse-prs\.(md|markdown|org)$");
             json!(graph
@@ -342,6 +407,21 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
             if !noop {
                 let name = text(0);
                 graph.pages.retain(|page| page.name != name);
+            }
+            graph.fault = graph.after_delete.map(|fault| (QUERY, fault)).or(graph.fault);
+            Value::Null
+        }
+        // LogSeq answers `null` whether or not it renamed anything
+        RENAME => {
+            assert_eq!(args.len(), 2);
+            if !noop {
+                let (from, to) = (text(0), text(1));
+                for page in &mut graph.pages {
+                    if page.name == from {
+                        page.name = to.clone();
+                    }
+                    rewrite(&mut page.blocks, &from, &to);
+                }
             }
             graph.fault = graph.after_delete.map(|fault| (QUERY, fault)).or(graph.fault);
             Value::Null
