@@ -216,7 +216,8 @@ describe('logseq_memory_create - Integration', () => {
   it('keeps an _ in a page name when LogSeq reads the file again', async () => {
     const page = `${NS}/under_score`;
     await run({ path: '/memories/under_score', file_text: 'description:: A name with _\n- One.' }, [page]);
-    const before = await atRest();
+    // a check of the command above, not a graph before one, so it waits in full
+    const before = await settled();
     expect(before.files[fileOf(page)]).toBeDefined();
     await writer.appendToPageFile(page, '\n- added outside LogSeq');
     for (let attempt = 0; attempt < 30; attempt += 1) {

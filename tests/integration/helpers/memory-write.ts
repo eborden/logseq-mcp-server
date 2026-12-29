@@ -80,11 +80,13 @@ export async function settledGraph(client: LogseqClient, graphDir: string): Prom
 }
 
 /**
- * The graph to compare a command against, taken BEFORE it runs. A graph that still reads as it last settled has had
- * nothing written to it since, so one read answers. Anything else waits as `settledGraph` does.
+ * The graph to compare a command against, taken BEFORE it runs. If it still reads as it last settled, one read answers;
+ * anything else waits as `settledGraph` does. It is not proof that LogSeq has finished writing: a save still pending
+ * reads the same as a settled graph. A late save to a page the command leaves alone shows in the check that follows, as a
+ * difference; one to a page the command writes may not.
  *
- * Never for a check AFTER a command: LogSeq can write late, and one read could miss the write the check is there to
- * catch. A write that lands after this read still shows in the check that follows, as a difference.
+ * Never for a check AFTER a command, which must keep the full wait (tests/guards/memory-write-settle.test.ts holds the
+ * suites to the `const before = await atRest();` form).
  */
 export async function graphBeforeCommand(client: LogseqClient, graphDir: string): Promise<Graph> {
   const now = await readGraph(client, graphDir);

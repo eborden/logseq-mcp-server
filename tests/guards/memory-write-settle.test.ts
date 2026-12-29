@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LogseqClient } from '../../scripts/lib/logseq-api.js';
 import { graphBeforeCommand, settledGraph } from '../integration/helpers/memory-write.js';
@@ -50,4 +51,21 @@ describe('graphBeforeCommand', () => {
     await writeFile(join(dir, 'pages', 'new.md'), '- added');
     expect(await readsOf(() => graphBeforeCommand(client, dir))).toBeGreaterThanOrEqual(4);
   }, 30_000);
+});
+
+describe('the memory suites use the shortcut only for the graph before a command', () => {
+  const suites = join(dirname(fileURLToPath(import.meta.url)), '..', 'integration');
+  // a doc comment, the import, the one definition of `atRest` and a baseline named `before`
+  const ALLOWED = [/^\/\*\*/, /^import /, /^const atRest = \(\) => graphBeforeCommand\(client, writer\.graphDir\);$/, /^const before = await atRest\(\);$/];
+
+  it('names it no other way', async () => {
+    const uses: string[] = [];
+    for (const name of (await readdir(suites)).filter(name => name.endsWith('.test.ts'))) {
+      for (const line of (await readFile(join(suites, name), 'utf-8')).split('\n').map(line => line.trim())) {
+        if (/\b(atRest|graphBeforeCommand)\b/.test(line)) uses.push(line);
+      }
+    }
+    expect(uses.length).toBeGreaterThan(0);
+    expect(uses.filter(line => !ALLOWED.some(form => form.test(line)))).toEqual([]);
+  });
 });
