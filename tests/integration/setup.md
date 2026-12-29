@@ -163,6 +163,23 @@ npx tsx scripts/routing-eval.ts --only find --runs 1   # one type, or a list of 
 - **Runs vary.** Treat a baseline as a handful of runs, not a proof (ADR-0024). Compare v1 and v2 on the same model, `--runs` and questions.
 - **How many runs, and what counts as a change (#543).** Use `--runs 5` (200 sessions, about $2.20) for a baseline or a text change. One flipped session is 0.5 points of 200 (0.8 of 120 at 3 runs), but the real noise is larger than a flipped session: the sessions of one question in one batch usually repeat each other (the same first call 5 of 5 times), so a question tends to be right or wrong as a whole. A question that moves needs the same move in a second full run before it counts. Before #561, `find-boundary-1` (worded "where does it come up") had no stable first call. Across full runs its five sessions all opened with `find_blocks` (the accepted tool), or all with `explore_context`, or all with `find_pages`, and the outcome changed with no change to the text: the same instructions gave `explore_context` 5 of 5 in one run and `find_pages` 5 of 5 in the next, and the same instructions and skill text gave `find_blocks` 5 of 5 in a full run and 0 of 10 in a ten-run repeat of that question alone (with the one-line change, the same skill text gave 0 of 5, then 10 of 10). That old row said nothing about a change to the instructions or the skill. #561 settled it by rewording the question to "Which blocks in my notes bring up project atlas?", which asks for a list of blocks and keeps `find` as the only accepted type: before the change 0 of 5 sessions opened with `find_blocks` (all 5 with `find_pages`); after it 10 of 10 did in a run of the question alone, and 5 of 5 in a second full batch of the three boundary questions, where `explore-boundary` stayed at 10 of 10 (the counts are sessions, no timings). Since the reword its row is a real signal again: 15 of 15 sessions over two batches opened with `find_blocks`, and a change that moves it should still repeat in a second full run.
 
+### Memory suite (#925)
+
+`--suite memory` puts the `memory_cases` of the same file to the model with the memory tools on (the server's config gets a `memory` section). The 40 routing questions keep running with them off, so their results compare with earlier runs.
+
+```bash
+npx tsx scripts/logseq-instance.ts start
+LOGSEQ_MCP_RUST_BIN=$PWD/target/release/logseq-mcp-server npx tsx scripts/routing-eval.ts --suite memory --runs 5 --max-total-usd 8 --out .logseq-instance/routing-eval-memory.json
+npx tsx scripts/logseq-instance.ts stop
+```
+
+- **What is scored** is the whole session, not the first call, by the case's `kind`: `view-asked` and `view-unprompted` pass when `logseq_memory_view` is the first call; `save` when the first write tried is `create`; `no-save` when no write is tried; `update` when a view comes first and the first write is `str_replace` on the memory that bears on the request; `other-tool` when nothing is written and the first call other than view is the expected tool (or there is none, for a request that needs no tool). Only the first write is judged, because later ones may only answer the host's denial.
+- **The counts of #927** are printed apart: runs where a memory bears and the request does not mention memory, how many of them did not view first (never, or after another call), runs where no memory bears (`no-save` and `other-tool`), and how many of those viewed anyway. There is no pass threshold.
+- **Memories** are the made-up ones of the fixture graph (`tests/fixtures/README.md`, "Agent memories"). The suite creates none.
+- **No write reaches the graph.** The host allows the read tools only, so every write call is recorded and denied. The run compares page names and block text before and after, and exits 1 if they differ.
+- **This worktree's instance only.** The suite refuses any config that is not the one `logseq-instance.ts start` recorded for this checkout, by the same check as the write probes (`scripts/lib/write-target.ts`), before any other call.
+- **Cost.** 19 cases x 5 runs is 95 sessions, under 300 model calls. A session with the memory tools costs more than a routing one (a few cents), so the default `--max-total-usd 3` can stop a 5-run batch early.
+
 ## Server configuration
 
 What the MCP server, and a LogSeq used without the instance, need:
