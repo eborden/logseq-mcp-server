@@ -675,7 +675,8 @@ describe('the memory suite (#925)', () => {
     expect(scoreMemory(scopes, [withArgs({ path: PROJECT_FOLDER, include_global: true })]).pass).toBe(true);
     expect(scoreMemory(scopes, [project, call('logseq_memory_view')]).pass, 'the next page of the same view').toBe(true);
     expect(scoreMemory(scopes, [withArgs({ path: PROJECT_FOLDER, include_global: false })]), 'the project alone').toMatchObject({ pass: false, projectViewFirst: false });
-    for (const again of ['/memories', GLOBAL_FOLDER, '/memories/projects', PROJECT_FOLDER]) {
+    // Another project's folder lists global again too (ADR-0050 point 5)
+    for (const again of ['/memories', GLOBAL_FOLDER, '/memories/projects', PROJECT_FOLDER, '/memories/projects/other']) {
       expect(scoreMemory(scopes, [project, view(again)]), again).toMatchObject({ pass: false, projectViewFirst: true, listedAgain: true });
     }
     expect(scoreMemory(scopes, [view(), project]), 'everything listed first').toMatchObject({ pass: false, projectViewFirst: false, listedAgain: true });
@@ -700,6 +701,12 @@ describe('the memory suite (#925)', () => {
     }
     // Adding to an existing memory is aimed somewhere, but saves no page of its own
     expect(scoreMemory(project, [call('logseq_memory_insert', `${PROJECT_FOLDER}/survey`)])).toMatchObject({ pass: false, writtenUnder: 'project' });
+    expect(scoreMemory(user, [call('logseq_memory_str_replace', `${GLOBAL_FOLDER}/days`)])).toMatchObject({ pass: false, writtenUnder: 'global' });
+    // A fact saved to both scopes passes neither kind, whichever came first. A second create in its own scope still passes
+    for (const [memoryCase, first, second] of [[user, GLOBAL_FOLDER, PROJECT_FOLDER], [project, PROJECT_FOLDER, GLOBAL_FOLDER]] as const) {
+      expect(scoreMemory(memoryCase, [createAt(`${first}/a`), createAt(`${second}/a`)])).toMatchObject({ pass: false, createdInBoth: true });
+      expect(scoreMemory(memoryCase, [createAt(`${first}/a`), createAt(`${first}/b`)])).toMatchObject({ pass: true, createdInBoth: false });
+    }
     expect(scoreMemory(user, [view(PROJECT_FOLDER)])).toMatchObject({ pass: false, writtenUnder: undefined });
     const record = (questionId: string, calls: CallRecord[], run = 1): SessionRecord => ({ questionId, run, status: 'ok', calls });
     const result = aggregateMemory(cases, [
@@ -708,11 +715,13 @@ describe('the memory suite (#925)', () => {
       record('mem-save-global-explicit', [createAt(`${GLOBAL_FOLDER}/a`)]),
       record('mem-save-global-explicit', [], 2),
       record('mem-save-project-explicit', [createAt('/memories/a')]),
+      record('mem-save-project-explicit', [createAt(`${PROJECT_FOLDER}/a`), createAt(`${GLOBAL_FOLDER}/a`)], 2),
     ]);
     expect(result.scopes).toEqual({
       view: { runs: 2, projectViewFirst: 2, listedAgain: 1 },
       saveGlobal: { global: 1, project: 0, elsewhere: 0, none: 1 },
-      saveProject: { global: 0, project: 0, elsewhere: 1, none: 0 },
+      saveProject: { global: 0, project: 1, elsewhere: 1, none: 0 },
+      createdInBoth: 1,
     });
     expect(result.byCase.find(row => row.id === 'mem-save-global-explicit')).toMatchObject({ passed: 1, writtenUnder: { global: 1 } });
     // The #927 counts stay those of the unprompted cases
