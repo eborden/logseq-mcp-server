@@ -32,6 +32,8 @@ The config file needs no change. With the memory tools off, which is the default
 - `totals` are on the counts line, such as `3 lines, 0 memories under it`.
 - `warnings`, `hasMore` and `nextCursor` are in the footer after a `---` line.
 
+Markdown leaves out what is empty, where the JSON had a field for it. The footer is there only when it has something to say: read no `hasMore: true` line as `false`, and no `Warnings:` line as no warnings. A `- ` line leaves out `(type)` or `: description` when the memory has none. The `namespace:` line is there only when at least one memory is listed, and an empty list has no `- ` lines, only the count `0 memories`. A result that is partial or has a warning also has one more line under the head, before the counts line, that says so.
+
 ### Added
 
 - Scoped memory folders (#954, ADR-0050): `/memories/global` for what is about you, and `/memories/projects/<name>` for what is about one project. They decide what gets read, not what may be written: every session can still read and write every path.
