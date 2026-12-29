@@ -48,7 +48,7 @@ import {
   type SessionStatus,
   type Surface,
 } from './lib/routing-eval.js';
-import { aggregateMemory, MEMORY_SUITE_ALLOWED_TOOLS, memoryScoringHash, parseMemoryCases, type MemoryAggregates, type MemoryCase } from './lib/routing-eval-memory.js';
+import { aggregateMemory, graphVerdict, MEMORY_SUITE_ALLOWED_TOOLS, memoryScoringHash, parseMemoryCases, type MemoryAggregates, type MemoryCase } from './lib/routing-eval-memory.js';
 import { gatherFacts, refusalReason, WRITE_ENV } from './lib/write-target.js';
 import { assertOutPathSafe, claudeArgs, hostEnv, loadSkillText, parseOptions, skillHash, prepareHarness, USAGE, type Harness, type Options } from './lib/routing-eval-host.js';
 import { parseSavedRun, reconcile, SAVED_RUN_VERSION, scoringHash, textHash } from './lib/routing-eval-saved.js';
@@ -187,11 +187,12 @@ function printAggregates(a: Aggregates, options: Options, info: RunInfo): void {
   }
 }
 
-function printMemory(a: MemoryAggregates, info: { planned: number; runs: number; stoppedEarly: boolean; models: Set<string>; caseCount: number; modelCalls?: number }): void {
+function printMemory(a: MemoryAggregates, info: { planned: number; runs: number; stoppedEarly: boolean; models: Set<string>; caseCount: number; modelCalls?: number; skill: string }): void {
   const line = (label: string, value: string) => console.log(`${label.padEnd(26)}${value}`);
   const of = (count: number, total: number) => `${count}/${total}`;
   console.log('\nRouting eval, memory suite');
   line('model', [...info.models].join(', ') || 'unknown');
+  line('skill', info.skill);
   line('cases x runs', `${info.caseCount} x ${info.runs}`);
   line('sessions counted', `${a.sessions} of ${info.planned} planned (${a.failed} failed and left out, ${a.timedOut} timed out, ${a.capped} stopped at the call cap)`);
   if (a.failed > 0 || info.stoppedEarly || a.sessions < info.planned) console.log('INCOMPLETE: the counts below are over the counted sessions only.');
@@ -212,6 +213,10 @@ function printMemory(a: MemoryAggregates, info: { planned: number; runs: number;
   line('opened the bearing one', `${a.unprompted.openedBearing}`);
   line('runs, nothing bears', `${a.needless.runs}`);
   line('called view needlessly', `${a.needless.viewed}`);
+  if (a.needless.cutOff > 0) line('  cut off, left out', `${a.needless.cutOff}`);
+  console.log('Left out of the counts above');
+  line('update runs (bears)', `${a.leftOut.update.runs}, ${a.leftOut.update.skippedView} skipped view`);
+  line('save runs (none bears)', `${a.leftOut.save.runs}, ${a.leftOut.save.viewed} viewed`);
 }
 
 /** A hash of every page name and block of the graph, so the memory suite can show that it changed nothing */
@@ -233,7 +238,7 @@ async function rescoreMemory(options: Options, selected: MemoryCase[], all: Memo
   const result = aggregateMemory(selected, reconciled.sessions);
   const planned = options.only.length > 0 ? reconciled.sessions.length : saved.planned;
   const runs = Math.max(1, ...reconciled.sessions.map(session => session.run));
-  printMemory(result, { planned, runs, stoppedEarly: saved.stoppedEarly, models: new Set(saved.models), caseCount: selected.length });
+  printMemory(result, { planned, runs, stoppedEarly: saved.stoppedEarly, models: new Set(saved.models), caseCount: selected.length, skill: saved.skillHash ? `SKILL.md body ${saved.skillHash}` : 'none, or not recorded' });
   if (saved.stoppedEarly || result.failed > 0) process.exitCode = 1;
 }
 
@@ -367,17 +372,22 @@ async function main(): Promise<void> {
 
   for (const failure of new Set(failures)) console.error(`failed: ${failure}`);
   if (memory) {
-    const unchanged = (await graphSnapshot(client)) === before;
+    const graph = await graphVerdict(before!, () => graphSnapshot(client));
     const aggregates = aggregateMemory(cases, records);
-    printMemory(aggregates, { planned, runs: options.runs, stoppedEarly, models, caseCount: cases.length, modelCalls });
-    console.log(unchanged ? 'graph unchanged by the run' : 'THE GRAPH CHANGED DURING THE RUN: a write got through. Restart the instance and do not post these counts.');
+    printMemory(aggregates, { planned, runs: options.runs, stoppedEarly, models, caseCount: cases.length, modelCalls, skill: skillText === undefined ? 'none' : `SKILL.md body ${skillHash(skillText)}` });
+    const verdicts = {
+      unchanged: 'graph unchanged by the run',
+      changed: 'THE GRAPH CHANGED DURING THE RUN: a write got through. Restart the instance and do not post these counts.',
+      unverified: 'GRAPH NOT VERIFIED: the check after the run failed. Do not post these counts until the run is repeated.',
+    };
+    console.log(verdicts[graph]);
     if (stoppedEarly) console.log(`STOPPED EARLY: ${records.length} of ${planned} sessions ran (spent $${spent.toFixed(2)}).`);
     if (options.out) {
-      const saved = { version: SAVED_RUN_VERSION, surface: 'v2', models: [...models], textHash: textHash(allCases), scoringHash: memoryScoringHash(allCases), planned, stoppedEarly, aggregates, sessions: records };
+      const saved = { version: SAVED_RUN_VERSION, surface: 'v2', models: [...models], textHash: textHash(allCases), scoringHash: memoryScoringHash(allCases), ...(skillText !== undefined ? { skillHash: skillHash(skillText) } : {}), planned, stoppedEarly, aggregates, sessions: records };
       await writeFile(options.out, JSON.stringify(saved, null, 2), { mode: 0o600 });
       console.log(`\nWrote ${options.out}. It holds the arguments the model sent: keep it local, never commit or post it.`);
     }
-    if (aggregates.failed > 0 || stoppedEarly || !unchanged) process.exitCode = 1;
+    if (aggregates.failed > 0 || stoppedEarly || graph !== 'unchanged') process.exitCode = 1;
     return;
   }
   const surface = options.surface ?? [...surfaces][0];

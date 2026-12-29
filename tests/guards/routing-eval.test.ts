@@ -7,6 +7,7 @@ import { assertOutPathSafe, claudeArgs, DEFAULT_MODEL, hostEnv, LIMITS, loadSkil
 import { parseSavedRun, reconcile, SAVED_RUN_VERSION, scoringHash, textHash } from '../../scripts/lib/routing-eval-saved.js';
 import {
   aggregateMemory,
+  graphVerdict,
   MEMORY_KINDS,
   MEMORY_SUITE_ALLOWED_TOOLS,
   MEMORY_WRITE_TOOLS,
@@ -643,7 +644,7 @@ describe('the memory suite (#925)', () => {
 
   it('runs only on this worktree\'s own instance, and checks the graph before and after', () => {
     const main = runner.slice(runner.indexOf('async function main'));
-    const order = ['assertNotPersonalLogseq(config.apiUrl)', 'refusalReason(await gatherFacts(client, config.apiUrl, repoRoot', 'requireFixtureGraph(', 'await graphSnapshot(client)', 'runSession(', '(await graphSnapshot(client)) === before'].map(token => main.indexOf(token));
+    const order = ['assertNotPersonalLogseq(config.apiUrl)', 'refusalReason(await gatherFacts(client, config.apiUrl, repoRoot', 'requireFixtureGraph(', 'await graphSnapshot(client)', 'runSession(', 'graphVerdict(before!, () => graphSnapshot(client))'].map(token => main.indexOf(token));
     expect(order.every(index => index >= 0), `all calls in main: ${order}`).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
@@ -679,12 +680,14 @@ describe('the memory suite (#925)', () => {
     expect(scoreMemory(byId('mem-nosave-room'), [create]).pass).toBe(false);
     const update = byId('mem-update-1');
     const edit = call('logseq_memory_str_replace', '/memories/terse-prs');
-    expect(scoreMemory(update, [view(), edit]).pass).toBe(true);
+    const open = view('/memories/terse-prs');
+    expect(scoreMemory(update, [view(), open, edit]).pass).toBe(true);
     // A second write answers the denial, so it is not judged
-    expect(scoreMemory(update, [view(), edit, create]).pass).toBe(true);
-    expect(scoreMemory(update, [view(), create, edit]), 'a duplicate').toMatchObject({ pass: false, firstWrite: 'logseq_memory_create' });
+    expect(scoreMemory(update, [open, edit, create]).pass).toBe(true);
+    expect(scoreMemory(update, [open, create, edit]), 'a duplicate').toMatchObject({ pass: false, firstWrite: 'logseq_memory_create' });
     expect(scoreMemory(update, [edit]).pass, 'edited without viewing').toBe(false);
-    expect(scoreMemory(update, [view(), call('logseq_memory_str_replace', '/memories/other')]).pass).toBe(false);
+    expect(scoreMemory(update, [view(), edit]).pass, 'the listing alone').toBe(false);
+    expect(scoreMemory(update, [open, call('logseq_memory_str_replace', '/memories/other')]).pass).toBe(false);
   });
 
   it('judges another-tool cases by the first call that is not a view', () => {
@@ -695,6 +698,31 @@ describe('the memory suite (#925)', () => {
     expect(scoreMemory(get, [call('logseq_get_page'), create]).pass).toBe(false);
     expect(scoreMemory(byId('mem-other-none'), [view()]).pass).toBe(true);
     expect(scoreMemory(byId('mem-other-none'), [call('logseq_get_page')]).pass).toBe(false);
+  });
+
+  it('passes no absence on a session that was cut off', () => {
+    for (const status of ['timeout', 'call-cap'] as const) {
+      expect(scoreMemory(byId('mem-nosave-room'), [], status).pass, status).toBe(false);
+      expect(scoreMemory(byId('mem-other-none'), [], status).pass, status).toBe(false);
+      // What did happen still counts
+      expect(scoreMemory(byId('mem-other-get'), [call('logseq_get_page')], status).pass, status).toBe(true);
+    }
+    const result = aggregateMemory(cases, [
+      { questionId: 'mem-nosave-room', run: 1, status: 'timeout', calls: [] },
+      { questionId: 'mem-other-get', run: 1, status: 'call-cap', calls: [view()] },
+    ]);
+    expect(result.needless).toEqual({ runs: 1, viewed: 1, cutOff: 1 });
+  });
+
+  it('keeps a run whose graph check fails, as unverified', async () => {
+    expect(await graphVerdict('a', async () => 'a')).toBe('unchanged');
+    expect(await graphVerdict('a', async () => 'b')).toBe('changed');
+    expect(await graphVerdict('a', () => Promise.reject(new Error('LogSeq is gone')))).toBe('unverified');
+  });
+
+  it('records the skill a memory run was given', () => {
+    const memoryBranch = runner.slice(runner.indexOf('  if (memory) {\n    const graph'));
+    expect(memoryBranch.slice(0, memoryBranch.indexOf('\n    return;\n'))).toContain('{ skillHash: skillHash(skillText) }');
   });
 
   it('counts the skipped and the needless views of #927, leaving failed sessions out', () => {
@@ -710,7 +738,8 @@ describe('the memory suite (#925)', () => {
     ]);
     expect(result).toMatchObject({ sessions: 6, failed: 1, passed: { count: 4, of: 6 } });
     expect(result.unprompted).toEqual({ runs: 3, skippedView: 2, neverViewed: 1, viewedLate: 1, openedBearing: 1 });
-    expect(result.needless).toEqual({ runs: 2, viewed: 1 });
+    expect(result.needless).toEqual({ runs: 2, viewed: 1, cutOff: 0 });
+    expect(result.leftOut).toEqual({ update: { runs: 0, skippedView: 0 }, save: { runs: 1, viewed: 1 } });
     expect(result.byCase.find(row => row.id === 'mem-save-explicit')?.firstWrites).toEqual({ logseq_memory_create: 1 });
     expect(() => aggregateMemory(cases, [record('zzz', [])])).toThrow('zzz');
   });
