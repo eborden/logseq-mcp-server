@@ -88,7 +88,10 @@ Date: 2026-12-26
 - test: `src/server.rs` (`tools_list_returns_every_tool_read_only`: the server lists every tool read-only)
 - test: `tests/page_resource_calls.rs` (reading a resource makes only the calls the test lists, none of them a write)
 - test: `src/prompts.rs` (a prompt makes no call)
-- none-yet: #905 (the `MemoryPath` type and the uuid types the write functions accept, so a write outside the namespace can't be expressed)
-- none-yet: #905 (with the feature off, no writing tool is listed or callable and no write method is called; only the memory module names a write method; on the fixture instance, each write repeated leaves the same graph)
-- none-yet: #905 (on the fixture instance, every block and page file that existed outside the namespace, and every page in it without the memory property, is the same before and after each memory command, refusals included)
+- type: `src/memory/path.rs` (a `MemoryPath` is built only by parsing, and `src/memory/write.rs` takes a page name or a block uuid only in the types built from one, or by a read of its page, so a write outside the namespace can't be expressed)
+- test: `tests/rust-guards/tool-list-live.test.ts` (with the feature off no memory tool is listed, and each memory tool's name is refused with no LogSeq call)
+- test: `tests/parity.rs` (with the feature off, a tool call that writes to the graph fails: every call made is a read)
+- test: `tests/guards/write-methods.test.ts` (only the memory module, in `src/memory/write.rs`, names a write method)
+- test: `tests/integration/memory-create.test.ts`, `tests/integration/memory-str-replace.test.ts`, `tests/integration/memory-insert.test.ts`, `tests/integration/memory-delete.test.ts`, `tests/integration/memory-rename.test.ts` (on the fixture instance, each write repeated leaves the same graph)
+- test: `tests/integration/memory-view.test.ts`, `tests/integration/memory-create.test.ts`, `tests/integration/memory-str-replace.test.ts`, `tests/integration/memory-insert.test.ts`, `tests/integration/memory-delete.test.ts`, `tests/integration/memory-rename.test.ts` (on the fixture instance, every block and page file that existed outside the namespace, and every page in it without the memory property, is the same before and after each memory command, refusals included)
 - reviewer: a write method called outside the memory module, or a second kind of tool that writes, needs its own ADR
