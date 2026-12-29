@@ -159,6 +159,15 @@ pub fn insert_after(blocks: &mut Vec<Block>, target: &str, new: &mut Vec<Block>)
     blocks.iter_mut().any(|block| insert_after(&mut block.children, target, new))
 }
 
+/// Put `new` under the block with `target`, before the children it has.
+pub fn insert_under(blocks: &mut [Block], target: &str, new: &mut Vec<Block>) -> bool {
+    let Some(block) = find(blocks, target) else { return false };
+    let children = std::mem::take(&mut block.children);
+    block.children = std::mem::take(new);
+    block.children.extend(children);
+    true
+}
+
 pub fn batch(graph: &mut Graph, sent: &Value) -> Vec<Block> {
     sent.as_array()
         .unwrap()
@@ -282,11 +291,14 @@ pub fn answer(graph: &mut Graph, request: &Value) -> Reply {
             Value::Null
         }
         INSERT => {
-            assert_eq!(args[2], json!({"sibling": true}));
+            // always passed: with none LogSeq's choice depends on the target
+            let sibling = args[2]["sibling"].as_bool().expect("sibling");
+            assert_eq!(args[2], json!({"sibling": sibling}));
             let target = text(0);
             if !noop {
                 let mut new = batch(graph, &args[1]);
-                assert!(graph.pages.iter_mut().any(|page| insert_after(&mut page.blocks, &target, &mut new)), "no block {target}");
+                let put = if sibling { insert_after } else { |blocks: &mut Vec<Block>, target: &str, new: &mut Vec<Block>| insert_under(blocks, target, new) };
+                assert!(graph.pages.iter_mut().any(|page| put(&mut page.blocks, &target, &mut new)), "no block {target}");
             }
             Value::Null
         }

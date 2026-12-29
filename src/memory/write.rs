@@ -90,12 +90,27 @@ pub(super) struct AbsentPage<'a>(&'a Target);
 /// A page with no blocks and no properties, such as one only a link made: what a first block may be appended to.
 pub(super) struct EmptyPage<'a>(&'a Target);
 
+/// Where `insertBatchBlock` puts blocks, seen from a block of the memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place<'a> {
+    /// After the block and what is under it, as its siblings
+    After(&'a PageBlock),
+    /// Under the block, before the children it has
+    Under(&'a PageBlock),
+}
+
 /// A block and the blocks under it, as LogSeq holds them.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Stored {
     block: PageBlock,
     pub(super) content: String,
     pub(super) children: Vec<Stored>,
+}
+
+impl Stored {
+    pub(super) fn block(&self) -> &PageBlock {
+        &self.block
+    }
 }
 
 /// A page that is a memory.
@@ -363,10 +378,15 @@ fn batch(block: &Block) -> Value {
     json!({ "content": content, "children": block.children().iter().map(batch).collect::<Vec<_>>() })
 }
 
-/// Add `blocks` after `after`, as its siblings. No insert is idempotent: the caller has read that the page lacks them.
-pub(super) async fn insert_after(client: &LogseqClient, _: &FreeFile, after: &PageBlock, blocks: &[Block]) -> Result<(), ToolError> {
+/// Add `blocks` at `place`. `sibling` is always passed: without it LogSeq's choice depends on the target. No insert is
+/// idempotent: the caller has read that the page lacks them there.
+pub(super) async fn insert_blocks(client: &LogseqClient, _: &FreeFile, place: Place<'_>, blocks: &[Block]) -> Result<(), ToolError> {
+    let (at, sibling) = match place {
+        Place::After(block) => (block, true),
+        Place::Under(block) => (block, false),
+    };
     let blocks: Vec<Value> = blocks.iter().map(batch).collect();
-    client.call_api(INSERT_BLOCKS, &[json!(after.uuid.as_str()), Value::Array(blocks), json!({ "sibling": true })]).await?;
+    client.call_api(INSERT_BLOCKS, &[json!(at.uuid.as_str()), Value::Array(blocks), json!({ "sibling": sibling })]).await?;
     Ok(())
 }
 

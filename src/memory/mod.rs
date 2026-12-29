@@ -1,7 +1,7 @@
 //! What the memory tools are built on (#905, ADR-0046, ADR-0047): the path a memory is named by, the namespace
 //! it maps into, what makes a page a memory, how its text reads as lines, and the writes. `create.rs` decides what a
-//! new memory gets, `str_replace.rs` edits one block by the checks of `edit.rs`, `outcome.rs` and `named.rs` hold what
-//! the writing commands share, and only `write.rs` writes to LogSeq.
+//! new memory gets, `str_replace.rs` edits one block by the checks of `edit.rs`, `insert.rs` adds blocks at a line,
+//! `outcome.rs` and `named.rs` hold what the writing commands share, and only `write.rs` writes to LogSeq.
 
 use serde_json::Value;
 
@@ -13,6 +13,7 @@ use crate::wire::{Properties, PropertyValue};
 mod path;
 pub mod create;
 pub mod file_text;
+pub mod insert;
 pub mod lines;
 pub mod str_replace;
 mod edit;

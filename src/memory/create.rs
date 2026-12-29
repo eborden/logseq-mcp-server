@@ -21,7 +21,7 @@ use crate::errors::{InvalidParameter, ToolError};
 use crate::memory::file_text::{Block, FileText};
 use crate::memory::named;
 use crate::memory::outcome::{refused, require_free_file, sent, unseen, written};
-use crate::memory::write::{self, FreeFile, MemoryPage, State, Stored, Target, WriteLock};
+use crate::memory::write::{self, FreeFile, MemoryPage, Place, State, Stored, Target, WriteLock};
 use crate::memory::{MemoryPath, Namespace};
 use crate::resolve::RETRY_ADVICE;
 use crate::wire::parse;
@@ -122,7 +122,7 @@ async fn add_blocks(
         return Ok(());
     }
     let first = page.first_block().ok_or_else(unseen)?;
-    write::insert_after(client, free, first, text.blocks()).await?;
+    write::insert_blocks(client, free, Place::After(first), text.blocks()).await?;
     let page = written(client, target).await?;
     if holds_properties(&page, text) && holds_blocks(page.body(), text.blocks()) { Ok(()) } else { Err(unseen()) }
 }
@@ -166,7 +166,7 @@ fn comparable(content: &str) -> String {
 }
 
 /// Whether the page's blocks are the blocks of the text, nested the same way, and no others.
-fn holds_blocks(held: &[Stored], wanted: &[Block]) -> bool {
+pub(super) fn holds_blocks(held: &[Stored], wanted: &[Block]) -> bool {
     held.len() == wanted.len()
         && held.iter().zip(wanted).all(|(held, wanted)| {
             comparable(&held.content) == comparable(wanted.content()) && holds_blocks(&held.children, wanted.children())
