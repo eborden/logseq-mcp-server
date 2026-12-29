@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::client::LogseqClient;
 use crate::errors::ToolError;
 use crate::js;
-use crate::instructions::server_instructions;
+use crate::instructions::{MemoryText, server_instructions};
 use crate::markdown::{FooterMeta, PageRenderOptions, render_page, with_footer};
 use crate::mcp_error::{mcp_error, resource_not_found};
 use crate::prompts;
@@ -66,11 +66,11 @@ const GUIDE_TOOL_ORDER: [&str; 10] = [
 ];
 
 /// The reading guide as Markdown: the server instructions, then one line per tool (the first
-/// line of its description, which is what it does), per prompt and per resource. `memory` says whether the memory
-/// tools are on, which picks the instructions and lists those tools.
-pub fn build_guide(memory: bool) -> String {
+/// line of its description, which is what it does), per prompt and per resource. `memory` picks the instructions, and
+/// with the memory tools on they are listed too.
+pub fn build_guide(memory: MemoryText) -> String {
     let tools = tools::list();
-    let memory_tools = if memory { tools::memory_list() } else { Vec::new() };
+    let memory_tools = if memory == MemoryText::Off { Vec::new() } else { tools::memory_list() };
     let tool_lines: Vec<String> = GUIDE_TOOL_ORDER
         .iter()
         .map(|name| tools.iter().find(|tool| tool.name == *name).expect("every tool in the guide order is registered"))
@@ -86,7 +86,7 @@ pub fn build_guide(memory: bool) -> String {
     [
         "# LogSeq MCP guide".to_owned(),
         String::new(),
-        server_instructions(memory).to_owned(),
+        server_instructions(memory).into_owned(),
         String::new(),
         "## Tools".to_owned(),
         String::new(),
@@ -180,14 +180,14 @@ async fn read_page(client: &LogseqClient, uri: &str, memory: Option<&Namespace>)
 
 /// `resources/read`.
 pub async fn read(client: &LogseqClient, uri: &str) -> Result<ReadResourceResult, ErrorData> {
-    read_with(client, uri, None).await
+    read_with(client, uri, None, MemoryText::Off).await
 }
 
 /// [`read`] with the memory tools' namespace, `None` when they are off: the page is resolved as `logseq_get_page`
-/// resolves it (ADR-0048).
-pub async fn read_with(client: &LogseqClient, uri: &str, memory: Option<&Namespace>) -> Result<ReadResourceResult, ErrorData> {
+/// resolves it (ADR-0048). `guide` is what the guide's instructions say about memory, the same text `initialize` sends.
+pub async fn read_with(client: &LogseqClient, uri: &str, memory: Option<&Namespace>, guide: MemoryText<'_>) -> Result<ReadResourceResult, ErrorData> {
     if uri == GUIDE_URI {
-        return Ok(ReadResourceResult::new(vec![ResourceContents::text(build_guide(memory.is_some()), uri).with_mime_type(MARKDOWN)]));
+        return Ok(ReadResourceResult::new(vec![ResourceContents::text(build_guide(guide), uri).with_mime_type(MARKDOWN)]));
     }
     if uri.starts_with(PAGE_URI_PREFIX) {
         return read_page(client, uri, memory).await;
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn the_guide_has_the_instructions_and_an_index_of_tools_prompts_and_resources() {
-        let guide = build_guide(false);
+        let guide = build_guide(MemoryText::Off);
         assert!(guide.starts_with(&format!("# LogSeq MCP guide\n\n{SERVER_INSTRUCTIONS}\n\n## Tools\n\n- logseq_find_pages: Find non-journal pages")));
         assert!(guide.contains("\n- logseq_check_links: Check a [[link]] pass."));
         assert!(guide.contains("\n\n## Prompts\n\n- weekly_summary: Summarize a Monday-to-Friday week"));
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn the_guide_indexes_the_memory_tools_only_when_they_are_on() {
-        let guide = build_guide(true);
+        let guide = build_guide(MemoryText::Global);
         let named: Vec<String> = tools::list().iter().chain(&tools::memory_list()).map(|tool| tool.name.to_string()).collect();
         assert_eq!(guide.matches("\n- logseq_").count(), named.len());
         for name in named {
@@ -314,6 +314,6 @@ mod tests {
         assert!(guide.contains("\n- logseq_memory_view: View your memories:"));
         assert!(guide.find("\n- logseq_check_links:") < guide.find("\n- logseq_memory_view:"));
         assert!(guide.find("\n- logseq_memory_rename:") < guide.find("\n## Prompts"));
-        assert!(!build_guide(false).contains("logseq_memory_"));
+        assert!(!build_guide(MemoryText::Off).contains("logseq_memory_"));
     }
 }

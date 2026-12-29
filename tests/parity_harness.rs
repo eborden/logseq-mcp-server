@@ -381,8 +381,9 @@ fn the_server_gets_a_sandboxed_home_so_one_that_ignores_the_config_variable_find
     } else {
         assert!(!env.contains_key("CFFIXED_USER_HOME"));
     }
-    // Tips are left at their default, whatever the caller had set
+    // Tips are left at their default, whatever the caller had set, and the caller's project is not passed on
     assert_eq!(text("LOGSEQ_MCP_TIPS"), None);
+    assert_eq!(env.get("CLAUDE_PROJECT_DIR"), Some(&None), "not removed");
     let _ = fs::remove_dir_all(&dir);
 }
 

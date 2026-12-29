@@ -22,6 +22,8 @@ export function sandboxedEnv(configPath: string, home: string, now: number = PAR
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
   delete env.LOGSEQ_MCP_TIPS;
+  // no server reads the folder the caller is in (ADR-0050)
+  delete env.CLAUDE_PROJECT_DIR;
   env.LOGSEQ_MCP_CONFIG = configPath;
   env.LOGSEQ_MCP_NOW = String(now);
   env.TZ = PARITY_TZ;
