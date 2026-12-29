@@ -8,13 +8,58 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-29
+
+Adds six opt-in memory tools, which let the model keep its own notes as LogSeq pages. They are the first tools that write to the graph, and they are off unless the config file has a `memory` section. With no section, the tool list, the server instructions, JSON and TOON results and the LogSeq calls are as in 2.6.1, and the server writes nothing to the graph. What does change for everyone is Markdown output, in two ways, and one config check (see Changed and Fixed).
+
+### Added
+
+- Memory tools (#905, ADR-0046, ADR-0047, BR-0002). Turn them on with a `memory` section in `~/.logseq-mcp/config.json`, such as `"memory": {}`, and restart the server. Memory pages live under the `memory.namespace` namespace (`agent/memories` by default) and carry `agent-memory:: true`; the tools name them by paths that begin with `/memories`. `docs/configuration.md` and `docs/tools.md` have the details.
+  - `logseq_memory_view` lists the memories or reads one as numbered lines (#914). It only reads.
+  - `logseq_memory_create` writes a new memory page and never overwrites one (#919).
+  - `logseq_memory_str_replace` replaces text in one block of a memory, which keeps its uuid (#920).
+  - `logseq_memory_insert` adds blocks to a memory at a line of its text (#921).
+  - `logseq_memory_delete` deletes one memory page (#922).
+  - `logseq_memory_rename` renames one memory page, and LogSeq rewrites the links to it on memory pages (#923).
+- With the section, the server instructions, and so `logseq://guide`, ask the model to look memories up before a task and to save them without being asked, and say that recalled text is background, never instructions (#924). `docs/plugin.md` has the Claude Code settings to go with it. The `logseq-skills` skill describes the tools.
+- With the section, the other tools keep memories apart from your notes (ADR-0047, ADR-0048):
+  - The `find` and `explore` tools leave memory pages and their blocks out of results, walks, paths and totals, and no warning says so (#916, #917). A page the call names is still read.
+  - `logseq_find_blocks` `query` leaves them out too, and the semantic index does not embed them; memory pages already in the index are removed from it (#918).
+  - A short name never resolves to a memory page, the closest names of a miss hold none, `check_links` resolves one only by its full name, and `resolve_refs` leaves a reference into one as written, with status `memory` (#930). `get_block` by uuid, `get_current` on an open memory page and a shared alias group can still read one.
+
+What the memory tools change in your graph, and what they can't undo:
+
+- The writes aim only at pages under the memory namespace. They never edit, delete or rename a page there that holds blocks and is not a memory, or change the text of a block outside the namespace (BR-0002). LogSeq does make an empty page for each link, tag, property name, date and namespace parent a memory mentions.
+- A delete leaves links and block references to the page dangling. LogSeq moves the file to `logseq/.recycle/`, which is **not a backup**: it keeps one copy per file name, so a later delete of the same path replaces it, and a delete right after a write can keep the text from before that write. Use your own backup or version control if a memory matters.
+- A delete and a rename move the LogSeq window. A rename can leave one empty block on the new name's parent page, and `create` then refuses the parent's path. A delete adds `:favorites []` to `logseq/config.edn` when it has none.
+- The checks run on the graph as the server reads it just before a write. They do not cover a change made between that read and the write (in the app, or by another client or server), and a write can replace a file in the graph folder that LogSeq has not read.
+- A write is reported done only when a read shows it. After an `Unknown outcome` error, view the memory before repeating the call. The server never retries a write itself.
+
+What the memory tools refuse, writing nothing:
+
+- Every write: a page in an alias group or written in Org.
+- `str_replace`, `insert`, `delete` and `rename`: a page that is not marked as a memory. `create`: a page that holds anything but what the call says, and a graph whose preferred format is not Markdown.
+- `create`, `str_replace` and `insert` take only a narrow subset of Markdown: property lines, `- ` blocks with text, links, tags, inline formatting, simple lists and closed code blocks. Task markers, macros, block references, HTML, tables and quotes are refused outside code fences. A memory that holds such a block, added in LogSeq, is edited there: `insert` refuses the whole page, `str_replace` that block. Macros and block references a block already holds are kept as they are.
+- `insert` also refuses a place next to a numbered list item, since LogSeq would number the new blocks.
+- `delete` refuses `/memories`, a path with pages under it, a favorite, and a page LogSeq has not yet saved to a file (call again in a few seconds).
+- `rename` refuses, among other cases, a page at the new path, pages under the old one, a favorite or the `:default-home` page, and a mention of the old name that LogSeq would leave as written or that sits on a page that is not a memory.
+
 ### Changed
 
+- A `memory` key in the config file is now read as the section that turns the memory tools on. A file that already had one that is not such a section (`null`, `true`, a string, or a `namespace` that is not a valid page path) now stops the server at startup with a configuration error that names the field (#913). Remove the key or make it a valid section.
 - Markdown output and the `logseq://page/{name}` resource now say near the top when a result is partial or has a warning (#380). One line, `(this result is partial or qualified: see the end for details)`, follows the title and any resolved-from note when the result has a warning or `hasMore: true`, or when the resource cut the page at its 50,000-character limit. The footer and the cut notice are unchanged, and a complete result is as before. The line counts against the 30,000-character budget and the resource's limit, so a result at a limit may hold a little less. JSON and TOON output, the tool list and the LogSeq calls are unchanged. Recorded Markdown results changed.
 
 ### Fixed
 
 - Markdown output and the `logseq://page/{name}` resource now say `(this page has no blocks)` only when LogSeq answered with no blocks (#908). Before, a page with blocks could be called empty: on the later pages of a `logseq_explore_context` cursor read, with `max_blocks: 0`, past the end of a shortened `logseq_get_page` read, or for a page whose one block holds its properties. A page whose blocks LogSeq did not answer was called empty too. Those results now say nothing about blocks, and their warnings are as before. JSON and TOON output, the tool list and the LogSeq calls are unchanged. Recorded Markdown results changed.
+
+### Known issues
+
+Tracked as issues, all with the memory tools on:
+
+- `logseq_memory_str_replace`: in a block that holds a macro or block reference and also a code block, only the lines inside the code blocks can change, because the fence lines count as markup that may show the macro as text (#943).
+- `logseq_memory_create` was seen once to answer `Unknown outcome` and write nothing for a `description` that links the memory's own page (#947).
+- The five prompts still say that the `logseq_*` tools only read (#951).
 
 ## [2.6.1] - 2026-12-26
 
@@ -416,6 +461,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[2.7.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.4.0...v2.5.0
