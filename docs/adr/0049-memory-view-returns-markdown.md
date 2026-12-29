@@ -86,7 +86,7 @@ So a memory line that reads `---` shows as `7<TAB>---`, and a description that r
 
 ## Status
 
-proposed
+accepted
 
 Date: 2026-12-29
 
