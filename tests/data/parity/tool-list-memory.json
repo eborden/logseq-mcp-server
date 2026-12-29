@@ -120,5 +120,42 @@
         }
       }
     }
+  },
+  {
+    "name": "logseq_memory_insert",
+    "title": "Add to a memory",
+    "annotations": {
+      "title": "Add to a memory",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "description": "Insert blocks into a memory after line insert_line of logseq_memory_view's text, which must end a block: first under that block if it has children, else after it. Same blocks already there: nothing changes. After an unknown outcome, view before repeating. Can't find: a memory or its lines; use logseq_memory_view.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "path",
+        "insert_line",
+        "insert_text"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The memory's path, such as /memories/terse-prs",
+          "type": "string"
+        },
+        "insert_line": {
+          "description": "The line of view's text to add after; the last property line is the earliest",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "insert_text": {
+          "description": "\"- \" lines are blocks, indented to nest; no property lines",
+          "type": "string"
+        }
+      }
+    }
   }
 ]

@@ -413,6 +413,20 @@ fn judge_content(held: &str, result: &str, matched: Range<usize>) -> Result<(), 
     unsafe_content(result).map_or(Ok(()), |reason| Err(Refused::Adds(reason)))
 }
 
+/// Whether a block, as held, is in the form an edit is made in, for `insert`, which adds blocks only to a page whose
+/// blocks all are: markup outside it can take the lines that follow into its block. `Err(None)` when the block that
+/// holds the page's properties has a line that is not one.
+pub(super) fn held_form(block: Text<'_>) -> Result<(), Option<Reason>> {
+    let content = block.content.trim_matches(PADDING);
+    if !block.holds_properties {
+        return unsafe_content(content).map_or(Ok(()), |reason| Err(Some(reason)));
+    }
+    properties_form(content, Refused::Held).map_err(|refused| match refused {
+        Refused::Held(reason) => Some(reason),
+        _ => None,
+    })
+}
+
 /// A property key as LogSeq reads it.
 fn normalized(key: &str) -> String {
     key.to_lowercase().replace('_', "-")
