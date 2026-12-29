@@ -6,8 +6,6 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
-
 use super::{queries, wire};
 use crate::client::LogseqClient;
 use crate::edn::{PageId, PageName};
@@ -19,20 +17,16 @@ pub(super) const NO_ANSWER: &str = "LogSeq returned no answer to a memory read (
                                     Retry in a moment, or call logseq_get_graph to check which graph is open.";
 
 /// One memory in a list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memory {
     /// The path that names it, or `None` for a page adopted under a name no path can spell (a blank, a dot, past the
     /// bounds of a path): it is listed by page name all the same
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// The page's name as the user wrote it, which the other tools take
     pub page: String,
-    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// The page's `:block/name`, which the list is in the order of
-    #[serde(skip)]
     pub name: String,
 }
 

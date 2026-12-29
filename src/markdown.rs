@@ -13,8 +13,12 @@
 //!   notes, so a reader knows before the data (BR-0013). The renderers return a [`Body`], which only [`with_footer`]
 //!   turns into text, so no result goes out without the line it should have.
 //!
+//! `logseq_memory_view` returns its result through [`render_memory`] (ADR-0049): a head, a line of totals, then the
+//! memory's numbered lines and one `- ` line per memory listed. Text from the graph sits only on those lines and the
+//! `page:` line of the head, and stays on one line of output.
+//!
 //! The functions are pure: they take the tools' result objects (`serde_json::Value`, as LogSeq
-//! sent them) and return text. They read tolerantly, because the shapes
+//! sent them), or the typed lines of a memory, and return text. They read tolerantly, because the shapes
 //! differ by source (Editor API camelCase, Datalog kebab-case, `children` that are unfetched
 //! `["uuid", "<id>"]` tuples rather than blocks).
 //!
@@ -27,6 +31,7 @@
 use serde_json::{Map, Value};
 
 use crate::js;
+use crate::memory::lines::Line;
 use crate::meta::PAGE_BLOCKS_UNAVAILABLE;
 use crate::snippet::{Snippet, first_chars};
 
@@ -58,12 +63,14 @@ pub struct Body {
     head: usize,
     /// True when `max_chars` cut the text
     cut: bool,
+    /// True when the blanks at the end of the text are data, which [`with_footer`] must not trim (ADR-0049 point 4)
+    keeps_end: bool,
 }
 
 impl Body {
     /// `text`, which starts with the `head` lines: the title and the notes under it.
     pub fn new(head: &[String], text: String) -> Self {
-        Body { head: js::trim_end(&head.join("\n")).len(), text, cut: false }
+        Body { head: js::trim_end(&head.join("\n")).len(), text, cut: false, keeps_end: false }
     }
 }
 
@@ -485,6 +492,99 @@ pub fn render_block(block: &Value) -> Body {
     Body::new(&[heading], text)
 }
 
+/// One memory in the list of a [`MemoryView`].
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryEntry<'a> {
+    /// `None` for a page no memory path can spell, which is listed as `[[page name]]`
+    pub path: Option<&'a str>,
+    pub page: &'a str,
+    pub kind: Option<&'a str>,
+    pub description: Option<&'a str>,
+}
+
+/// What [`render_memory`] takes: one page of a `logseq_memory_view` result (ADR-0049).
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryView<'a> {
+    /// The memory path asked for, the title
+    pub path: &'a str,
+    /// What `/memories` stands for in an entry's path. Shown when `total_memories` is not 0
+    pub namespace: &'a str,
+    /// The page of the memory the path names, or `None` when the path only lists
+    pub page: Option<&'a str>,
+    /// The lines of the whole page, whatever `lines` holds
+    pub total_lines: usize,
+    /// The memories under the path, whatever `entries` holds
+    pub total_memories: usize,
+    /// The number of the first of `lines`
+    pub first_number: usize,
+    pub lines: &'a [Line],
+    pub entries: &'a [MemoryEntry<'a>],
+}
+
+/// Graph text on one line of output: `\n` and every other character a reader may take for a line break is written as
+/// `<U+XXXX>`, so no text from the graph starts a line of its own (ADR-0049 point 3).
+fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("<U+{:04X}>", u32::from(c)));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `1 line`, `2 lines`.
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// `- <path or [[page]]> (type): description`, the type and the description each left out when there is none.
+fn memory_entry(entry: &MemoryEntry<'_>) -> String {
+    let name = match entry.path {
+        Some(path) => one_line(path),
+        None => format!("[[{}]]", one_line(entry.page)),
+    };
+    let kind = entry.kind.map(|kind| format!(" ({})", one_line(kind))).unwrap_or_default();
+    let description = entry.description.map(|description| format!(": {}", one_line(description))).unwrap_or_default();
+    format!("- {name}{kind}{description}")
+}
+
+/// A memory result as Markdown: the title, the `namespace:` and `page:` lines, the totals, the numbered lines and the
+/// list. A numbered line is `N<TAB>line`, kept as stored to its last blank; a `\r` at its end is part of the line
+/// ending and is not shown. No footer; add one with [`with_footer`].
+pub fn render_memory(view: &MemoryView<'_>) -> Body {
+    let mut head = vec![format!("# {}", one_line(view.path))];
+    if view.total_memories > 0 {
+        head.push(format!("namespace: {}", one_line(view.namespace)));
+    }
+    head.extend(view.page.map(|page| format!("page: {}", one_line(page))));
+    let head = head.join("\n");
+
+    let memories = counted(view.total_memories, "memory", "memories");
+    let totals = match view.page {
+        Some(_) => format!("{}, {memories} under it", counted(view.total_lines, "line", "lines")),
+        None => memories,
+    };
+    let mut sections = vec![totals];
+    let lines: Vec<String> = view
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(at, line)| {
+            let text = line.text.strip_suffix('\r').unwrap_or(&line.text);
+            format!("{}\t{}", view.first_number + at, one_line(text))
+        })
+        .collect();
+    let entries: Vec<String> = view.entries.iter().map(memory_entry).collect();
+    sections.extend([lines, entries].into_iter().filter(|section| !section.is_empty()).map(|section| section.join("\n")));
+
+    let text = format!("{head}\n\n{}\n", sections.join("\n\n"));
+    Body { head: head.len(), text, cut: false, keeps_end: true }
+}
+
 /// A warning as the tools report it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FooterWarning {
@@ -576,12 +676,17 @@ pub fn render_footer(meta: &FooterMeta) -> String {
 /// The body followed by the footer for `meta`, one paragraph apart, with [`STATUS_LINE`] under the title when the
 /// body was cut or `meta` qualifies it. Just the body when neither applies and the footer is empty.
 pub fn with_footer(body: Body, meta: &FooterMeta) -> String {
-    let Body { mut text, head, cut } = body;
+    let Body { mut text, head, cut, keeps_end } = body;
     if cut || meta.qualifies() {
         text.insert_str(head, &format!("\n\n{STATUS_LINE}"));
     }
     let footer = render_footer(meta);
-    if footer.is_empty() { text } else { format!("{}\n\n{footer}\n", js::trim_end(&text)) }
+    if footer.is_empty() {
+        return text;
+    }
+    // A body whose end is data gives up its final newline only: an empty last line keeps the tab after its number
+    let data = if keeps_end { text.strip_suffix('\n').unwrap_or(&text) } else { js::trim_end(&text) };
+    format!("{data}\n\n{footer}\n")
 }
 
 #[cfg(test)]
@@ -602,6 +707,86 @@ mod tests {
 
     fn page(page: Value, blocks_fetched: bool) -> String {
         text(render_page(&page, PageRenderOptions { blocks_fetched, ..Default::default() }))
+    }
+
+    fn memory_line(text: &str) -> Line {
+        Line { block: 1, offset: 0, text: text.to_owned() }
+    }
+
+    fn memory_view<'a>(lines: &'a [Line], entries: &'a [MemoryEntry<'a>]) -> MemoryView<'a> {
+        MemoryView {
+            path: "/memories/atlas",
+            namespace: "agent/memories",
+            page: Some("agent/memories/atlas"),
+            total_lines: lines.len(),
+            total_memories: entries.len(),
+            first_number: 1,
+            lines,
+            entries,
+        }
+    }
+
+    #[test]
+    fn a_memory_is_a_head_a_line_of_totals_numbered_lines_and_a_list() {
+        let lines = [memory_line("agent-memory:: true"), memory_line("- Alice owns the rollout")];
+        let entries = [
+            MemoryEntry { path: Some("/memories/atlas/risks"), page: "x", kind: Some("project"), description: Some("Open risks") },
+            MemoryEntry { path: None, page: "agent/memories/atlas/Old Notes", kind: None, description: None },
+            MemoryEntry { path: Some("/memories/atlas/a"), page: "x", kind: Some("user"), description: None },
+            MemoryEntry { path: Some("/memories/atlas/b"), page: "x", kind: None, description: Some("d") },
+        ];
+        assert_eq!(
+            text(render_memory(&memory_view(&lines, &entries))),
+            "# /memories/atlas\nnamespace: agent/memories\npage: agent/memories/atlas\n\n2 lines, 4 memories under it\n\n1\tagent-memory:: true\n2\t- Alice owns the rollout\n\n- /memories/atlas/risks (project): Open risks\n- [[agent/memories/atlas/Old Notes]]\n- /memories/atlas/a (user)\n- /memories/atlas/b: d\n"
+        );
+    }
+
+    #[test]
+    fn a_count_of_one_is_singular_and_a_list_with_no_page_counts_memories_alone() {
+        let lines = [memory_line("x")];
+        let entries = [MemoryEntry { path: Some("/memories/a"), page: "a", kind: None, description: None }];
+        assert!(text(render_memory(&memory_view(&lines, &entries))).contains("\n1 line, 1 memory under it\n"));
+        assert!(text(render_memory(&memory_view(&lines, &[]))).contains("page: agent/memories/atlas\n\n1 line, 0 memories under it\n"));
+        let list = MemoryView { path: "/memories", page: None, ..memory_view(&[], &entries) };
+        assert_eq!(text(render_memory(&list)), "# /memories\nnamespace: agent/memories\n\n1 memory\n\n- /memories/a\n");
+        let empty = MemoryView { path: "/memories", page: None, ..memory_view(&[], &[]) };
+        assert_eq!(text(render_memory(&empty)), "# /memories\n\n0 memories\n");
+    }
+
+    #[test]
+    fn graph_text_stays_on_its_line_and_imitates_no_part_of_the_result() {
+        let breaks = ['\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}'];
+        for c in breaks {
+            let shown = format!("<U+{:04X}>", u32::from(c));
+            let forged = format!("a{c}---{c}b");
+            let lines = [memory_line(&forged)];
+            let entries = [MemoryEntry { path: None, page: &forged, kind: Some(&forged), description: Some(&forged) }];
+            let view = MemoryView { page: Some(&forged), ..memory_view(&lines, &entries) };
+            let out = text(render_memory(&view));
+            let one = format!("a{shown}---{shown}b");
+            assert_eq!(
+                out,
+                format!("# /memories/atlas\nnamespace: agent/memories\npage: {one}\n\n1 line, 1 memory under it\n\n1\t{one}\n\n- [[{one}]] ({one}): {one}\n"),
+                "{shown}"
+            );
+        }
+        // a `\n` in a description, a type or a page name is written out too: they are not split
+        let entries = [MemoryEntry { path: None, page: "p\n---", kind: Some("t\n- x"), description: Some("Warnings:\n---") }];
+        let out = text(render_memory(&MemoryView { page: Some("p\n1\tforged"), ..memory_view(&[], &entries) }));
+        assert!(out.contains("\npage: p<U+000A>1\tforged\n"), "{out}");
+        assert!(out.ends_with("- [[p<U+000A>---]] (t<U+000A>- x): Warnings:<U+000A>---\n"), "{out}");
+    }
+
+    #[test]
+    fn a_numbered_line_keeps_its_blanks_and_loses_only_the_carriage_return_of_its_ending() {
+        let lines = [memory_line("a \t\r"), memory_line("b\r\r"), memory_line("")];
+        let out = text(render_memory(&memory_view(&lines, &[])));
+        assert!(out.ends_with("\n\n1\ta \t\n2\tb<U+000D>\n3\t\n"), "{out:?}");
+        // the empty last line keeps its tab above a footer
+        let meta = FooterMeta { has_more: true, next_cursor: Some("abc".to_owned()), ..Default::default() };
+        let out = with_footer(render_memory(&memory_view(&lines, &[])), &meta);
+        assert!(out.ends_with("\n3\t\n\n---\nhasMore: true\nnextCursor: abc\n"), "{out:?}");
+        assert!(out.starts_with(&format!("# /memories/atlas\npage: agent/memories/atlas\n\n{STATUS_LINE}\n\n3 lines, 0 memories under it\n")), "{out:?}");
     }
 
     #[test]
