@@ -18,7 +18,7 @@ The five that write change only memory pages, never the user's notes. LogSeq sti
 | The job | Use |
 |---------|-----|
 | What the user prefers, corrected, approved or decided in an earlier session | `logseq_memory_view` |
-| What the user's notes say about a topic, person or period | `get`, `find` or `explore`. They leave memory pages out, and so does semantic search, so what you saved is not taken for what the user wrote |
+| What the user's notes say about a topic, person or period | `get`, `find` or `explore`. `find`, `explore` and semantic search leave memory pages out, so what you saved is not taken for what the user wrote |
 | Keep a preference, a correction, a decision or a pointer to an outside source | A memory write tool |
 | Write in a journal or another note | Not a memory tool: they can't |
 
@@ -35,7 +35,7 @@ A `get` tool still reads a memory page you name in full (`logseq_memory_view` gi
 
 A path is `/memories` or `/memories/<name>/...`, names of lowercase letters and digits joined by single `-` or `_`. It is matched exactly: not a page name, no aliases or dates.
 
-A write answers `changed`: `false` means the graph already held that. After an `Unknown outcome` error, view the memory before you repeat the call. A refusal says why and writes nothing.
+A write answers `changed`: `false` means the graph already held that. After an `Unknown outcome` error, view the memory before you repeat the call. A refusal says why and writes nothing. No write changes a page that is in an alias group or written in Org.
 
 ## logseq_memory_view
 
@@ -92,7 +92,7 @@ It never overwrites: a repeat changes nothing, and other content at the path is 
 | `old_str` | string | Text that occurs exactly once in the page, within one block, without the view's line numbers, bullets or indent |
 | `new_str` | string | What replaces it; empty removes it |
 
-The block keeps its uuid. An edit a retry would apply again is refused: give a longer `old_str`. A block holding markup that `file_text` would refuse is edited in LogSeq instead.
+The block keeps its uuid. An edit a retry would apply again is refused: give a longer `old_str`. Macros, block references and property lines a block already holds stay as they are, and none can be added. Where markup in the block may show a macro or reference as text, only the lines inside its code blocks can change. A block holding other markup that `file_text` would refuse (a task marker, a schedule, HTML) is edited in LogSeq.
 
 **Can't find:** a memory or its text. View it first.
 
@@ -118,6 +118,8 @@ The block keeps its uuid. An edit a retry would apply again is refused: give a l
 
 The blocks become the first children of the block that ends at that line if it has children, and otherwise follow it. Blocks already there change nothing.
 
+Refused, whatever `insert_line` you give: a memory with any block `str_replace` would not edit (a task marker, a schedule or HTML added in LogSeq), even far from the new blocks. Also refused: a place right after a numbered-list item, or above a numbered first child, since LogSeq would number the new blocks.
+
 **Can't find:** a memory or its lines. View it first, for the line numbers.
 
 **Example 1.** Add the reason after the memory's only block (three property lines, then the block on line 4).
@@ -138,7 +140,9 @@ The blocks become the first children of the block that ends at that line if it h
 |-----------|------|--------------|
 | `path` | string | The memory to delete |
 
-Links and block references to it are left dangling, and LogSeq's recycled copy is no backup. Refused: `/memories`, a path with pages under it and a favorite. A missing path is an error, so a repeat deletes nothing.
+Links and block references to it are left dangling, and LogSeq's recycled copy is no backup. A missing path is an error, so a repeat deletes nothing.
+
+Refused: `/memories`, a path with pages under it, a favorite, a page that is not a memory (or whose first block lost the `agent-memory:: true` line), and a page LogSeq has not yet saved to a file, as can happen right after `create`: call again in a few seconds.
 
 **Can't find:** the memory's path. View the list.
 
@@ -161,7 +165,9 @@ Links and block references to it are left dangling, and LogSeq's recycled copy i
 | `old_path` | string | The memory |
 | `new_path` | string | Its new path, where no page is yet |
 
-LogSeq rewrites the links to it on memory pages. Refused when a block or title of a page that is not a memory names it, among other cases. A missing `old_path` is an error that says whether `new_path` exists.
+LogSeq rewrites the links to it on memory pages. A missing `old_path` is an error that says whether `new_path` exists.
+
+Refused, among other cases: a page at `new_path` (one only a link made counts), pages under `old_path`, a favorite or the page the graph opens on, another page's title holding the name in a `[[link]]` or `#tag`, and a block on a page that is not a memory naming it.
 
 **Can't find:** the memory's path. View the list.
 
