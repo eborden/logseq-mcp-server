@@ -46,7 +46,7 @@ A write answers `changed`: `false` means the graph already held that. After an `
 | `include_global` | boolean | For `/memories/projects/<name>` only: whether the global memories are listed too (default `true`) |
 | `cursor` | string | The `nextCursor` of the previous result, passed alone |
 
-Pass `path` or `cursor`, not both. A missing path and a page that is not a memory are two different errors.
+Pass `path` or `cursor`, not both. A missing path and a page that is not a memory are two different errors, except at a scope path (below).
 
 **Scopes.** A memory about the user goes under `/memories/global/`, and one about a project under `/memories/projects/<name>/`. Viewing `/memories/projects/<name>` lists the project's memories and the global ones. `/memories/global`, `/memories/projects` and a project folder with nothing to list answer `0 memories`, not an error.
 
