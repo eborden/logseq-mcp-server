@@ -34,7 +34,8 @@ import {
  * A failure names the file, the line and the bad token or argument.
  *
  * MIN_EXAMPLES_PER_TOOL is 2 since the skills rewrite (#497), which split the tool reference by type, gave every tool
- * a section and deleted the section allowance. MISSING_SECTION_ALLOWANCES stays as the place to list a section gap a
+ * a section and deleted the section allowance. The memory tools (ADR-0047) are held to the same rules (#924): the
+ * checked list is the recorded tools and the recorded memory tools. MISSING_SECTION_ALLOWANCES stays as the place to list a section gap a
  * later tool needs time to fill. An entry may only be removed: the guard fails once the heading exists, so the entry is
  * deleted with it.
  */
@@ -49,16 +50,15 @@ const TOOL_REFERENCE_PATHS: readonly string[] = [
   'references/tools/find.md',
   'references/tools/explore.md',
   'references/tools/check.md',
+  // the `memory` kind (ADR-0047), whose tools are recorded in tool-list-memory.json
+  'references/tools/memory.md',
 ];
 
 /** The minimum number of `json tool=<name>` examples per tool (#497: the worked examples are checked against the schema). */
 const MIN_EXAMPLES_PER_TOOL = 2;
 
-/**
- * Tools the tool reference has no heading (and so no examples) for yet. The memory tools are off unless a config turns
- * them on (ADR-0047), and the skill describes their kind in #924, which deletes the entry.
- */
-const MISSING_SECTION_ALLOWANCES: readonly string[] = ['logseq_memory_view', 'logseq_memory_create', 'logseq_memory_str_replace', 'logseq_memory_insert', 'logseq_memory_delete', 'logseq_memory_rename'];
+/** Tools the tool reference has no heading (and so no examples) for yet. None since #924 added the memory kind. */
+const MISSING_SECTION_ALLOWANCES: readonly string[] = [];
 
 describe('the skills name only real tools (#486)', () => {
   const tools = [TOOL_LIST_FILE, MEMORY_TOOL_LIST_FILE].flatMap(file => JSON.parse(readFileSync(file, 'utf-8')) as RecordedTool[]);

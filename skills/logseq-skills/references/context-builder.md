@@ -246,7 +246,7 @@ Read `pages` and `total`. If it is empty, the property may be on a block and not
 - Search once and stop when results are poor: check the vocabulary with `logseq_find_pages`, then retry
 - Return raw uuids without context
 - Suggest creating pages unless asked
-- Modify LogSeq structure (these tools are read-only)
+- Modify the user's notes (the tools used here are read-only; the opt-in memory tools write only memory pages)
 
 ## Common Pitfalls
 
@@ -267,6 +267,6 @@ Read `pages` and `total`. If it is empty, the property may be on a block and not
 2. **One high-level call before several small ones**: `logseq_explore_context` replaces a chain of searches
 3. **Multi-indicator task queries**: markers and properties
 4. **Synthesis over raw data**: context and recommendations, with sources
-5. **Read-only**: you are helping the user use their own notes, not imposing structure
+5. **Read-only on notes**: you are helping the user use their own notes, not imposing structure
 
 For the parameters of each tool, see `tools/get.md`, `tools/find.md`, `tools/explore.md` and `tools/check.md`.
