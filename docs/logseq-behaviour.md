@@ -154,6 +154,8 @@ What the block parser (mldoc) did with content written through `insertBatchBlock
 - [ ] It writes `logseq/config.edn` (hand check, #922). With no `:favorites` there, it adds `:favorites []`. A favorite of the deleted page, compared without case, is taken out of the list. A list that does not name it was left as written, and `:default-home` naming the page was left and did not bring the page back.
 - [ ] `logseq/.recycle/pages_<file name>` is one file per name: a second delete of a page with that file name replaces the first copy, with no other copy (hand check, #922).
 - [ ] The recycled copy is the file as it was on disk. A delete within about a second of a write keeps the text of before that write, and a page deleted before its file was first saved leaves no copy at all. No deleted file came back (hand check, #922).
+- [ ] A new page gets `:block/file` when LogSeq first saves it, 1 to 2 s after `createPage`, and the file on disk follows within 0.1 s. A delete from the moment the page has it left a copy, even before the file was on disk (hand check, #922).
+- [ ] A page only a `[[link]]` made stays after the link is removed. `deletePage` removes it, and with the link still written it comes back when the linking file is read again (hand check, #922).
 - [ ] Deleting a page being edited kept the typed block in the recycled copy (hand check, #922).
 - [ ] The page property can outlast its line: after `removeBlockProperty` took `agent-memory` out of the first block, `:block/properties` still held it (hand check, #922).
 
