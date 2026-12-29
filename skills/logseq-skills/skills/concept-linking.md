@@ -75,7 +75,7 @@ Match whatever the file already uses. Mixing tabs and spaces breaks the outline.
 
 ### Step 4: Check Whether Writes Are Available
 
-The LogSeq MCP server is commonly read-only, exposing query tools with no write counterpart. Check the tools actually available to you this session. If a write tool exists, prefer it. If not, edit the file on disk with the normal file-editing tools, which is a supported path because LogSeq reads these markdown files as its source of truth.
+The LogSeq MCP server can't edit a note: its query tools are read-only, and its opt-in memory tools write only memory pages. Check the tools actually available to you this session. If a tool that can edit the note exists, prefer it. If not, edit the file on disk with the normal file-editing tools, which is a supported path because LogSeq reads these markdown files as its source of truth.
 
 Either way, **keep a copy of the pre-edit file** so the gate in step 8 has the text from before the edit:
 
