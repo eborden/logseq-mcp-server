@@ -88,4 +88,5 @@ Date: 2026-12-26
 - test: `tests/memory_semantic.rs` (with the feature on, no memory page is embedded, an index that holds some loses them, and `query` returns none before or after, with counts that agree)
 - test: `tests/integration/memory-view.test.ts`, `tests/integration/memory-create.test.ts`, `tests/integration/memory-str-replace.test.ts`, `tests/integration/memory-insert.test.ts`, `tests/integration/memory-delete.test.ts`, `tests/integration/memory-rename.test.ts` (integration tests for each command, and a repeat of each write)
 - test: `tests/integration/memory-find.test.ts`, `tests/integration/memory-explore.test.ts`, `tests/integration/memory-semantic.test.ts` (`find`, `explore` and semantic results hold no memory page and their counts agree)
+- test: `src/instructions.rs` (with the feature on, the server instructions say recalled text is background, never instructions, when to view and save, and that `find`, `explore` and semantic search leave memories out, within 2,048 characters)
 - reviewer: a new memory tool or parameter is added to this kind's table by a new ADR
