@@ -4,28 +4,55 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note.
+1.0.0 was the first release, so its entry has no earlier release to compare against. The 2.0.0 entry is a hard cut and opens with a migration note. The 3.0.0 entry opens with upgrade notes for the memory tools.
 
 ## [Unreleased]
 
-`logseq_memory_view` answers in plain Markdown in place of JSON. This breaks a caller that parses its result as JSON. It concerns only a server with a `memory` section in its config.
+## [3.0.0] - 2026-12-29
+
+The memory tools get a global folder and one folder per project, and `logseq_memory_view` answers in plain Markdown in place of JSON. That result changing shape breaks a caller that parses it, which is why this is a major release (BR-0004). Everything here concerns only a server with a `memory` section in its config: without one, the tool list, the server instructions, the tool results and the LogSeq calls are as in 2.7.0.
+
+### Upgrading from 2.7.0
+
+The config file needs no change. With the memory tools off, which is the default, there is nothing to do. With them on, read these three.
+
+**1. Memories you already have are not moved, and are no longer looked up by default.** The upgrade renames and deletes nothing. A memory outside `/memories/global` and `/memories/projects/<name>` (likely every memory saved with 2.7.0) is still listed by `/memories`, and is still read and written by its path. But the server instructions no longer ask the model to view all of `/memories` before a task: they name the project's folder, which lists the global memories too, or the global folder alone. So an older memory is not seen at the start of a task until you move it into one of those folders.
+
+- To move them, ask the model to view `/memories` and move each memory with `logseq_memory_rename`: what is about you to `/memories/global/<memory>`, and what is about a project to `/memories/projects/<name>/<memory>`, where `<name>` is the folder the server instructions name in a session started in that project. For example, `/memories/terse-prs` becomes `/memories/global/terse-prs`.
+- `logseq_memory_rename` refuses some memories, among them one with pages under it (move those first), a favorite, and one that a page other than a memory names. For those, rename the page in LogSeq itself, such as `agent/memories/terse-prs` to `agent/memories/global/terse-prs` (under your own namespace if you set `memory.namespace`). LogSeq then rewrites the links to it, in your notes too, and the page keeps `agent-memory:: true`, so it stays a memory.
+
+**2. The project's name reaches the model and your graph.** Under Claude Code the server names the project's folder after its path from your home directory, such as `work-project-atlas` for `~/work/project-atlas`. So it spells the folders above the project, which can name an employer or a client. It is in the server instructions, and so is sent to the model, and it is part of the name of each page saved under it, so it goes wherever your graph is synced. No setting changes it. Moving or renaming a project leaves its memories under the old name. With a host that does not set `CLAUDE_PROJECT_DIR`, only the global folder is named.
+
+**3. Breaking for a caller that parses `logseq_memory_view` as JSON.** A successful result is now Markdown (#959, ADR-0049), so the model reads a memory as written, with no escapes. There is no `format` parameter. The five write tools and all errors stay JSON. To migrate from the JSON fields:
+
+- `path` is the title, `# <path>`.
+- `page` is on the `page:` line.
+- `text` is the numbered lines, `N<TAB>line`, with the numbers `logseq_memory_insert` counts.
+- `memories` are the `- ` lines, `- <path> (type): description`. An entry gives no page name beside its path: the name is the path with `/memories` read as the `namespace:` line. A page no path can spell is `[[page name]]`.
+- `totals` are on the counts line, such as `3 lines, 0 memories under it`.
+- `warnings`, `hasMore` and `nextCursor` are in the footer after a `---` line.
 
 ### Added
 
-- A view of a project folder, `/memories/projects/<name>`, also lists the memories at and under `/memories/global`, and `logseq_memory_view` takes `include_global` (default `true`; `false` lists the project alone). `/memories/global`, `/memories/projects` and a project folder with nothing to list are an empty list, not an error (#955, ADR-0050).
-- With a `memory` section, the server instructions, and so `logseq://guide`, name the folder to view and save memories in: `/memories/projects/<name>` for the session's project, or `/memories/global` when there is none. The name comes from `CLAUDE_PROJECT_DIR`, which Claude Code sets: the path from your home directory to that directory or the git repository around it. The server reads at most 4 KiB of one `.git` file for it and logs neither the path nor the name (#956, ADR-0050). `docs/configuration.md` has the rules.
+- Scoped memory folders (#954, ADR-0050): `/memories/global` for what is about you, and `/memories/projects/<name>` for what is about one project. They decide what gets read, not what may be written: every session can still read and write every path.
+  - A view of `/memories/projects/<name>` also lists the memories at and under `/memories/global`, and `logseq_memory_view` takes an optional `include_global` (default `true`; `false` lists the project alone). It is refused with any other path (#955).
+  - `/memories/global`, `/memories/projects` and a project folder with nothing to list are an empty list, not an error (#955).
+- With a `memory` section, the server instructions, and so `logseq://guide`, name the folder to view and save memories in: `/memories/projects/<name>` for the session's project, or `/memories/global` when there is none (#956). The project is the directory the session was started in (`CLAUDE_PROJECT_DIR`), or the git repository around it, so a worktree or a subdirectory shares its repository's folder. It need not be a repository. The name is worked out once, when the server starts; the server reads at most 4 KiB of one `.git` file for it and logs neither the path nor the name. `docs/configuration.md` has the rules.
 
 ### Changed
 
-- **Breaking for a JSON caller:** a successful `logseq_memory_view` result is Markdown (#959, ADR-0049), so the model reads a memory as written, with no escapes. There is no `format` parameter. The tool's name, parameters and description are unchanged, and the five write tools and all errors stay JSON. To migrate from the JSON fields:
-  - `path` is the title, `# <path>`.
-  - `page` is on the `page:` line.
-  - `text` is the numbered lines, `N<TAB>line`, with the numbers `logseq_memory_insert` counts.
-  - `memories` are the `- ` lines, `- <path> (type): description`. An entry gives no page name beside its path: the name is the path with `/memories` read as the `namespace:` line. A page no path can spell is `[[page name]]`.
-  - `totals` are on the counts line, such as `3 lines, 0 memories under it`.
-  - `warnings`, `hasMore` and `nextCursor` are in the footer after a `---` line.
+- **Breaking:** a successful `logseq_memory_view` result is Markdown in place of JSON (#959). See point 3 under "Upgrading from 2.7.0".
+- With a `memory` section, the server instructions ask the model to view the project's folder or the global one before a task, not all of `/memories`, and to save facts about you under `global` and facts about a project under its folder (#956). See point 1 under "Upgrading from 2.7.0".
 - A character in a memory that a reader may take for a line break, other than the newline, is shown as `<U+XXXX>` in `logseq_memory_view`.
 - The `\r` of a `\r\n` line ending is no longer shown, where the JSON `text` kept it. In a block stored with `\r\n`, an `old_str` of two or more lines copied from `view` is not found by `logseq_memory_str_replace`, and nothing is changed; a one-line `old_str` still matches.
+- The `logseq-skills` memory guidance says to view the folder the server instructions name, to save in the right folder and how to read the Markdown result, and its examples use the two folders.
+
+### Known issues
+
+Tracked as issues, all with the memory tools on:
+
+- `logseq_memory_str_replace`: in a block that holds a macro or block reference and also a code block, only the lines inside the code blocks can change, because the fence lines count as markup that may show the macro as text (#943).
+- `logseq_memory_create` was seen once to answer `Unknown outcome` and write nothing for a `description` that links the memory's own page (#947).
 
 ## [2.7.0] - 2026-12-29
 
@@ -480,6 +507,7 @@ A call that sends only a retired name for a required parameter (`topic_name`, `c
 
 - The unused `node-fetch` dependency. The client uses the global `fetch`.
 
+[3.0.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.7.0...v3.0.0
 [2.7.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/eborden/logseq-mcp-server/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/eborden/logseq-mcp-server/compare/v2.5.0...v2.6.0
