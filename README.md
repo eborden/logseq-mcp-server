@@ -23,7 +23,7 @@ You keep notes in LogSeq and want an AI assistant to use them: "what do I know a
 
 ## The tools
 
-10 tools in four kinds, named after what they do:
+10 tools in four kinds, named after what they do, plus six opt-in `memory` tools:
 
 | Kind | Tools | Use for |
 |---|---|---|
@@ -31,8 +31,7 @@ You keep notes in LogSeq and want an AI assistant to use them: "what do I know a
 | `find` | `find_blocks`, `find_pages` | Things that match a filter: text (or, with opt-in semantic search, a `query` in plain words), page, links, property, period |
 | `explore` | `explore_context`, `explore_network`, `explore_timeline` | Walking outward from a page: context, links, time |
 | `check` | `check_links` | A gate on a `[[link]]` pass before you save it |
-
-With a [`memory` section](docs/configuration.md#memory-tools-opt-in) in the config there are six more, of a fifth kind, `memory`: `memory_view`, `memory_create`, `memory_str_replace`, `memory_insert`, `memory_delete` and `memory_rename`. They keep the model's own notes as LogSeq pages under one namespace, and all but `memory_view` write. They are off by default.
+| `memory` (off by default) | `memory_view`, `memory_create`, `memory_str_replace`, `memory_insert`, `memory_delete`, `memory_rename` | The model's own notes, kept as LogSeq pages under one namespace; all but `memory_view` write. Turn on with a [`memory` section](docs/configuration.md#memory-tools-opt-in) |
 
 Long results are cut with a warning, never silently. Where a call can read on, the result has a `nextCursor` you pass back as `cursor`. Details, parameters, Markdown output, prompts and resources: [docs/tools.md](docs/tools.md).
 
