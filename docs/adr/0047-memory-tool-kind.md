@@ -86,5 +86,6 @@ Date: 2026-12-26
 - test: `tests/memory_find_calls.rs` (with the feature on, `find_pages` and `find_blocks` hold no memory page or block, and their totals and pages agree)
 - test: `tests/memory_explore_calls.rs` (with the feature on, the `explore` tools hold no memory page or block, walk through none, and their totals and pages agree; a page the call names is read)
 - test: `tests/memory_semantic.rs` (with the feature on, no memory page is embedded, an index that holds some loses them, and `query` returns none before or after, with counts that agree)
-- none-yet: #905 (integration tests for each command and a repeat of each write; `find`, `explore` and semantic results hold no memory page and their counts agree)
+- test: `tests/integration/memory-view.test.ts`, `tests/integration/memory-create.test.ts`, `tests/integration/memory-str-replace.test.ts`, `tests/integration/memory-insert.test.ts`, `tests/integration/memory-delete.test.ts`, `tests/integration/memory-rename.test.ts` (integration tests for each command, and a repeat of each write)
+- test: `tests/integration/memory-find.test.ts`, `tests/integration/memory-explore.test.ts`, `tests/integration/memory-semantic.test.ts` (`find`, `explore` and semantic results hold no memory page and their counts agree)
 - reviewer: a new memory tool or parameter is added to this kind's table by a new ADR
