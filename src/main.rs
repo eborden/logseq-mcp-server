@@ -5,6 +5,7 @@ use std::time::Duration;
 use logseq_mcp_server::client::LogseqClient;
 use logseq_mcp_server::config::load_config;
 use logseq_mcp_server::env::Env;
+use logseq_mcp_server::project::find_project;
 use logseq_mcp_server::semantic::boot;
 use logseq_mcp_server::semantic::search::SemanticSearch;
 use logseq_mcp_server::semantic::status::StatusCell;
@@ -53,6 +54,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Opt-in (ADR-0047): with no `memory` section no memory tool is listed or answers.
     if let Some(memory) = config.memory.clone() {
         server = server.with_memory(memory);
+        // ADR-0050: only the instructions of a server with memory name a project, so only then is one looked for. The
+        // lookup is given 2 seconds, and says nothing on stderr either way.
+        if let Some(project) = env.project_dir.as_ref().and_then(find_project) {
+            server = server.with_project(project);
+        }
     }
     // Opt-in (#781): with no `semantic` section there is no status, no task, no file and no call.
     let semantic = config.semantic.clone().map(|section| (section, Arc::new(StatusCell::new())));

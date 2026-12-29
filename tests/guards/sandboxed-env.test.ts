@@ -25,6 +25,17 @@ describe('sandboxedEnv', () => {
     expect(sandboxedEnv('/tmp/c.json', '/tmp/h', 5).LOGSEQ_MCP_NOW).toBe('5');
   });
 
+  it("passes no project directory on, so no server reads the caller's folder (ADR-0050)", () => {
+    const before = process.env.CLAUDE_PROJECT_DIR;
+    process.env.CLAUDE_PROJECT_DIR = '/tmp/project-atlas';
+    try {
+      expect(sandboxedEnv('/tmp/c.json', '/tmp/h').CLAUDE_PROJECT_DIR).toBeUndefined();
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+      else process.env.CLAUDE_PROJECT_DIR = before;
+    }
+  });
+
   it('leaves tips at their default, whatever the caller had set', () => {
     process.env.LOGSEQ_MCP_TIPS = 'off';
     try {

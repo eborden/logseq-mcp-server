@@ -88,6 +88,7 @@ export function serverEnv(configPath: string, home: string, options: ConnectOpti
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
   delete env.LOGSEQ_MCP_TIPS;
   delete env.LOGSEQ_MCP_NOW;
+  delete env.CLAUDE_PROJECT_DIR;
   env.LOGSEQ_MCP_CONFIG = configPath;
   env.LOGSEQ_MCP_TIPS = options.tips === false ? 'off' : 'on';
   if (options.now) env.LOGSEQ_MCP_NOW = String(options.now.getTime());

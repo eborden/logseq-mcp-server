@@ -432,6 +432,28 @@ describe('the cache is private to the user', () => {
   });
 });
 
+describe('the launcher passes the environment the server reads through', () => {
+  /** A stand-in server that says where it was told the session was started (ADR-0050). */
+  const SAYS_PROJECT_DIR = '#!/bin/sh\necho "project=$CLAUDE_PROJECT_DIR"\n';
+  const PROJECT_DIR = '/made-up/notes/Atlas Planning';
+
+  it('hands CLAUDE_PROJECT_DIR to a downloaded server, and to it again from the cache', async () => {
+    const release = makeRelease('release', { binary: SAYS_PROJECT_DIR });
+    for (const attempt of ['download', 'cache']) {
+      const result = await run({ LOGSEQ_MCP_RELEASE_BASE_URL: fileUrl(release.dir), CLAUDE_PROJECT_DIR: PROJECT_DIR });
+      expect(result.stdout, attempt).toBe(`project=${PROJECT_DIR}\n`);
+      expect(result.status, attempt).toBe(0);
+    }
+  });
+
+  it('hands it to a LOGSEQ_MCP_BINARY server too', async () => {
+    const binary = join(scratch, 'server');
+    writeExecutable(binary, SAYS_PROJECT_DIR);
+    const result = await run({ LOGSEQ_MCP_BINARY: binary, CLAUDE_PROJECT_DIR: PROJECT_DIR });
+    expect(result.stdout).toBe(`project=${PROJECT_DIR}\n`);
+  });
+});
+
 describe('the launcher is replaced by the server (exec)', () => {
   // The server reports its own pid and its parent. After `exec` its pid is the one the test started (the launcher's),
   // and its parent is the test process, so no launcher process is left beside it. A launcher that ran the server as a

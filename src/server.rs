@@ -16,8 +16,9 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use crate::client::LogseqClient;
 use crate::dates::Clock;
 use crate::env::FileDirs;
-use crate::instructions::server_instructions;
+use crate::instructions::{MemoryText, server_instructions};
 use crate::memory::{MemoryConfig, WriteLock};
+use crate::project::ProjectName;
 use crate::prompts;
 use crate::resources;
 use crate::semantic::search::SemanticSearch;
@@ -69,6 +70,8 @@ pub struct LogseqServer {
     semantic: Option<Arc<SemanticSearch>>,
     /// The memory tools (ADR-0047), when the config has a `memory` section. `None` lists none and refuses their names.
     memory: Option<MemoryConfig>,
+    /// The session's project (ADR-0050), which the instructions of a server with memory name
+    project: Option<ProjectName>,
     /// One memory write at a time (ADR-0046 point 6): one owner, shared by every clone of the server
     writes: Arc<WriteLock>,
 }
@@ -79,7 +82,7 @@ impl LogseqServer {
         // server must not hand out a key a client still holds
         let started = Clock::System.now_ms().max(0) as u64;
         let files = FileTextReader::new(Vec::new(), client.timeout());
-        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files, semantic: None, memory: None, writes: Arc::default() }
+        LogseqServer { client: Arc::new(client), tips_enabled, clock: Clock::System, snapshots: Arc::new(Snapshots::new(started)), files, semantic: None, memory: None, project: None, writes: Arc::default() }
     }
 
     /// The same server reading files from the directories `LOGSEQ_MCP_FILE_DIRS` names, besides the temp and graph
@@ -99,6 +102,18 @@ impl LogseqServer {
     pub fn with_memory(mut self, memory: MemoryConfig) -> Self {
         self.memory = Some(memory);
         self
+    }
+
+    /// The same server in `project`, whose memory folder the instructions then name (ADR-0050 point 6). It changes
+    /// nothing without [`Self::with_memory`].
+    pub fn with_project(mut self, project: ProjectName) -> Self {
+        self.project = Some(project);
+        self
+    }
+
+    /// What the instructions, and the guide that quotes them, say about memory.
+    fn memory_text(&self) -> MemoryText<'_> {
+        MemoryText::new(self.memory.is_some(), self.project.as_ref())
     }
 
     /// The tools this server has, as `tools/list` shows them.
@@ -133,7 +148,7 @@ impl ServerHandler for LogseqServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().enable_resources().build())
             .with_server_info(Implementation::new(SERVER_NAME, SERVER_VERSION))
-            .with_instructions(server_instructions(self.memory.is_some()))
+            .with_instructions(server_instructions(self.memory_text()))
     }
 
     async fn list_tools(
@@ -197,7 +212,7 @@ impl ServerHandler for LogseqServer {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let memory = self.memory.as_ref().map(|memory| &memory.namespace);
-        let result = resources::read_with(&self.client, &request.uri, memory).await?;
+        let result = resources::read_with(&self.client, &request.uri, memory, self.memory_text()).await?;
         Ok(if carries_cache_hints(&context) {
             result.with_ttl_ms(RESOURCE_READ_TTL_MS).with_cache_scope(RESOURCE_READ_CACHE_SCOPE).into()
         } else {
@@ -218,7 +233,8 @@ impl ServerHandler for LogseqServer {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::instructions::{MEMORY_SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS};
+    use crate::instructions::SERVER_INSTRUCTIONS;
+    use crate::project::name_of;
     use crate::tools::get_page;
     use rmcp::ServiceExt;
     use serde_json::{Value, json};
@@ -350,15 +366,27 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": {"name": "continue_on", "arguments": {"topic": "project atlas"}}}),
         ];
         let memory = MemoryConfig { namespace: crate::memory::Namespace::default() };
-        let on = exchange_server(&closed_port_url(), |server| server.with_memory(memory), &requests).await;
+        let project = name_of(std::path::Path::new("/home/alice/work/project-atlas"), Some(std::path::Path::new("/home/alice"))).unwrap();
+        let on = exchange_server(&closed_port_url(), |server| server.with_memory(memory.clone()), &requests).await;
+        let in_project = project.clone();
+        let named = exchange_server(&closed_port_url(), |server| server.with_memory(memory.clone()).with_project(in_project), &requests).await;
         let off = exchange(&closed_port_url(), &requests).await;
-        for (responses, instructions) in [(&on, MEMORY_SERVER_INSTRUCTIONS), (&off, SERVER_INSTRUCTIONS)] {
-            assert_eq!(responses[0]["result"]["instructions"], instructions);
+        // ADR-0050: a project changes nothing without the `memory` section
+        let in_project = project.clone();
+        let off_in_project = exchange_server(&closed_port_url(), |server| server.with_project(in_project), &requests).await;
+        assert_eq!(off_in_project[..2], off[..2]);
+        for (responses, instructions) in [
+            (&on, server_instructions(MemoryText::Global)),
+            (&named, server_instructions(MemoryText::Project(&project))),
+            (&off, SERVER_INSTRUCTIONS.into()),
+        ] {
+            assert_eq!(responses[0]["result"]["instructions"], *instructions);
             let guide = responses[1]["result"]["contents"][0]["text"].as_str().unwrap();
             assert!(guide.starts_with(&format!("# LogSeq MCP guide\n\n{instructions}\n\n## Tools\n\n")));
         }
         let guide = |responses: &[Value]| responses[1]["result"]["contents"][0]["text"].as_str().unwrap().to_owned();
         assert_eq!(guide(&on).matches("\n- logseq_memory_").count(), 6);
+        assert_eq!(guide(&named).matches("\n- logseq_memory_").count(), 6);
         assert_eq!(guide(&off).matches("\n- logseq_memory_").count(), 0);
         // #951: the prompts' closing note follows the section too
         let prompt = |responses: &[Value]| responses[2]["result"]["messages"][0]["content"]["text"].as_str().unwrap().to_owned();

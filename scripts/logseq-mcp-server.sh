@@ -19,6 +19,8 @@
 #   LOGSEQ_MCP_FILE_DIRS         extra directories the server may read text files from, a path list (`:` separated).
 #                                Read by the server itself: this script `exec`s it, so the variable passes through.
 #                                ADR-0039.
+#   CLAUDE_PROJECT_DIR           set by Claude Code: the directory the session was started in. Read by the server, which
+#                                names the project's memory folder by it (ADR-0050), so it passes through too.
 #
 # Release files, for version V and target T: logseq-mcp-server-V-T, SHA256SUMS, LICENSE, THIRD-PARTY-NOTICES.txt.
 

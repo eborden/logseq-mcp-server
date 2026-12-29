@@ -65,11 +65,13 @@ impl Server {
     /// The command that runs the server binary the way every run does: its config is the stub's, the clock and
     /// the time zone are fixed, and every home and config directory a server could look in for a fallback
     /// config (`~/.logseq-mcp/`) is the empty temp dir `home`, so a server that ignores the variable finds no
-    /// config and can't reach a real LogSeq (BR-0001). Tips are left at their default.
+    /// config and can't reach a real LogSeq (BR-0001). Tips are left at their default, and no project directory is
+    /// passed on, so no server reads the one the caller is in (ADR-0050).
     pub fn command(config_path: &Path, home: &Path, now_ms: i64) -> Command {
         let mut command = Command::new(server_binary());
         command
             .env_remove("LOGSEQ_MCP_TIPS")
+            .env_remove("CLAUDE_PROJECT_DIR")
             .env("LOGSEQ_MCP_CONFIG", config_path)
             .env("LOGSEQ_MCP_NOW", now_ms.to_string())
             .env("TZ", PARITY_TZ)
