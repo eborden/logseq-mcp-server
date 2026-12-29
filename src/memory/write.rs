@@ -180,15 +180,30 @@ pub(super) struct Found<'a> {
     pub(super) org: bool,
 }
 
+/// The two sides of a page's alias group, as [`ALIAS_PULL`] has them.
 #[derive(Deserialize)]
-struct PageRow {
-    format: Option<String>,
-    properties: Option<Properties>,
+struct AliasGroup {
     /// The pages this one is an alias of
     alias: Option<Vec<IgnoredAny>>,
     /// The pages that are aliases of this one: an alias made in the editor is stored on the declaring page alone
     #[serde(rename = "_alias")]
     aliased_by: Option<Vec<IgnoredAny>>,
+}
+
+impl AliasGroup {
+    fn any(&self) -> bool {
+        [&self.alias, &self.aliased_by].into_iter().flatten().any(|group| !group.is_empty())
+    }
+}
+
+const ALIAS_PULL: &str = "{:block/alias [:db/id]} {:block/_alias [:db/id]}";
+
+#[derive(Deserialize)]
+struct PageRow {
+    format: Option<String>,
+    properties: Option<Properties>,
+    #[serde(flatten)]
+    group: AliasGroup,
     /// Pulled by an [`Also::File`] read alone. LogSeq gives a page one when it first saves it
     file: Option<IgnoredAny>,
 }
@@ -272,7 +287,7 @@ pub(super) async fn read_also<'a>(client: &LogseqClient, target: &'a Target, als
         return Ok(Found { state: State::Absent(AbsentPage(target)), aliased: false, org: false });
     };
     let mut blocks = tree(client, target).await?;
-    let aliased = [page.alias, page.aliased_by].into_iter().flatten().any(|group| !group.is_empty());
+    let aliased = page.group.any();
     let org = page.format.as_deref() == Some("org") || blocks.iter().any(TreeBlock::is_org);
     let state = if is_memory(page.properties.as_ref()) {
         let property_block = match blocks.first() {
@@ -380,6 +395,9 @@ struct Referrer {
     name: Option<String>,
     format: Option<String>,
     properties: Option<Properties>,
+    /// Of a referrer that is a page
+    #[serde(flatten)]
+    group: AliasGroup,
     page: Option<ReferringPage>,
 }
 
@@ -388,6 +406,8 @@ struct ReferringPage {
     name: String,
     format: Option<String>,
     properties: Option<Properties>,
+    #[serde(flatten)]
+    group: AliasGroup,
 }
 
 impl Referrer {
@@ -399,16 +419,22 @@ impl Referrer {
         self.page.as_ref().map_or(self.properties.as_ref(), |page| page.properties.as_ref())
     }
 
+    fn is_aliased(&self) -> bool {
+        self.page.as_ref().map_or(&self.group, |page| &page.group).any()
+    }
+
     fn is_org(&self) -> bool {
         self.format.as_deref() == Some("org") || self.page.as_ref().is_some_and(|page| page.format.as_deref() == Some("org"))
     }
 }
 
 fn referrers_query(name: &PageName) -> Query {
-    let text = "[:find (pull ?b [:block/uuid :block/content :block/name :block/format :block/properties \
-                {:block/page [:block/name :block/format :block/properties]}]) \
-                :in $ ?name :where [?p :block/name ?name] [?b :block/refs ?p]]";
-    Query { text: text.to_owned(), inputs: vec![DatalogInput::PageName(name.clone())] }
+    let text = format!(
+        "[:find (pull ?b [:block/uuid :block/content :block/name :block/format :block/properties {ALIAS_PULL} \
+         {{:block/page [:block/name :block/format :block/properties {ALIAS_PULL}]}}]) \
+         :in $ ?name :where [?p :block/name ?name] [?b :block/refs ?p]]"
+    );
+    Query { text, inputs: vec![DatalogInput::PageName(name.clone())] }
 }
 
 /// Every block `renamePage` would rewrite: LogSeq takes them from `:block/refs` too. 1 query.
@@ -438,6 +464,8 @@ pub(super) enum Kept {
     NotAMemory,
     /// A referring memory page a write may not change: the path, when it has one, and why
     Memory(Option<String>, &'static str),
+    /// A referring memory page with a mention LogSeq would leave as written: its path, when it has one
+    Spelled(Option<String>),
 }
 
 /// Proof that every block that refers to the source is on a memory page a write may change and names the source only as
@@ -480,6 +508,10 @@ pub(super) async fn relinked(
         if !is_memory(referrer.page_properties()) {
             return Ok(Err(Kept::NotAMemory));
         }
+        if referrer.is_aliased() {
+            let why = "it is in an alias group, so a write to it could reach another page";
+            return Ok(Err(Kept::Memory(Some(path.as_str().to_owned()), why)));
+        }
         if referrer.is_org() {
             return Ok(Err(Kept::Memory(Some(path.as_str().to_owned()), "it is an Org page, and only Markdown pages are written")));
         }
@@ -503,7 +535,7 @@ pub(super) async fn relinked(
         if !rewrites_all(content, source.page(), &unheld.title) {
             let name = referrer.page_name().unwrap_or_default();
             let path = path_of(name, namespace).map(|path| path.as_str().to_owned());
-            return Ok(Err(Kept::Memory(path, "a block of it names the page in a form LogSeq would not rewrite")));
+            return Ok(Err(Kept::Spelled(path)));
         }
         blocks.extend(referrer.uuid);
     }

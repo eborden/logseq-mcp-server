@@ -250,6 +250,35 @@ async fn a_memory_that_cannot_be_rewritten_refuses_the_rename_and_is_named() {
 }
 
 #[tokio::test]
+async fn a_referring_memory_page_in_an_alias_group_is_not_rewritten() {
+    for declared in [false, true] {
+        refused(
+            |graph| {
+                add_memory(graph, OTHER, &format!("[[{OLD}]]"));
+                graph.pages[1].aliased = !declared;
+                graph.pages[1].declared = declared;
+            },
+            6,
+            "the memory /memories/reviews refers to it and can't be rewritten: it is in an alias group",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_first_block_that_holds_the_name_refuses_the_rename_which_would_add_a_title_line() {
+    let values = [format!("about {OLD} only"), format!("about [[{OLD}]]"), format!("see {OLD}-2"), format!("see {}", OLD.to_uppercase())];
+    for value in values {
+        refused(
+            |graph| graph.pages[0].blocks[0].content = format!("agent-memory:: true\ndescription:: {value}"),
+            2,
+            "LogSeq would add a title:: line to it",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn a_file_the_rename_could_replace_refuses_it() {
     for (path, pages, changed) in [
         // something is at the new name's file already

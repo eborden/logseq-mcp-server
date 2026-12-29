@@ -58,15 +58,24 @@ describe('logseq_memory_rename - Integration', () => {
     expect((await create(path, text)).value.changed, path).toBe(true);
   }
 
+  /** The page's first block, its property lines, as `depth content`. */
+  const firstBlockOf = async (page: string) => (await contentsOf(client, page))[0];
+  /** The lines of the page's file above its first bullet. */
+  const headOf = (of: Graph, page: string) => of.files[fileOf(page)].split(/^\s*- /m)[0];
+
   /** A rename that is made, then the same call again, which finds no memory and changes nothing at all. */
   async function renamed(from: string, to: string, rewritten: string[] = []): Promise<Graph> {
     const [old, next] = [`${NS}/${from}`, `${NS}/${to}`];
     const before = await settled();
+    const first = await firstBlockOf(old);
     expect(await rename(from, to)).toEqual({
       isError: false,
       value: { path: `/memories/${to}`, page: next, oldPath: `/memories/${from}`, changed: true },
     });
     const after = await savedGraph(client, writer.graphDir, before, next);
+    // no line of the renamed memory's property block is added or changed
+    expect(await firstBlockOf(next)).toBe(first);
+    expect(headOf(after, next)).toBe(headOf(before, old));
     const compared = withoutPlaceholder(before, after, next);
     expectOnly(before, compared, [old, next, ...rewritten]);
     expect(after.pages[old], old).toBeUndefined();
@@ -160,9 +169,11 @@ describe('logseq_memory_rename - Integration', () => {
     await settled();
     expect((await callTool(server, 'logseq_memory_str_replace', { path: '/memories/selfish', old_str: 'Mon', new_str: 'Tue' })).value.changed).toBe(true);
     const before = await graph();
+    const first = await firstBlockOf(`${NS}/selfish`);
     expect((await rename('selfish', 'sub/selfless')).value.changed).toBe(true);
     const next = `${NS}/sub/selfless`;
     const after = await savedGraph(client, writer.graphDir, before, next);
+    expect(await firstBlockOf(next)).toBe(first);
     expect(after.files[fileOf(next)]).toContain('- Tue');
     expect(after.files[fileOf(next)]).toContain(`I am [[${next}]].`);
   });
@@ -171,13 +182,16 @@ describe('logseq_memory_rename - Integration', () => {
     await memory('moved', '- moved');
     await memory('holder', '- a parent with its own text');
     const before = await settled();
+    const first = await firstBlockOf(`${NS}/moved`);
     expect((await rename('moved', 'deep/er/moved')).value.changed).toBe(true);
     const after = await savedGraph(client, writer.graphDir, before, `${NS}/deep/er/moved`);
+    expect(await firstBlockOf(`${NS}/deep/er/moved`)).toBe(first);
     expect(blocksOf(after, `${NS}/deep/er`).map(block => block.content)).toEqual(['']);
     expect(after.files[fileOf(`${NS}/deep/er`)]).toBeUndefined();
     expect(blocksOf(after, `${NS}/deep`)).toEqual([]);
     expect((await rename('deep/er/moved', 'holder/moved')).value.changed).toBe(true);
     const later = await savedGraph(client, writer.graphDir, after, `${NS}/holder/moved`);
+    expect(await firstBlockOf(`${NS}/holder/moved`)).toBe(first);
     expect(blocksOf(later, `${NS}/holder`)).toEqual(blocksOf(after, `${NS}/holder`));
   });
 
@@ -205,6 +219,35 @@ describe('logseq_memory_rename - Integration', () => {
         await refused(path, `${path}-new`, 'a block on a page that is not a memory names it');
       }
     }
+  });
+
+  it('refuses a memory whose first block holds its name, where LogSeq would add a title:: line', async () => {
+    const values = [
+      ['plain-own', `about ${NS}/plain-own only`],
+      ['longer', `see ${NS}/longer-2 here`],
+      ['upper', `see ${NS.toUpperCase()}/Upper`],
+    ];
+    for (const [path, value] of values) {
+      await memory(path, `description:: ${value}\n- a fact`);
+      await refused(path, `${path}-new`, 'LogSeq would add a title:: line to it');
+    }
+    // `create` refuses a link to the page it is about to make, so the link is written afterwards
+    await memory('selfprop', '- a fact');
+    const [first] = await client.callAPI<Array<{ uuid: string }>>('logseq.Editor.getPageBlocksTree', [`${NS}/selfprop`]);
+    await writer.call('logseq.Editor.updateBlock', [first.uuid, `agent-memory:: true\ndescription:: see [[${NS}/selfprop]]`]);
+    await settled();
+    await refused('selfprop', 'selfprop-new', 'LogSeq would add a title:: line to it');
+  });
+
+  it('renames a memory that another memory in an alias group links to only once the alias is gone', async () => {
+    await memory('pointed', '- pointed at');
+    await memory('pointer', `- See [[${NS}/pointed]].`);
+    const declares = `${PROBE_PREFIX}/declares-pointer`;
+    await emptyPage(declares);
+    const alias = await append(declares, 'x');
+    await writer.call('logseq.Editor.updateBlock', [alias.uuid, `alias:: ${NS}/pointer`]);
+    await settled();
+    await refused('pointed', 'pointed-new', 'the memory /memories/pointer refers to it and can\'t be rewritten: it is in an alias group');
   });
 
   it('refuses while a memory names it in a form LogSeq would not rewrite', async () => {
@@ -258,10 +301,12 @@ describe('logseq_memory_rename - Integration', () => {
   it('renames once when a retry is sent while the first call runs', async () => {
     await memory('twice', '- renamed by two calls at once');
     const before = await settled();
+    const first = await firstBlockOf(`${NS}/twice`);
     const results = await Promise.all([rename('twice', 'once'), rename('twice', 'once')]);
     expect(results.map(result => result.isError).sort()).toEqual([false, true]);
     const after = await savedGraph(client, writer.graphDir, before, `${NS}/once`);
     expectOnly(before, withoutPlaceholder(before, after, `${NS}/once`), [`${NS}/twice`, `${NS}/once`]);
+    expect(await firstBlockOf(`${NS}/once`)).toBe(first);
     expect(await readFile(join(writer.graphDir, fileOf(`${NS}/once`)), 'utf-8')).toContain('renamed by two calls at once');
   });
 });
