@@ -27,7 +27,7 @@ mod relink;
 mod write;
 
 pub use edit::Edit;
-pub use path::{DEFAULT_NAMESPACE, MAX_NAMESPACE_CHARS, MAX_PATH_CHARS, MAX_SEGMENTS, MemoryPath, Namespace};
+pub use path::{DEFAULT_NAMESPACE, MAX_NAMESPACE_CHARS, MAX_PATH_CHARS, MAX_SEGMENTS, MemoryPath, Namespace, Scope};
 pub use write::WriteLock;
 
 /// The marker property, as Datalog and the Editor API spell its key.

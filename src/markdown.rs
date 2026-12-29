@@ -513,8 +513,11 @@ pub struct MemoryView<'a> {
     pub page: Option<&'a str>,
     /// The lines of the whole page, whatever `lines` holds
     pub total_lines: usize,
-    /// The memories under the path, whatever `entries` holds
+    /// The memories listed, whatever `entries` holds
     pub total_memories: usize,
+    /// Some memory counted is not under the path (a global one in a project folder's view, ADR-0050 point 5), so a
+    /// memory's counts line does not say `under it`
+    pub beyond_path: bool,
     /// The number of the first of `lines`
     pub first_number: usize,
     pub lines: &'a [Line],
@@ -565,7 +568,10 @@ pub fn render_memory(view: &MemoryView<'_>) -> Body {
 
     let memories = counted(view.total_memories, "memory", "memories");
     let totals = match view.page {
-        Some(_) => format!("{}, {memories} under it", counted(view.total_lines, "line", "lines")),
+        Some(_) => {
+            let under = if view.beyond_path { "" } else { " under it" };
+            format!("{}, {memories}{under}", counted(view.total_lines, "line", "lines"))
+        }
         None => memories,
     };
     let mut sections = vec![totals];
@@ -720,6 +726,7 @@ mod tests {
             page: Some("agent/memories/atlas"),
             total_lines: lines.len(),
             total_memories: entries.len(),
+            beyond_path: false,
             first_number: 1,
             lines,
             entries,
@@ -747,6 +754,8 @@ mod tests {
         let entries = [MemoryEntry { path: Some("/memories/a"), page: "a", kind: None, description: None }];
         assert!(text(render_memory(&memory_view(&lines, &entries))).contains("\n1 line, 1 memory under it\n"));
         assert!(text(render_memory(&memory_view(&lines, &[]))).contains("page: agent/memories/atlas\n\n1 line, 0 memories under it\n"));
+        let beyond = MemoryView { beyond_path: true, ..memory_view(&lines, &entries) };
+        assert!(text(render_memory(&beyond)).contains("\n1 line, 1 memory\n"), "a global memory is not under the path");
         let list = MemoryView { path: "/memories", page: None, ..memory_view(&[], &entries) };
         assert_eq!(text(render_memory(&list)), "# /memories\nnamespace: agent/memories\n\n1 memory\n\n- /memories/a\n");
         let empty = MemoryView { path: "/memories", page: None, ..memory_view(&[], &[]) };
