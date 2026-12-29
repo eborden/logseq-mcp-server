@@ -12,10 +12,13 @@ function sha256(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-const byId = (questions: readonly Question[]): Question[] => [...questions].sort((a, b) => a.id.localeCompare(b.id));
+/** What a routing question and a memory case share */
+type Asked = Pick<Question, 'id' | 'question'>;
+
+const byId = <T extends Asked>(questions: readonly T[]): T[] => [...questions].sort((a, b) => a.id.localeCompare(b.id));
 
 /** What the sessions were asked: the ids and the question texts. A different one means the saved sessions answer other questions. */
-export function textHash(questions: readonly Question[]): string {
+export function textHash(questions: readonly Asked[]): string {
   return sha256(byId(questions).map(question => [question.id, question.question]));
 }
 
@@ -107,7 +110,13 @@ export interface Reconciliation {
  * @throws Error when the questions the sessions answered changed, or a session names a question the file no longer has
  *   (unless `selected` is given, which narrows both sides on purpose)
  */
-export function reconcile(saved: SavedRun, questions: readonly Question[], all: readonly Question[], selected: boolean): Reconciliation {
+export function reconcile<T extends Asked = Question>(
+  saved: SavedRun,
+  questions: readonly T[],
+  all: readonly T[],
+  selected: boolean,
+  hashScoring: (list: readonly T[]) => string = scoringHash as unknown as (list: readonly T[]) => string
+): Reconciliation {
   if (saved.textHash !== textHash(all)) {
     throw new Error('The question texts or ids changed since this run, so its sessions answered other questions. Rescore against the file the run used.');
   }
@@ -121,6 +130,6 @@ export function reconcile(saved: SavedRun, questions: readonly Question[], all: 
   return {
     sessions,
     unanswered: questions.filter(question => !answered.has(question.id)).map(question => question.id),
-    scoringChanged: saved.scoringHash !== scoringHash(all),
+    scoringChanged: saved.scoringHash !== hashScoring(all),
   };
 }

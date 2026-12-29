@@ -3,7 +3,8 @@
 // Nothing here touches the network or a process, so tests/guards/routing-eval.test.ts can run all of it.
 
 export const TOOL_TYPES = ['get', 'find', 'explore', 'check'] as const;
-export type ToolType = (typeof TOOL_TYPES)[number];
+/** The four types of ADR-0037 that a routing question expects, and `memory` (ADR-0047), which the memory suite adds. */
+export type ToolType = (typeof TOOL_TYPES)[number] | 'memory';
 export type Surface = 'v1' | 'v2';
 
 /** The prefix Claude Code puts on a tool of the MCP server named `logseq` in the eval's own MCP config. */
@@ -45,8 +46,19 @@ const V2_TOOL_TYPES: Record<string, ToolType> = {
 
 export const SURFACE_TOOL_TYPES: Record<Surface, Record<string, ToolType>> = { v1: V1_TOOL_TYPES, v2: V2_TOOL_TYPES };
 
+/** The tools of the `memory` kind (ADR-0047), listed only with the feature on, so they are in neither surface's list. */
+export const MEMORY_TOOL_NAMES: readonly string[] = [
+  'logseq_memory_view',
+  'logseq_memory_create',
+  'logseq_memory_str_replace',
+  'logseq_memory_insert',
+  'logseq_memory_delete',
+  'logseq_memory_rename',
+];
+
 /** The type of a tool on either surface, or undefined for a name the eval doesn't know. */
 export function toolType(tool: string): ToolType | undefined {
+  if (MEMORY_TOOL_NAMES.includes(tool)) return 'memory';
   return V1_TOOL_TYPES[tool] ?? V2_TOOL_TYPES[tool];
 }
 
@@ -122,7 +134,7 @@ export function parseQuestions(raw: unknown): Question[] {
     seen.add(id);
     if (typeof intent !== 'string' || intent === '') throw new Error(`Question "${id}" has no intent`);
     if (typeof question !== 'string' || question.trim() === '') throw new Error(`Question "${id}" has no question text`);
-    if (!TOOL_TYPES.includes(expectedType as ToolType)) throw new Error(`Question "${id}" has expected_type ${JSON.stringify(expectedType)}, not one of ${TOOL_TYPES.join(', ')}`);
+    if (!TOOL_TYPES.includes(expectedType as (typeof TOOL_TYPES)[number])) throw new Error(`Question "${id}" has expected_type ${JSON.stringify(expectedType)}, not one of ${TOOL_TYPES.join(', ')}`);
     const v1 = stringList(entry.v1_tools, `Question "${id}" v1_tools`);
     const v2 = stringList(entry.v2_tools, `Question "${id}" v2_tools`);
     const groundTruth = entry.ground_truth;
@@ -188,6 +200,8 @@ export class SessionTrace {
   costUsd: number | undefined;
   /** The session's own verdict from its `result` line */
   resultIsError: boolean | undefined;
+  /** The model calls the session made, by the distinct message ids of its stream */
+  readonly messageIds = new Set<string>();
   private readonly pending = new Map<string, CallRecord>();
 
   feed(line: string): void {
@@ -210,6 +224,7 @@ export class SessionTrace {
         }
       }
     } else if (event.type === 'assistant' && isRecord(event.message) && Array.isArray(event.message.content)) {
+      if (typeof event.message.id === 'string') this.messageIds.add(event.message.id);
       for (const block of event.message.content) {
         if (!isRecord(block) || block.type !== 'tool_use' || typeof block.name !== 'string' || typeof block.id !== 'string') continue;
         const tool = logseqToolName(block.name);

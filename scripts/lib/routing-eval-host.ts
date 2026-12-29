@@ -39,6 +39,8 @@ export interface Options {
   skill: string | undefined;
   dryRun: boolean;
   rescore: string | undefined;
+  /** `routing`: the questions, with the memory tools off. `memory`: the memory cases, with them on (#925) */
+  suite: 'routing' | 'memory';
   help: boolean;
 }
 
@@ -56,6 +58,8 @@ export const USAGE = `Usage: npx tsx scripts/routing-eval.ts [options]
   --surface v1|v2        which acceptable-tool list to score against (default: read from the server's tool list)
   --binary <path>        the server binary (default: LOGSEQ_MCP_RUST_BIN, else target/debug/logseq-mcp-server)
   --skill <dir>          add the body of <dir>/SKILL.md to every session's system prompt, to measure a skill against the run without it (#497)
+  --suite routing|memory which cases to run (default routing). memory turns the memory tools on, denies every write, and runs
+                         only on this worktree's own instance
   --rescore <file>       print the aggregates of an earlier --out file against the current questions; calls no model
   --dry-run              check the question file and print the plan; start nothing`;
 
@@ -92,6 +96,7 @@ export function parseOptions(argv: readonly string[]): Options {
     skill: undefined,
     dryRun: false,
     rescore: undefined,
+    suite: 'routing',
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -147,6 +152,12 @@ export function parseOptions(argv: readonly string[]): Options {
       case '--rescore':
         options.rescore = value();
         break;
+      case '--suite': {
+        const suite = value();
+        if (suite !== 'routing' && suite !== 'memory') throw new Error('--suite must be routing or memory');
+        options.suite = suite;
+        break;
+      }
       case '--dry-run':
         options.dryRun = true;
         break;
@@ -166,7 +177,13 @@ export function parseOptions(argv: readonly string[]): Options {
  * built-in tool, no other MCP server, no skill, no user, project or local settings, no saved session, and a
  * permission mode that denies anything outside the one allowed server.
  */
-export function claudeArgs(options: Pick<Options, 'model' | 'maxBudgetUsd'>, mcpConfigPath: string, skillText?: string): string[] {
+export function claudeArgs(
+  options: Pick<Options, 'model' | 'maxBudgetUsd'>,
+  mcpConfigPath: string,
+  skillText?: string,
+  /** The tools a session may run, by name; every tool of the server when absent. Any other call is denied */
+  allowedTools?: readonly string[]
+): string[] {
   const args = [
     '-p',
     '--output-format', 'stream-json',
@@ -178,7 +195,7 @@ export function claudeArgs(options: Pick<Options, 'model' | 'maxBudgetUsd'>, mcp
     '--disable-slash-commands',
     '--setting-sources', '',
     '--no-session-persistence',
-    '--allowedTools', MCP_TOOL_PREFIX.replace(/__$/, ''),
+    '--allowedTools', allowedTools ? allowedTools.map(tool => `${MCP_TOOL_PREFIX}${tool}`).join(',') : MCP_TOOL_PREFIX.replace(/__$/, ''),
     '--permission-mode', 'dontAsk',
     '--max-budget-usd', String(options.maxBudgetUsd),
   ];
@@ -239,7 +256,9 @@ export async function prepareHarness(
   config: { apiUrl: string; authToken: string },
   binary: string,
   parent: string = tmpdir(),
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  /** Write a `memory` section, which turns the memory tools on */
+  memory = false
 ): Promise<Harness> {
   const dir = await mkdtemp(join(parent, 'logseq-routing-eval-'));
   const home = join(dir, 'server-home');
@@ -247,7 +266,7 @@ export async function prepareHarness(
   await mkdir(home, { recursive: true });
   await mkdir(cwd, { recursive: true });
   const serverConfigPath = join(dir, 'server-config.json');
-  await writeFile(serverConfigPath, JSON.stringify({ apiUrl: config.apiUrl, authToken: config.authToken }), { mode: 0o600 });
+  await writeFile(serverConfigPath, JSON.stringify({ apiUrl: config.apiUrl, authToken: config.authToken, ...(memory ? { memory: {} } : {}) }), { mode: 0o600 });
   const serverEnv: Record<string, string> = {
     LOGSEQ_MCP_CONFIG: serverConfigPath,
     LOGSEQ_MCP_TIPS: 'on',
