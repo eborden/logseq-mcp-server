@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- The example path in the memory tools' parameter descriptions and error examples is now `/memories/global/terse-prs`, not `/memories/terse-prs`, so a model that copies it saves a memory in a folder that is looked up before a task (#969).
+
 ## [3.0.0] - 2026-12-29
 
 The memory tools get a global folder and one folder per project, and `logseq_memory_view` answers in plain Markdown in place of JSON. That result changing shape breaks a caller that parses it, which is why this is a major release (BR-0004). Everything here concerns only a server with a `memory` section in its config: without one, the tool list, the server instructions, the tool results and the LogSeq calls are as in 2.7.0.
