@@ -23,7 +23,7 @@ the memory's path; use logseq_memory_view.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {
-    /// The memory's path, such as /memories/terse-prs
+    /// The memory's path, such as /memories/global/terse-prs
     pub path: String,
 }
 

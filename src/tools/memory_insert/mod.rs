@@ -23,7 +23,7 @@ After an unknown outcome, view before repeating. Can't find: a memory or its lin
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {
-    /// The memory's path, such as /memories/terse-prs
+    /// The memory's path, such as /memories/global/terse-prs
     pub path: String,
     /// The line of view's text to add after; the last property line is the earliest
     #[schemars(range(min = 1))]
