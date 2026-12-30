@@ -22,7 +22,7 @@ error. After an unknown outcome, view before repeating. Can't find: existing mem
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {
-    /// The new memory's path, such as /memories/terse-prs: names of lowercase letters, digits, - and _
+    /// The new memory's path, such as /memories/global/terse-prs: names of lowercase letters, digits, - and _
     pub path: String,
     /// Properties, then - blocks, indented to nest. Task markers, macros, block refs and HTML only in code fences
     pub file_text: String,

@@ -85,7 +85,7 @@ impl MemoryPath {
                 "\"{ROOT}\", or \"{ROOT}/\" then names separated by \"/\": each name is lowercase letters and digits joined by \
                  single \"-\" or \"_\", at most {MAX_SEGMENTS} names and {MAX_PATH_CHARS} characters in all"
             ),
-            example: Some(format!("{param}: \"{ROOT}/terse-prs\"")),
+            example: Some(format!("{param}: \"{ROOT}/global/terse-prs\"")),
         })
     }
 
@@ -224,7 +224,7 @@ mod tests {
             "Invalid parameter 'old_path': \"/memories/Terse PRs\"\n\n\
              Expected: \"/memories\", or \"/memories/\" then names separated by \"/\": each name is lowercase letters and digits \
              joined by single \"-\" or \"_\", at most 8 names and 128 characters in all\n\
-             Example: old_path: \"/memories/terse-prs\""
+             Example: old_path: \"/memories/global/terse-prs\""
         );
     }
 

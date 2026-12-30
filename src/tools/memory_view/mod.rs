@@ -52,7 +52,7 @@ leave memory pages out. Can't find: words inside memories. An entry with no path
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {
-    /// "/memories" for the list, or a memory's path such as /memories/terse-prs
+    /// "/memories" for the list, or a memory's path such as /memories/global/terse-prs
     pub path: Option<String>,
     /// [first, last] lines of a memory to return, counted from 1; last -1 is the end
     #[schemars(length(min = 2, max = 2))]

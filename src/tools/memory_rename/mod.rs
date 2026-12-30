@@ -23,7 +23,7 @@ use logseq_memory_view.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {
-    /// The memory's path, such as /memories/terse-prs
+    /// The memory's path, such as /memories/global/terse-prs
     pub old_path: String,
     /// Its new path, where no page is yet
     pub new_path: String,
@@ -48,7 +48,7 @@ struct Output<'a> {
 
 /// `/memories` names the list, not a page: the refusal of the other memory tools, for one of this tool's parameters.
 fn root(path: &MemoryPath, param: &str) -> InvalidParameter {
-    InvalidParameter { param: param.to_owned(), example: Some(format!("{param}: \"/memories/terse-prs\"")), ..not_a_memory_path(path) }
+    InvalidParameter { param: param.to_owned(), example: Some(format!("{param}: \"/memories/global/terse-prs\"")), ..not_a_memory_path(path) }
 }
 
 pub async fn call(

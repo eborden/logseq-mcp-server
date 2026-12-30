@@ -22,7 +22,7 @@ After an unknown outcome, view before repeating. Can't find: a memory or its tex
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Args {
-    /// The memory's path, such as /memories/terse-prs
+    /// The memory's path, such as /memories/global/terse-prs
     pub path: String,
     /// The text to replace, as the block holds it
     pub old_str: String,

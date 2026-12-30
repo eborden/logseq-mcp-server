@@ -103,7 +103,7 @@ pub fn not_a_memory_path(path: &MemoryPath) -> InvalidParameter {
         param: "path".to_owned(),
         value: Value::from(path.as_str()).to_string(),
         expected: "a memory's path, \"/memories/\" then at least one name: /memories itself is the list and is never written".to_owned(),
-        example: Some("path: \"/memories/terse-prs\"".to_owned()),
+        example: Some("path: \"/memories/global/terse-prs\"".to_owned()),
     }
 }
 
